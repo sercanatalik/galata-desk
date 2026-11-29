@@ -13,16 +13,32 @@ and the desk's token. Until then the section says where to do it.
 - **1-day VaR 99%**: how much the book could lose in a day at 99%, from
   galata-quant's EWMA covariance (λ 0.94) over the held factors' daily
   returns.
-- **Gross exposure**: every position across every venue, before netting.
+- **Gross exposure**: every holding across every venue, before netting:
+  perpetuals, options by their delta, and spot balances and collateral.
 - **Largest factor**: the factor with the largest share of the VaR.
 - **Factors**: every position on one underlying, netted across venues, with
   its exposure, its component of the VaR and its share. A Derive option
   counts by its stated delta, which Derive states per contract.
+- **Spot, perpetual and options**: each factor's exposure in USD by how it
+  is held (spot balances and collateral, perpetuals, options' delta) and
+  their net, with each holding by venue and account beneath it. The net is
+  the exposure the VaR is measured with, so a spot balance beside a
+  perpetual on one ticker shows whether the two hedge or add up.
+- **Options, beside the VaR**: where the book holds options, the 1-day
+  gamma loss at 99% (half the options' gamma times the square of a 99%
+  move) and the vega loss at a stated rise or fall in implied volatility
+  (5 points unless the galata-datawatch machine sets another), per
+  underlying and in total. Neither is added to the VaR.
+- **Stablecoins**: USDC and the like, listed with no price risk.
 - **Limits**: each limit's state (`not set`, `within`, `breached` or
   `unmeasured`). Limits are set on the galata-datawatch machine, not here.
 - **When it was measured.** galata-risk measures when a position changes and
   at least every five minutes. A measurement more than fifteen minutes old
   says galata-risk may have stopped.
+
+A measurement from a galata-risk older than these figures shows the VaR,
+gross and factors as before, and says the breakdown and the option figures
+are not measured.
 
 ## A book that cannot be measured
 

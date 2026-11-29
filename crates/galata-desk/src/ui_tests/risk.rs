@@ -44,6 +44,31 @@ fn unmeasured() -> BookRisk {
     .unwrap()
 }
 
+/// An invented schema 2 book: HYPE held as spot and perpetual, ETH as a
+/// perpetual against short options, and USDC as collateral.
+fn schema_2() -> BookRisk {
+    let at = (NOW - 60_000) * 1000;
+    serde_json::from_str(&format!(
+        r#"{{"position": 20, "measurement": {{"schema": 2, "measured_at": {at},
+        "var_99_usd": 300.0, "returns": 399, "gross_usd": 9600.0,
+        "factors": [{{"factor": "HYPE", "exposure_usd": 6000.0, "component_var_usd": 290.0, "share_pct": 96.7}},
+                    {{"factor": "ETH", "exposure_usd": 400.0, "component_var_usd": 10.0, "share_pct": 3.3}}],
+        "unmeasured": [], "limits": {{}},
+        "breakdown": [
+          {{"factor": "ETH", "spot_usd": 0.0, "perp_usd": 2000.0, "options_usd": -1600.0, "net_usd": 400.0,
+            "legs": [{{"venue": "derive-xyz", "account": "s1", "instrument": "ETH-PERP", "leg": "perp", "units": 1.0, "usd": 2000.0}},
+                     {{"venue": "derive-xyz", "account": "s1", "instrument": "ETH-20261225-2000-C", "leg": "option", "units": -0.8, "usd": -1600.0}}]}},
+          {{"factor": "HYPE", "spot_usd": 4000.0, "perp_usd": 2000.0, "options_usd": 0.0, "net_usd": 6000.0,
+            "legs": [{{"venue": "hyperliquid", "account": "main", "instrument": "HYPE", "leg": "spot", "units": 100.0, "usd": 4000.0}},
+                     {{"venue": "hyperliquid", "account": "main", "instrument": "HYPE", "leg": "perp", "units": 50.0, "usd": 2000.0}}]}}],
+        "options": {{"gamma_loss_99_usd": 195.0, "vega_loss_usd": 300.0, "vega_shock_points": 5.0,
+          "underlyings": [{{"factor": "ETH", "gamma": -0.02, "vega": -60.0, "gamma_loss_99_usd": 195.0, "vega_loss_usd": 300.0}}],
+          "unmeasured": []}},
+        "stablecoins": [{{"venue": "derive-xyz", "account": "s1", "asset": "USDC", "amount": 5000.0}}]}}}}"#
+    ))
+    .unwrap()
+}
+
 /// Open the app connected, save galata-markets in Settings when `saved`,
 /// and go to Risk.
 fn go_to_risk(
@@ -282,6 +307,91 @@ fn no_control_on_the_risk_screen_trades(cx: &mut TestAppContext) {
                 "a `{forbidden}` control is in a read-only section"
             );
         }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn spot_and_perpetual_on_one_ticker_show_each_leg_and_the_net(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(schema_2()));
+    cx.update_window(window.into(), |_, window, cx| {
+        let d = risk.read(cx).drawn();
+        assert_eq!(
+            d.basis,
+            vec![
+                "HYPE spot +$4,000 perp +$2,000 options $0 net +$6,000",
+                "ETH spot $0 perp +$2,000 options -$1,600 net +$400",
+            ]
+        );
+        assert!(
+            d.legs
+                .contains(&"HYPE hyperliquid/main HYPE spot +$4,000".to_string()),
+            "{:?}",
+            d.legs
+        );
+        assert!(
+            d.legs
+                .contains(&"HYPE hyperliquid/main HYPE perp +$2,000".to_string())
+        );
+        assert_eq!(d.stablecoins, vec!["derive-xyz/s1 USDC 5,000"]);
+        assert!(d.not_measured.is_empty());
+        assert!(window.try_find("risk-basis").is_some());
+        assert!(window.try_find("risk-stablecoins").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn options_held_show_gamma_and_vega_beside_the_var(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(schema_2()));
+    cx.update_window(window.into(), |_, window, cx| {
+        let d = risk.read(cx).drawn();
+        assert_eq!(
+            d.cards[0], "1-day VaR 99%: $300",
+            "the VaR is unchanged by them"
+        );
+        assert!(
+            d.cards.contains(&"Gamma loss 99%: $195".to_string()),
+            "{:?}",
+            d.cards
+        );
+        assert!(
+            d.cards.contains(&"Vega loss +5 vol: $300".to_string()),
+            "{:?}",
+            d.cards
+        );
+        assert_eq!(
+            d.options,
+            vec!["ETH gamma $195 vega $300", "Total gamma $195 vega $300"]
+        );
+        assert!(window.try_find("risk-options").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_schema_1_measurement_states_the_breakdown_as_not_measured(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(measured(1)));
+    cx.update_window(window.into(), |_, window, cx| {
+        let d = risk.read(cx).drawn();
+        assert_eq!(d.state, "measured");
+        assert_eq!(
+            d.cards.len(),
+            3,
+            "VaR, gross and factor only: {:?}",
+            d.cards
+        );
+        assert!(
+            d.not_measured.contains("not measured"),
+            "{}",
+            d.not_measured
+        );
+        assert!(d.basis.is_empty() && d.options.is_empty());
+        assert!(window.try_find("risk-basis-not-measured").is_some());
+        assert!(window.try_find("risk-basis").is_none());
     })
     .unwrap();
 }

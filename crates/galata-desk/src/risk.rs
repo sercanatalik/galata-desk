@@ -6,6 +6,11 @@
 //! of the VaR, each limit's state and when the book was measured; or, for a
 //! book that could not be measured, every reason galata-markets gives.
 //!
+//! A schema 2 measurement (`extend-book-risk`) adds each factor's basis
+//! breakdown (spot, perpetual, options' delta and net, with each holding
+//! beneath), the options' gamma and vega losses beside the VaR, and the
+//! stablecoins held. A schema 1 measurement states those as not measured.
+//!
 //! galata-markets' address is saved in Settings and its token in the
 //! keychain. The section reads it every 30 seconds while an account is
 //! connected; [`Risk::reconnect`] starts again after Settings change it.
@@ -46,6 +51,18 @@ pub struct Drawn {
     pub measured: String,
     /// The problem with the latest read, if any.
     pub problem: String,
+    /// The basis breakdown, one line per factor: spot, perp, options, net.
+    pub basis: Vec<String>,
+    /// The holdings beneath each factor: factor, venue/account instrument,
+    /// leg, USD.
+    pub legs: Vec<String>,
+    /// The options per underlying: gamma loss and vega loss.
+    pub options: Vec<String>,
+    /// The stablecoins held, as `venue/account asset amount`.
+    pub stablecoins: Vec<String>,
+    /// Why the breakdown and option figures are absent, for a schema 1
+    /// measurement; empty otherwise.
+    pub not_measured: String,
 }
 
 pub struct Risk {
@@ -223,6 +240,21 @@ impl Risk {
                 drawn,
             ));
         }
+        if let Some(o) = m.options.as_ref().filter(|o| !o.underlyings.is_empty()) {
+            let or_dash = |v: Option<f64>| v.map(usd).unwrap_or_else(|| "\u{2014}".into());
+            cards = cards.child(card(
+                "Gamma loss 99%".into(),
+                or_dash(o.gamma_loss_99_usd),
+                "Options' gamma, a 1-day move at 99%; beside the VaR".into(),
+                drawn,
+            ));
+            cards = cards.child(card(
+                format!("Vega loss +{} vol", o.vega_shock_points),
+                or_dash(o.vega_loss_usd),
+                "Options' vega at the stated shock; beside the VaR".into(),
+                drawn,
+            ));
+        }
         page = page.child(cards).child(
             ui::label(drawn.measured.clone())
                 .id("risk-measured")
@@ -299,6 +331,7 @@ impl Risk {
             );
         }
         page = page.child(ui::panel().id("risk-factors").test_support().child(factors));
+        page = self.basis_and_options(m, page, drawn);
 
         let mut limits = v_flex().px_5().py_4().gap(px(2.)).child(heading("Limits"));
         for (name, state) in &m.limits {
@@ -336,6 +369,160 @@ impl Risk {
             page = page.child(ui::label(format!("{proxy}.")).text_size(px(12.)));
         }
         page.into_any_element()
+    }
+}
+
+impl Risk {
+    /// The basis breakdown, the options per underlying and the stablecoins
+    /// (schema 2), or that they are not measured (schema 1).
+    fn basis_and_options(
+        &self,
+        m: &Measurement,
+        mut page: gpui_kit::Div,
+        drawn: &mut Drawn,
+    ) -> gpui_kit::Div {
+        if m.schema < 2 {
+            drawn.not_measured =
+                "The breakdown by spot, perpetual and options, and the options' gamma and vega, are not measured by this galata-risk.".into();
+            return page.child(
+                ui::label(drawn.not_measured.clone())
+                    .id("risk-basis-not-measured")
+                    .test_support(),
+            );
+        }
+        let mut basis = v_flex()
+            .px_5()
+            .py_4()
+            .gap(px(2.))
+            .child(heading("Spot, perpetual and options"))
+            .child(
+                h_flex()
+                    .child(ui::label("Factor").w(px(140.)))
+                    .child(ui::label("Spot").w(px(120.)))
+                    .child(ui::label("Perpetual").w(px(120.)))
+                    .child(ui::label("Options").w(px(120.)))
+                    .child(ui::label("Net")),
+            );
+        let mut rows = m.breakdown.clone();
+        rows.sort_by(|a, b| {
+            b.net_usd
+                .abs()
+                .partial_cmp(&a.net_usd.abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for b in &rows {
+            drawn.basis.push(format!(
+                "{} spot {} perp {} options {} net {}",
+                b.factor,
+                usd_signed(b.spot_usd),
+                usd_signed(b.perp_usd),
+                usd_signed(b.options_usd),
+                usd_signed(b.net_usd)
+            ));
+            let cell = |v: f64, w: f32| {
+                ui::figure(usd_signed(v), px(13.))
+                    .w(px(w))
+                    .text_color(ui::tone_of(sign(v)))
+            };
+            basis = basis.child(
+                h_flex()
+                    .h(px(28.))
+                    .child(ui::figure(b.factor.clone(), px(13.)).w(px(140.)))
+                    .child(cell(b.spot_usd, 120.))
+                    .child(cell(b.perp_usd, 120.))
+                    .child(cell(b.options_usd, 120.))
+                    .child(cell(b.net_usd, 120.)),
+            );
+            for l in &b.legs {
+                let name = format!("{}/{} {}", l.venue, l.account, l.instrument);
+                drawn.legs.push(format!(
+                    "{} {name} {} {}",
+                    b.factor,
+                    l.leg,
+                    usd_signed(l.usd)
+                ));
+                basis = basis.child(
+                    h_flex()
+                        .h(px(22.))
+                        .pl(px(16.))
+                        .child(ui::label(name).w(px(364.)))
+                        .child(ui::label(l.leg.clone()).w(px(80.)))
+                        .child(ui::figure(usd_signed(l.usd), px(12.))),
+                );
+            }
+        }
+        page = page.child(ui::panel().id("risk-basis").test_support().child(basis));
+
+        if let Some(o) = m.options.as_ref().filter(|o| !o.underlyings.is_empty()) {
+            let or_dash = |v: Option<f64>| v.map(usd).unwrap_or_else(|| "\u{2014}".into());
+            let mut options = v_flex()
+                .px_5()
+                .py_4()
+                .gap(px(2.))
+                .child(heading("Options, beside the VaR"))
+                .child(
+                    h_flex()
+                        .child(ui::label("Underlying").w(px(140.)))
+                        .child(ui::label("Gamma loss 99%").w(px(160.)))
+                        .child(ui::label(format!("Vega loss +{} vol", o.vega_shock_points))),
+                );
+            for u in &o.underlyings {
+                drawn.options.push(format!(
+                    "{} gamma {} vega {}",
+                    u.factor,
+                    or_dash(u.gamma_loss_99_usd),
+                    or_dash(u.vega_loss_usd)
+                ));
+                options = options.child(
+                    h_flex()
+                        .h(px(28.))
+                        .child(ui::figure(u.factor.clone(), px(13.)).w(px(140.)))
+                        .child(ui::figure(or_dash(u.gamma_loss_99_usd), px(13.)).w(px(160.)))
+                        .child(ui::figure(or_dash(u.vega_loss_usd), px(13.))),
+                );
+            }
+            drawn.options.push(format!(
+                "Total gamma {} vega {}",
+                or_dash(o.gamma_loss_99_usd),
+                or_dash(o.vega_loss_usd)
+            ));
+            options = options.child(
+                h_flex()
+                    .h(px(28.))
+                    .child(ui::label("Total").w(px(140.)))
+                    .child(ui::figure(or_dash(o.gamma_loss_99_usd), px(13.)).w(px(160.)))
+                    .child(ui::figure(or_dash(o.vega_loss_usd), px(13.))),
+            );
+            for u in &o.unmeasured {
+                options = options.child(ui::label(format!("{}: {}", u.what, u.why)));
+            }
+            page = page.child(ui::panel().id("risk-options").test_support().child(options));
+        }
+
+        if !m.stablecoins.is_empty() {
+            let mut stable = v_flex()
+                .px_5()
+                .py_4()
+                .gap(px(2.))
+                .child(heading("Stablecoins, no price risk"));
+            for c in &m.stablecoins {
+                let line = format!("{}/{} {}", c.venue, c.account, c.asset);
+                drawn
+                    .stablecoins
+                    .push(format!("{line} {}", group(c.amount.round().abs() as u64)));
+                stable = stable.child(ui::row(
+                    line,
+                    ui::figure(group(c.amount.round().abs() as u64), px(13.)),
+                ));
+            }
+            page = page.child(
+                ui::panel()
+                    .id("risk-stablecoins")
+                    .test_support()
+                    .child(stable),
+            );
+        }
+        page
     }
 }
 

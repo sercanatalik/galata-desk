@@ -81,9 +81,71 @@ pub struct LimitState {
     pub limit: Option<f64>,
 }
 
+/// One factor's exposure by leg (schema 2): spot balances and collateral,
+/// perpetuals, and options' delta, in USD.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Basis {
+    pub factor: String,
+    pub spot_usd: f64,
+    pub perp_usd: f64,
+    pub options_usd: f64,
+    pub net_usd: f64,
+    #[serde(default)]
+    pub legs: Vec<BasisLeg>,
+}
+
+/// One holding beneath a factor's breakdown.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BasisLeg {
+    pub venue: String,
+    pub account: String,
+    pub instrument: String,
+    /// `spot`, `perp` or `option`.
+    pub leg: String,
+    /// Signed units of the factor.
+    pub units: f64,
+    pub usd: f64,
+}
+
+/// One underlying's options (schema 2).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UnderlyingOptions {
+    pub factor: String,
+    #[serde(default)]
+    pub gamma_loss_99_usd: Option<f64>,
+    #[serde(default)]
+    pub vega_loss_usd: Option<f64>,
+}
+
+/// The options' figures beside the VaR (schema 2).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct OptionFigures {
+    #[serde(default)]
+    pub gamma_loss_99_usd: Option<f64>,
+    #[serde(default)]
+    pub vega_loss_usd: Option<f64>,
+    pub vega_shock_points: f64,
+    #[serde(default)]
+    pub underlyings: Vec<UnderlyingOptions>,
+    #[serde(default)]
+    pub unmeasured: Vec<Unmeasured>,
+}
+
+/// A stablecoin held (schema 2).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Stablecoin {
+    pub venue: String,
+    pub account: String,
+    pub asset: String,
+    pub amount: f64,
+}
+
 /// One measurement of the book, as galata-risk published it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Measurement {
+    /// 1 or 2; 2 carries the breakdown, the options and the stablecoins.
+    #[serde(default = "schema_1")]
+    pub schema: u32,
     /// When it was measured, microseconds since the epoch.
     pub measured_at: i64,
     /// The 1-day VaR at 99%, absent for an unmeasured book.
@@ -100,6 +162,18 @@ pub struct Measurement {
     /// How a proxy was used, as the measurement states it.
     #[serde(default)]
     pub proxy: Option<String>,
+    /// Each factor's exposure by leg; empty under schema 1.
+    #[serde(default)]
+    pub breakdown: Vec<Basis>,
+    /// The options' figures; `None` under schema 1.
+    #[serde(default)]
+    pub options: Option<OptionFigures>,
+    #[serde(default)]
+    pub stablecoins: Vec<Stablecoin>,
+}
+
+fn schema_1() -> u32 {
+    1
 }
 
 impl Measurement {
@@ -283,6 +357,35 @@ mod tests {
         assert!(!book.measurement.measured());
         assert_eq!(book.measurement.factors[0].share_pct, None);
         assert_eq!(book.measurement.unmeasured[0].why, "no daily history");
+    }
+
+    #[test]
+    fn a_schema_2_measurement_reads_its_breakdown_options_and_stablecoins() {
+        let text = r#"{"position": 9, "measurement": {"schema": 2, "measured_at": 1, "var_99_usd": 10.0,
+            "gross_usd": 6000.0, "factors": [{"factor": "HYPE", "exposure_usd": 6000.0}], "unmeasured": [],
+            "breakdown": [{"factor": "HYPE", "spot_usd": 4000.0, "perp_usd": 2000.0, "options_usd": 0.0, "net_usd": 6000.0,
+                "legs": [{"venue": "hyperliquid", "account": "a", "instrument": "HYPE", "leg": "spot", "units": 100.0, "usd": 4000.0}]}],
+            "options": {"gamma_loss_99_usd": 195.0, "vega_loss_usd": 300.0, "vega_shock_points": 5.0,
+                "underlyings": [{"factor": "ETH", "gamma": -0.02, "vega": -60.0, "gamma_loss_99_usd": 195.0, "vega_loss_usd": 300.0}],
+                "unmeasured": []},
+            "stablecoins": [{"venue": "derive-xyz", "account": "s", "asset": "USDC", "amount": 5000.0}],
+            "limits": {}}}"#;
+        let m = serde_json::from_str::<BookRisk>(text).unwrap().measurement;
+        assert_eq!(m.schema, 2);
+        assert_eq!(m.breakdown[0].spot_usd, 4000.0);
+        assert_eq!(m.breakdown[0].legs[0].leg, "spot");
+        let o = m.options.unwrap();
+        assert_eq!(o.vega_shock_points, 5.0);
+        assert_eq!(o.underlyings[0].gamma_loss_99_usd, Some(195.0));
+        assert_eq!(m.stablecoins[0].asset, "USDC");
+    }
+
+    #[test]
+    fn a_schema_1_measurement_reads_with_none_of_them() {
+        let text = r#"{"position": 1, "measurement": {"measured_at": 1, "var_99_usd": 1.0}}"#;
+        let m = serde_json::from_str::<BookRisk>(text).unwrap().measurement;
+        assert_eq!(m.schema, 1);
+        assert!(m.breakdown.is_empty() && m.options.is_none() && m.stablecoins.is_empty());
     }
 
     #[test]
