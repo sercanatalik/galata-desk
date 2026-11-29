@@ -4786,6 +4786,7 @@ fn the_ticket_offers_the_quick_sizes_chosen_in_settings(cx: &mut TestAppContext)
 
 // ---- The History section -------------------------------------------------
 
+mod paper;
 mod risk;
 mod shared_watchlist;
 mod watcher;

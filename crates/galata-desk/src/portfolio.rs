@@ -61,10 +61,53 @@ enum Tab {
     Orders,
 }
 
+/// Where a portfolio's snapshots come from: the venue, for the connected
+/// account, or galata-markets, for a paper account (`add-paper-trading`).
+enum Source {
+    Venue(Feed),
+    Paper(galata_desk_core::paper::PaperFeed),
+}
+
+impl Source {
+    fn refresh_now(&self) {
+        match self {
+            Source::Venue(feed) => feed.refresh_now(),
+            Source::Paper(feed) => feed.refresh(),
+        }
+    }
+
+    fn after_action(&self) {
+        match self {
+            Source::Venue(feed) => feed.refresh_after_action(),
+            Source::Paper(feed) => feed.refresh(),
+        }
+    }
+
+    fn watch_dexes(&self, dexes: std::collections::BTreeSet<String>) {
+        if let Source::Venue(feed) = self {
+            feed.watch_dexes(dexes);
+        }
+    }
+}
+
+/// A paper account shown in place of the connected one.
+pub struct PaperShown {
+    /// `paper/alpha`.
+    pub label: String,
+    pub trader: std::sync::Arc<galata_desk_core::paper::PaperTrader>,
+    /// The account's equity, as last read, for what it can trade.
+    equity: std::sync::Arc<std::sync::Mutex<galata_desk_core::rust_decimal::Decimal>>,
+    /// The strategies this desk has placed the account's orders with, most
+    /// recent first: what the ticket offers.
+    pub used: Vec<String>,
+}
+
 pub struct Portfolio {
     address: Address,
     snapshot: Snapshot,
-    feed: Feed,
+    feed: Source,
+    /// Set when this portfolio is a paper account's (`paper-desk`).
+    paper: Option<PaperShown>,
     _watch: Task<()>,
     scope: Scope,
     period: Period,
@@ -102,8 +145,79 @@ impl Portfolio {
             let _io = core.runtime.enter();
             Feed::start(Http::at(core.info_url()), address.as_str())
         };
+        let snapshots = feed.snapshots();
+        let actions = orders::Actions::new(&address, cx);
+        Self::build(
+            address,
+            Source::Venue(feed),
+            snapshots,
+            actions,
+            None,
+            window,
+            cx,
+        )
+    }
+
+    /// **A paper account's portfolio** (`paper-desk`): its state from
+    /// galata-markets, its orders through galata-markets' paper routes, and
+    /// nothing through the gate. `address` is the connected account's, asked
+    /// for nothing but the venue's terms and prices.
+    pub fn new_paper(
+        address: Address,
+        account: galata_desk_core::paper::PaperAccount,
+        client: galata_desk_core::paper::Client,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let feed = {
+            let core = Core::get(cx);
+            let _io = core.runtime.enter();
+            galata_desk_core::paper::PaperFeed::start(client.clone(), account.alias.clone())
+        };
+        let snapshots = feed.snapshots();
+        let trader = std::sync::Arc::new(galata_desk_core::paper::PaperTrader::new(
+            client,
+            account.alias.clone(),
+            feed.ids(),
+        ));
+        let equity = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+        let paper = orders::Paper::new(&address, trader.clone(), equity.clone(), cx);
+        let actions = orders::Actions::with(std::rc::Rc::new(paper), true, cx);
+        let shown = PaperShown {
+            label: account.label(),
+            trader,
+            equity,
+            used: Vec::new(),
+        };
+        Self::build(
+            address,
+            Source::Paper(feed),
+            snapshots,
+            actions,
+            Some(shown),
+            window,
+            cx,
+        )
+    }
+
+    /// The paper account shown, where this portfolio is one's.
+    #[cfg(test)]
+    pub fn paper(&self) -> Option<&PaperShown> {
+        self.paper.as_ref()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        address: Address,
+        feed: Source,
+        snapshots: tokio::sync::watch::Receiver<Snapshot>,
+        actions: orders::Actions,
+        paper: Option<PaperShown>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         #[allow(unused_mut)]
-        let mut snapshots = feed.snapshots();
+        let mut snapshots = snapshots;
         // In the headless tests the view is given its snapshots directly. The
         // feed still runs, on the I/O runtime's threads, and a wake-up from
         // one of them is activity the deterministic test scheduler refuses:
@@ -182,13 +296,12 @@ impl Portfolio {
                 let _ = this.update(cx, |this, cx| this.press(id, oid, window, cx));
             })
         });
-        let actions = orders::Actions::new(&address, cx);
-
         #[allow(unused_mut)]
         let mut this = Self {
             address,
             snapshot: Snapshot::default(),
             feed,
+            paper,
             _watch: watch,
             scope: Scope::default(),
             period: Period::default(),
@@ -266,6 +379,31 @@ impl Portfolio {
         }
     }
 
+    /// **A paper account's rows, made actionable**: its orders name their
+    /// market by the number the ticket learned for it, or a stand-in where
+    /// none was learned; galata-markets checks the venue's rules either way.
+    /// And its equity is kept for what it can trade.
+    fn paper_rows(&self, mut snapshot: Snapshot) -> Snapshot {
+        let Some(paper) = &self.paper else {
+            return snapshot;
+        };
+        if let Some(holdings) = &snapshot.holdings.data
+            && let Ok(mut equity) = paper.equity.lock()
+        {
+            *equity = holdings.perps_equity;
+        }
+        if let Some(orders) = snapshot.orders.data.as_mut() {
+            for order in orders.iter_mut().filter(|o| o.asset.is_none()) {
+                order.asset = Some(galata_desk_core::trade::assets::Asset {
+                    number: 0,
+                    sz_decimals: 8,
+                    spot: false,
+                });
+            }
+        }
+        snapshot
+    }
+
     /// The positions list as Portfolio draws it, for a blotter to mirror:
     /// its buttons are Portfolio's own.
     pub fn positions_grid<'a>(&self, cx: &'a gpui_kit::App) -> &'a Grid {
@@ -283,6 +421,7 @@ impl Portfolio {
     }
 
     fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        let snapshot = self.paper_rows(snapshot);
         let holdings_changed = snapshot.holdings.data != self.snapshot.holdings.data;
         if holdings_changed && let Some(holdings) = &snapshot.holdings.data {
             let rows = holdings.balances.iter().map(balance_row).collect();
@@ -388,16 +527,27 @@ impl Portfolio {
     /// address, copy, and disconnect.
     pub fn account_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let full = self.address.as_str().to_string();
+        // A paper account is named as one, never by the wallet behind it.
+        let shown = match &self.paper {
+            Some(paper) => div()
+                .id("paper-account")
+                .font_family(MONO)
+                .text_size(px(12.5))
+                .text_color(Palette::amber())
+                .child(paper.label.clone())
+                .test_support()
+                .into_any_element(),
+            None => div()
+                .font_family(MONO)
+                .text_size(px(12.5))
+                .child(f::short_address(&full))
+                .into_any_element(),
+        };
         h_flex()
             .gap_2()
             .pr_3()
             .child(div().w(px(1.)).h(px(16.)).bg(Palette::line()))
-            .child(
-                div()
-                    .font_family(MONO)
-                    .text_size(px(12.5))
-                    .child(f::short_address(&full)),
-            )
+            .child(shown)
             .child(
                 Button::new("copy-address")
                     .ghost()

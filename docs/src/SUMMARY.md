@@ -12,6 +12,7 @@
 - [Risk](risk.md)
 - [Watcher](watcher.md)
 - [Trading](trading.md)
+- [Paper trading](paper.md)
 - [Settings and storage](settings.md)
 
 # Reference
