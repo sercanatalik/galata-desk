@@ -1,0 +1,294 @@
+//! **The book's risk, as galata-markets serves it** (`add-risk-controls`).
+//!
+//! galata-risk measures the whole book across every venue and galata-markets
+//! serves its newest measurement at `/v1/risk`. The desk computes no risk
+//! figure and reads no venue for one: it reads that answer every
+//! [`EVERY`] and shows it.
+//!
+//! **The token goes only in the `Authorization` header, only to the saved
+//! address.** No error carries the token or a URL.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reqwest::header::AUTHORIZATION;
+use reqwest::{StatusCode, redirect};
+use serde::Deserialize;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::watcher::WatcherUrl;
+
+/// How often galata-markets is asked. galata-risk measures when a position
+/// changes or every five minutes, and reads positions every 30 seconds.
+pub const EVERY: Duration = Duration::from_secs(30);
+
+/// The Keychain name galata-markets' token for the desk is kept under.
+pub const MARKETS_TOKEN_NAME: &str = "markets-controlboard-token";
+
+/// Where galata-markets answers. The same rule as the watcher's address: the
+/// token crosses plain HTTP only on this Mac, a private network or Tailscale.
+pub type MarketsUrl = WatcherUrl;
+
+/// Why the book's risk could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RiskError {
+    #[error("galata-markets did not answer.")]
+    Unreachable,
+    #[error("galata-markets refused the token.")]
+    TokenRefused,
+    #[error("galata-markets does not grant this token risk data.")]
+    NotGranted,
+    #[error("The book has not been measured yet.")]
+    NotMeasured,
+    #[error("galata-markets cannot read the risk stream now.")]
+    Unavailable,
+    #[error("galata-markets answered unexpectedly ({status}).")]
+    Unexpected { status: u16 },
+}
+
+/// One risk factor of the book: every position on one underlying, netted
+/// across venues.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Factor {
+    pub factor: String,
+    /// Net exposure in US dollars: positive long, negative short.
+    pub exposure_usd: f64,
+    /// Its component of the VaR, when the book was measured.
+    #[serde(default, rename = "component_var_usd")]
+    pub component_usd: Option<f64>,
+    /// Its share of the VaR, percent.
+    #[serde(default)]
+    pub share_pct: Option<f64>,
+}
+
+/// A position or factor the book could not be measured without.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Unmeasured {
+    pub what: String,
+    pub why: String,
+}
+
+/// One limit's state.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LimitState {
+    /// `not_set`, `within`, `breached` or `unmeasured`.
+    pub state: String,
+    #[serde(default)]
+    pub figure: Option<f64>,
+    #[serde(default)]
+    pub limit: Option<f64>,
+}
+
+/// One measurement of the book, as galata-risk published it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Measurement {
+    /// When it was measured, microseconds since the epoch.
+    pub measured_at: i64,
+    /// The 1-day VaR at 99%, absent for an unmeasured book.
+    #[serde(default)]
+    pub var_99_usd: Option<f64>,
+    #[serde(default)]
+    pub gross_usd: Option<f64>,
+    #[serde(default)]
+    pub factors: Vec<Factor>,
+    #[serde(default)]
+    pub unmeasured: Vec<Unmeasured>,
+    #[serde(default)]
+    pub limits: BTreeMap<String, LimitState>,
+    /// How a proxy was used, as the measurement states it.
+    #[serde(default)]
+    pub proxy: Option<String>,
+}
+
+impl Measurement {
+    /// The book was measured: a VaR and nothing left out.
+    pub fn measured(&self) -> bool {
+        self.var_99_usd.is_some() && self.unmeasured.is_empty()
+    }
+}
+
+/// `/v1/risk`'s answer.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BookRisk {
+    /// Its position on the risk stream.
+    pub position: u64,
+    pub measurement: Measurement,
+}
+
+/// A client of galata-markets' risk routes.
+#[derive(Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    url: MarketsUrl,
+    token: String,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("url", &self.url)
+            .field("token", &"<hidden>")
+            .finish()
+    }
+}
+
+impl Client {
+    pub fn new(url: MarketsUrl, token: impl Into<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(10))
+            .redirect(redirect::Policy::none())
+            .user_agent(concat!("galata-desk/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("the HTTP client builds with static settings");
+        Self {
+            http,
+            url,
+            token: token.into().trim().to_string(),
+        }
+    }
+
+    /// `GET /v1/risk`: the newest measurement.
+    pub async fn book(&self) -> Result<BookRisk, RiskError> {
+        let r = self
+            .http
+            .get(format!("{}/v1/risk", self.url.as_str()))
+            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .send()
+            .await
+            // The library's error names the URL; it is dropped here.
+            .map_err(|_| RiskError::Unreachable)?;
+        let status = r.status();
+        match status {
+            StatusCode::OK => r.json().await.map_err(|_| RiskError::Unexpected {
+                status: status.as_u16(),
+            }),
+            StatusCode::UNAUTHORIZED => Err(RiskError::TokenRefused),
+            StatusCode::FORBIDDEN => Err(RiskError::NotGranted),
+            StatusCode::NOT_FOUND => Err(RiskError::NotMeasured),
+            StatusCode::SERVICE_UNAVAILABLE => Err(RiskError::Unavailable),
+            s => Err(RiskError::Unexpected { status: s.as_u16() }),
+        }
+    }
+}
+
+/// The book's risk as last read.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RiskSnapshot {
+    /// The newest answer read, kept when a later read fails.
+    pub book: Option<BookRisk>,
+    /// Why the latest read failed. `None` when it succeeded, and before the
+    /// first read.
+    pub problem: Option<RiskError>,
+    /// When galata-markets last answered, milliseconds since the epoch.
+    pub reached_ms: Option<u64>,
+    /// A read has finished, well or not.
+    pub asked: bool,
+}
+
+/// A running reader of the book's risk. Dropping it stops the reading.
+pub struct RiskFeed {
+    snapshots: watch::Receiver<RiskSnapshot>,
+    task: JoinHandle<()>,
+}
+
+impl RiskFeed {
+    /// Read `/v1/risk` every [`EVERY`] on the current Tokio runtime, the
+    /// first time at once.
+    pub fn start(client: Client) -> Self {
+        Self::start_every(client, EVERY)
+    }
+
+    /// The same, at another interval (for tests).
+    pub fn start_every(client: Client, every: Duration) -> Self {
+        let (tx, snapshots) = watch::channel(RiskSnapshot::default());
+        let task = tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(every);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                let answer = client.book().await;
+                let mut next = tx.borrow().clone();
+                next.asked = true;
+                match answer {
+                    Ok(book) => {
+                        next.book = Some(book);
+                        next.problem = None;
+                        next.reached_ms = Some(now_ms());
+                    }
+                    // A book never measured is an answer too.
+                    Err(RiskError::NotMeasured) => {
+                        next.book = None;
+                        next.problem = Some(RiskError::NotMeasured);
+                        next.reached_ms = Some(now_ms());
+                    }
+                    Err(e) => next.problem = Some(e),
+                }
+                if tx.send(next).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { snapshots, task }
+    }
+
+    /// A receiver that always holds the latest snapshot.
+    pub fn snapshots(&self) -> watch::Receiver<RiskSnapshot> {
+        self.snapshots.clone()
+    }
+}
+
+impl Drop for RiskFeed {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_measured_book_reads_as_galata_risk_publishes_it() {
+        let text = r#"{"position": 42, "measurement": {"schema": 1, "measured_at": 1795900000000000,
+            "code": "galata-risk@0.1.0", "var_99_usd": 1250.4, "returns": 399, "gross_usd": 48210.75,
+            "factors": [{"factor": "BTC", "exposure_usd": 30000.0, "component_var_usd": 905.3, "share_pct": 72.4},
+                        {"factor": "ETH", "exposure_usd": -18210.75, "component_var_usd": 345.1, "share_pct": 27.6}],
+            "unmeasured": [], "limits": {"var_99": {"state": "not_set"},
+            "gross": {"state": "within", "figure": 48210.75, "limit": 100000.0}}, "proxy": "a proxy"}}"#;
+        let book: BookRisk = serde_json::from_str(text).unwrap();
+        assert_eq!(book.position, 42);
+        let m = &book.measurement;
+        assert!(m.measured());
+        assert_eq!(m.factors[0].component_usd, Some(905.3));
+        assert_eq!(m.limits["var_99"].state, "not_set");
+        assert_eq!(m.limits["gross"].limit, Some(100000.0));
+    }
+
+    #[test]
+    fn an_unmeasured_book_names_what_and_why_and_has_no_var() {
+        let text = r#"{"position": 7, "measurement": {"measured_at": 1, "var_99_usd": null,
+            "gross_usd": 1000.0, "factors": [{"factor": "NVDA", "exposure_usd": 1000.0}],
+            "unmeasured": [{"what": "NVDA", "why": "no daily history"}], "limits": {}}}"#;
+        let book: BookRisk = serde_json::from_str(text).unwrap();
+        assert!(!book.measurement.measured());
+        assert_eq!(book.measurement.factors[0].share_pct, None);
+        assert_eq!(book.measurement.unmeasured[0].why, "no daily history");
+    }
+
+    #[test]
+    fn the_client_never_shows_its_token() {
+        let url = MarketsUrl::parse("http://127.0.0.1:8780").unwrap();
+        let text = format!("{:?}", Client::new(url, "secret-token"));
+        assert!(!text.contains("secret-token"), "{text}");
+    }
+}

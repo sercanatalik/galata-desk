@@ -146,9 +146,9 @@ pub struct Settings {
     /// Where galata-watcher answers, when one is connected. Its token is in
     /// the keychain, never here.
     pub watcher_url: Option<WatcherUrl>,
-    /// The Risk section's benchmark, kept while it is not held so that it
-    /// comes back when it is.
-    pub risk_benchmark: Option<MarketId>,
+    /// Where galata-markets answers, for the Risk section. Its token is in
+    /// the keychain, never here.
+    pub markets_url: Option<WatcherUrl>,
 }
 
 /// The order ticket's quick sizes: one to four whole US dollar amounts, each
@@ -290,9 +290,11 @@ struct SettingsRecord {
     /// its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     watcher_url: Option<String>,
-    /// Absent until a benchmark is chosen in Risk: the venue's coin name.
+    /// Absent until galata-markets is connected. An address that no longer
+    /// passes the check is dropped on its own. A `risk_benchmark` left by
+    /// the retired Risk computation is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    risk_benchmark: Option<String>,
+    markets_url: Option<String>,
 }
 
 fn amounts_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<u64>>, D::Error> {
@@ -421,10 +423,10 @@ impl Store {
                     .watcher_url
                     .as_deref()
                     .and_then(|u| WatcherUrl::parse(u).ok()),
-                risk_benchmark: record
-                    .risk_benchmark
-                    .filter(|c| !c.trim().is_empty())
-                    .map(MarketId::new),
+                markets_url: record
+                    .markets_url
+                    .as_deref()
+                    .and_then(|u| WatcherUrl::parse(u).ok()),
             })
             .unwrap_or_default()
     }
@@ -439,10 +441,10 @@ impl Store {
                 .watcher_url
                 .as_ref()
                 .map(|u| u.as_str().to_string()),
-            risk_benchmark: settings
-                .risk_benchmark
+            markets_url: settings
+                .markets_url
                 .as_ref()
-                .map(|m| m.coin().to_string()),
+                .map(|u| u.as_str().to_string()),
         };
         let text = serde_json::to_string_pretty(&record).expect("the record serialises");
         self.write_whole(SETTINGS_FILE, &text)
@@ -714,7 +716,7 @@ mod tests {
                 allow_mainnet_trading: false,
                 quick_sizes: QuickSizes::default(),
                 watcher_url: None,
-                risk_benchmark: None,
+                markets_url: None,
             }
         );
         let on = Settings {
@@ -727,27 +729,31 @@ mod tests {
     }
 
     #[test]
-    fn the_risk_benchmark_is_remembered_and_absent_until_chosen() {
+    fn the_markets_address_is_remembered_and_an_old_benchmark_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path());
-        assert_eq!(store.settings().risk_benchmark, None);
+        assert_eq!(store.settings().markets_url, None);
+        let url = WatcherUrl::parse("http://100.64.0.7:8780").unwrap();
         store
             .save_settings(&Settings {
-                risk_benchmark: Some(MarketId::new("xyz:SILVER")),
+                markets_url: Some(url.clone()),
                 ..Settings::default()
             })
             .unwrap();
-        assert_eq!(
-            store.settings().risk_benchmark,
-            Some(MarketId::new("xyz:SILVER"))
-        );
+        assert_eq!(store.settings().markets_url, Some(url));
         let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
         assert!(
-            text.contains("\"risk_benchmark\": \"xyz:SILVER\""),
+            text.contains("\"markets_url\": \"http://100.64.0.7:8780\""),
             "{text}"
         );
-        // The rest of the settings are untouched by it.
+        // A file from before, with a benchmark, still reads.
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"v":1,"network":"mainnet","risk_benchmark":"xyz:SILVER"}"#,
+        )
+        .unwrap();
         assert_eq!(store.settings().network, Network::Mainnet);
+        assert_eq!(store.settings().markets_url, None);
     }
 
     #[test]
@@ -964,7 +970,7 @@ mod tests {
                 allow_mainnet_trading: true,
                 quick_sizes: QuickSizes::default(),
                 watcher_url: None,
-                risk_benchmark: None,
+                markets_url: None,
             }
         );
     }
@@ -1006,7 +1012,7 @@ mod tests {
             allow_mainnet_trading: false,
             quick_sizes: QuickSizes::check(&["20000", "2000"]).unwrap(),
             watcher_url: None,
-            risk_benchmark: None,
+            markets_url: None,
         };
         store.save_settings(&settings).unwrap();
         assert_eq!(store.settings(), settings);
@@ -1031,7 +1037,7 @@ mod tests {
                 allow_mainnet_trading: true,
                 quick_sizes: QuickSizes::check(&["2000"]).unwrap(),
                 watcher_url: None,
-                risk_benchmark: None,
+                markets_url: None,
             })
             .unwrap();
         let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();

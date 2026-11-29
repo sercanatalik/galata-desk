@@ -87,7 +87,7 @@ fn open_at(
             allow_mainnet_trading: stored.allow_mainnet_trading,
             quick_sizes: stored.quick_sizes,
             watcher_url: stored.watcher_url,
-            risk_benchmark: stored.risk_benchmark,
+            markets_url: stored.markets_url,
             // Nothing listens here: every venue request fails at once,
             // whichever network is chosen.
             info_override: Some("http://127.0.0.1:9/info".into()),

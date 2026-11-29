@@ -1,417 +1,401 @@
-//! The Risk section: how much the open positions could lose in a day, each
-//! one's share of that, their exposure to a benchmark, and which of them
-//! move together.
+//! The Risk section: the whole book's risk across every venue, as
+//! galata-markets serves galata-risk's newest measurement (`add-risk-controls`).
 //!
-//! Positions are the Portfolio view's. What is this section's own is the
-//! candle history it loads and the user's choices: the periods compared and
-//! focused, the covariance estimator, the confidence, the benchmark and the
-//! cluster threshold. All the arithmetic is
-//! [`galata_desk_core::risk::RiskReport`]; this file only draws it.
-
-mod beta;
-mod matrix;
-mod var;
+//! The desk computes no risk figure and reads no venue for one. It shows
+//! the 1-day VaR at 99%, the gross exposure, each factor's exposure and share
+//! of the VaR, each limit's state and when the book was measured; or, for a
+//! book that could not be measured, every reason galata-markets gives.
+//!
+//! galata-markets' address is saved in Settings and its token in the
+//! keychain. The section reads it every 30 seconds while an account is
+//! connected; [`Risk::reconnect`] starts again after Settings change it.
 
 use std::cell::RefCell;
 
 use galata_desk_core::market::feed::{Clock, system_clock};
-use galata_desk_core::market::{Interval, MarketId};
-use galata_desk_core::model::PositionRow;
-use galata_desk_core::risk::feed::{RiskCandles, RiskFeed};
-use galata_desk_core::risk::report::{Exclusion, FocusState};
-use galata_desk_core::risk::{
-    Confidence, Estimator, RiskPeriod, RiskPosition, RiskReport, RiskSettings,
-};
-use galata_desk_core::rust_decimal::prelude::ToPrimitive;
-use galata_desk_core::venue::Http;
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::tab::TabBar;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+#[cfg(not(test))]
+use galata_desk_core::risk::{Client, RiskFeed};
+use galata_desk_core::risk::{MARKETS_TOKEN_NAME, Measurement, RiskError, RiskSnapshot};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, Subscription, Task, TestSupportExt, Window, div, px};
+use gpui_kit::{AnyElement, Context, Task, TestSupportExt, Window, div, px};
 
 use crate::Core;
-use crate::portfolio::Portfolio;
 use crate::theme::Palette;
 use crate::ui;
 
-/// Which of the section's two views is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum View {
-    #[default]
-    VarCovariance,
-    BetaClusters,
-}
-
-/// What the matrix shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MatrixView {
-    #[default]
-    Correlation,
-    Covariance,
-}
+/// A measurement older than this is said to be stale: galata-risk measures
+/// at least every five minutes.
+pub const STALE_MS: u64 = 15 * 60 * 1000;
 
 /// What the section last drew, for tests.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drawn {
-    /// `empty`, `loading`, `too-few` or `ready`.
+    /// `not-connected`, `loading`, `unreachable`, `not-measured`,
+    /// `measured` or `unmeasured`.
     pub state: &'static str,
     /// The cards along the top, as `name: value`.
     pub cards: Vec<String>,
-    /// The Periods table, one line per row.
-    pub periods: Vec<String>,
-    /// The matrix's diagonal cells, as drawn.
-    pub diagonal: Vec<String>,
-    /// The line beside the matrix's title.
-    pub matrix_note: String,
-    /// The breakdown, as `market component`.
-    pub components: Vec<(String, String)>,
-    /// Parametric VaR as the breakdown states it.
-    pub var: String,
-    /// The beta table, one line per row: market, beta, R², equivalent.
-    pub betas: Vec<String>,
-    /// Markets marked as poorly explained by the benchmark.
-    pub low_r2: Vec<String>,
-    /// Markets marked as oracle-priced.
-    pub oracle: Vec<String>,
-    /// The clusters, as their member coins joined by `+`.
-    pub clusters: Vec<String>,
-    /// The notice naming excluded markets, if any.
-    pub excluded: String,
+    /// The factors table, one line per factor: factor, exposure, share.
+    pub factors: Vec<String>,
+    /// Each limit, as `name: state`.
+    pub limits: Vec<String>,
+    /// Each reason the book was not measured, as `what: why`.
+    pub reasons: Vec<String>,
+    /// When the book was measured, as the section states it.
+    pub measured: String,
+    /// The problem with the latest read, if any.
+    pub problem: String,
 }
 
 pub struct Risk {
-    portfolio: Entity<Portfolio>,
-    feed: RiskFeed,
-    candles: RiskCandles,
+    snapshot: RiskSnapshot,
+    /// An address and a token are saved.
+    connected: bool,
     clock: Clock,
-    settings: RiskSettings,
-    view: View,
-    matrix: MatrixView,
-    /// What the feed was last asked for, so it is asked again only on change.
-    wanted: (Vec<MarketId>, Vec<Interval>),
     drawn: RefCell<Drawn>,
+    #[cfg(not(test))]
+    _feed: Option<RiskFeed>,
     _watch: Task<()>,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl Risk {
-    pub fn new(portfolio: Entity<Portfolio>, cx: &mut Context<Self>) -> Self {
-        let core = Core::get(cx);
-        let settings = RiskSettings {
-            benchmark: core.risk_benchmark.clone(),
-            ..RiskSettings::default()
-        };
-        // The feed's task runs on the I/O runtime. It asks the venue nothing
-        // until the section is first drawn.
-        let feed = {
-            let _io = core.runtime.enter();
-            RiskFeed::live(Http::at(core.info_url()))
-        };
-        #[allow(unused_mut)]
-        let mut snapshots = feed.snapshots();
-        // As in the other sections: the headless tests give the view its
-        // candles directly and do not listen to the feed.
-        #[cfg(test)]
-        let watch = {
-            drop(snapshots);
-            Task::ready(())
-        };
-        #[cfg(not(test))]
-        let watch = cx.spawn(async move |this, cx| {
-            while snapshots.changed().await.is_ok() {
-                let snapshot = snapshots.borrow_and_update().clone();
-                let applied = this.update(cx, |this: &mut Self, cx| {
-                    this.candles = snapshot;
-                    cx.notify();
-                });
-                if applied.is_err() {
-                    break;
-                }
-            }
-        });
-        let subscriptions = vec![cx.observe(&portfolio, |_, _, cx| cx.notify())];
-        Self {
-            portfolio,
-            feed,
-            candles: RiskCandles::default(),
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            snapshot: RiskSnapshot::default(),
+            connected: false,
             clock: system_clock(),
-            settings,
-            view: View::default(),
-            matrix: MatrixView::default(),
-            wanted: (Vec::new(), Vec::new()),
             drawn: RefCell::new(Drawn::default()),
-            _watch: watch,
-            _subscriptions: subscriptions,
-        }
+            #[cfg(not(test))]
+            _feed: None,
+            _watch: Task::ready(()),
+        };
+        this.reconnect(cx);
+        this
     }
 
-    fn positions(&self, cx: &Context<Self>) -> Option<Vec<RiskPosition>> {
-        self.portfolio
-            .read(cx)
-            .positions()
-            .map(|rows| rows.iter().filter_map(risk_position).collect())
-    }
-
-    /// Ask the feed for every held market at every interval the choices
-    /// need, the focused period's first.
-    fn keep_loading(&mut self, positions: &[RiskPosition]) {
-        let markets: Vec<MarketId> = positions.iter().map(|p| p.market.clone()).collect();
-        let mut intervals = vec![self.settings.focus.interval()];
-        for i in self.settings.intervals() {
-            if !intervals.contains(&i) {
-                intervals.push(i);
+    /// Read galata-markets as Settings now say: a new reader when an address
+    /// and token are saved, none otherwise.
+    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        let core = Core::get(cx);
+        let token = core.secrets.get(MARKETS_TOKEN_NAME).ok().flatten();
+        let url = core.markets_url.clone();
+        self.snapshot = RiskSnapshot::default();
+        self.connected = url.is_some() && token.is_some();
+        // The headless tests give the view its snapshots directly.
+        #[cfg(not(test))]
+        {
+            self._feed = None;
+            self._watch = Task::ready(());
+            if let (Some(url), Some(token)) = (url, token) {
+                let feed = {
+                    let _io = core.runtime.enter();
+                    RiskFeed::start(Client::new(url, token))
+                };
+                let mut snapshots = feed.snapshots();
+                self._watch = cx.spawn(async move |this, cx| {
+                    while snapshots.changed().await.is_ok() {
+                        let snapshot = snapshots.borrow_and_update().clone();
+                        if this
+                            .update(cx, |this: &mut Self, cx| this.set_snapshot(snapshot, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                self._feed = Some(feed);
             }
         }
-        let wanted = (markets, intervals);
-        if wanted != self.wanted {
-            self.feed.want(wanted.0.clone(), wanted.1.clone());
-            self.wanted = wanted;
-        }
-    }
-
-    fn set_benchmark(&mut self, market: MarketId, cx: &mut Context<Self>) {
-        self.settings.benchmark = Some(market.clone());
-        cx.global_mut::<Core>().risk_benchmark = Some(market);
-        // A choice that could not be saved still applies until the app quits.
-        let core = Core::get(cx);
-        let _ = core.store.save_settings(&core.settings());
+        #[cfg(test)]
+        let _ = (url, token);
         cx.notify();
     }
 
-    fn controls(&self, cx: &mut Context<Self>) -> AnyElement {
-        let s = &self.settings;
-        let group = |name: &'static str, body: AnyElement| {
-            v_flex()
-                .gap(px(6.))
-                .child(ui::label(name).text_size(px(11.5)))
-                .child(body)
+    pub fn set_snapshot(&mut self, snapshot: RiskSnapshot, cx: &mut Context<Self>) {
+        self.snapshot = snapshot;
+        cx.notify();
+    }
+
+    fn measured_line(&self, m: &Measurement) -> String {
+        let now = (self.clock)();
+        let at_ms = (m.measured_at / 1000).max(0) as u64;
+        let age = now.saturating_sub(at_ms);
+        let minutes = age / 60_000;
+        let ago = match minutes {
+            0 => "less than a minute ago".to_string(),
+            1 => "1 minute ago".to_string(),
+            n if n < 120 => format!("{n} minutes ago"),
+            n => format!("{} hours ago", n / 60),
         };
-        let periods = h_flex()
-            .gap_3()
-            .children(RiskPeriod::ALL.into_iter().map(|p| {
-                Checkbox::new(("risk-compare", p as usize))
-                    .label(p.label())
-                    .checked(s.periods.contains(&p))
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                        if *checked {
-                            this.settings.periods.insert(p);
-                        } else {
-                            this.settings.periods.remove(&p);
-                        }
-                        cx.notify();
-                    }))
-            }));
-        let focus = TabBar::new("risk-focus")
-            .segmented()
-            .xsmall()
-            .selected_index(
-                RiskPeriod::ALL
-                    .iter()
-                    .position(|p| *p == s.focus)
-                    .unwrap_or(0),
-            )
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.settings.focus = RiskPeriod::ALL[*ix];
-                cx.notify();
-            }))
-            .children(RiskPeriod::ALL.map(|p| p.label()));
-        let estimator = TabBar::new("risk-estimator")
-            .segmented()
-            .xsmall()
-            .selected_index(
-                Estimator::ALL
-                    .iter()
-                    .position(|e| *e == s.estimator)
-                    .unwrap_or(0),
-            )
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.settings.estimator = Estimator::ALL[*ix];
-                cx.notify();
-            }))
-            .children(Estimator::ALL.map(|e| e.label()));
-        let confidence = TabBar::new("risk-confidence")
-            .segmented()
-            .xsmall()
-            .selected_index(
-                Confidence::ALL
-                    .iter()
-                    .position(|c| *c == s.confidence)
-                    .unwrap_or(0),
-            )
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.settings.confidence = Confidence::ALL[*ix];
-                cx.notify();
-            }))
-            .children(Confidence::ALL.map(|c| c.label()));
-        h_flex()
-            .flex_wrap()
-            .items_end()
-            .gap(px(24.))
-            .child(group("Focused period", focus.into_any_element()))
-            .child(group("Periods compared", periods.into_any_element()))
-            .child(group("Estimator", estimator.into_any_element()))
-            .child(group("Confidence", confidence.into_any_element()))
-            .child(group(
-                "Horizon",
-                ui::figure("1 day", px(13.)).h(px(24.)).into_any_element(),
-            ))
-            .into_any_element()
+        if age > STALE_MS {
+            format!("Measured {ago}: galata-risk may have stopped.")
+        } else {
+            format!("Measured {ago}.")
+        }
+    }
+
+    fn body(&self, drawn: &mut Drawn) -> AnyElement {
+        if !self.connected {
+            drawn.state = "not-connected";
+            return ui::panel()
+                .id("risk-not-connected")
+                .test_support()
+                .p_5()
+                .gap_2()
+                .child(ui::label(
+                    "The book's risk comes from galata-markets. Connect it in Settings, under galata-markets, with its address and the desk's token.",
+                ))
+                .into_any_element();
+        }
+        if let Some(problem) = &self.snapshot.problem {
+            drawn.problem = problem.to_string();
+        }
+        let Some(book) = &self.snapshot.book else {
+            return match &self.snapshot.problem {
+                None => {
+                    drawn.state = "loading";
+                    h_flex()
+                        .id("risk-loading")
+                        .test_support()
+                        .gap_3()
+                        .child(ui::placeholder(px(220.), px(64.)))
+                        .child(ui::placeholder(px(220.), px(64.)))
+                        .child(ui::label("Asking galata-markets\u{2026}"))
+                        .into_any_element()
+                }
+                Some(RiskError::NotMeasured) => {
+                    drawn.state = "not-measured";
+                    ui::panel()
+                        .id("risk-not-measured")
+                        .test_support()
+                        .p_5()
+                        .child(ui::label(
+                            "galata-markets has no measurement of the book yet: galata-risk has not published one.",
+                        ))
+                        .into_any_element()
+                }
+                Some(problem) => {
+                    drawn.state = "unreachable";
+                    ui::notice(format!("The book's risk cannot be read. {problem}"))
+                        .id("risk-problem")
+                        .test_support()
+                        .into_any_element()
+                }
+            };
+        };
+        let m = &book.measurement;
+        drawn.measured = self.measured_line(m);
+        let mut page = v_flex().gap(px(16.));
+        if let Some(problem) = &self.snapshot.problem {
+            page = page.child(
+                ui::notice(format!("Showing the last measurement read. {problem}"))
+                    .id("risk-stale")
+                    .test_support(),
+            );
+        }
+
+        let var = m.var_99_usd;
+        let mut cards = h_flex().gap_3().flex_wrap();
+        let var_text = var.map(usd).unwrap_or_else(|| "\u{2014}".into());
+        cards = cards.child(card(
+            "1-day VaR 99%".into(),
+            var_text,
+            "EWMA \u{3bb} 0.94 over daily returns".into(),
+            drawn,
+        ));
+        cards = cards.child(card(
+            "Gross exposure".into(),
+            m.gross_usd.map(usd).unwrap_or_else(|| "\u{2014}".into()),
+            "Every position across every venue".into(),
+            drawn,
+        ));
+        if let Some(top) = m
+            .factors
+            .iter()
+            .filter(|f| f.share_pct.is_some())
+            .max_by(|a, b| a.share_pct.partial_cmp(&b.share_pct).unwrap())
+        {
+            cards = cards.child(card(
+                "Largest factor".into(),
+                format!("{} {:.0}%", top.factor, top.share_pct.unwrap_or(0.0)),
+                "Its share of the VaR".into(),
+                drawn,
+            ));
+        }
+        page = page.child(cards).child(
+            ui::label(drawn.measured.clone())
+                .id("risk-measured")
+                .test_support(),
+        );
+
+        if m.measured() {
+            drawn.state = "measured";
+        } else {
+            drawn.state = "unmeasured";
+            let mut reasons = v_flex().gap(px(4.));
+            for u in &m.unmeasured {
+                drawn.reasons.push(format!("{}: {}", u.what, u.why));
+                reasons = reasons.child(
+                    h_flex()
+                        .gap_2()
+                        .child(ui::figure(u.what.clone(), px(13.)))
+                        .child(ui::label(u.why.clone())),
+                );
+            }
+            page = page.child(
+                ui::panel()
+                    .id("risk-unmeasured")
+                    .test_support()
+                    .px_5()
+                    .py_4()
+                    .gap_2()
+                    .child(heading("The book cannot be measured"))
+                    .child(reasons),
+            );
+        }
+
+        let mut factors = v_flex().px_5().py_4().gap(px(2.)).child(heading("Factors"));
+        factors = factors.child(
+            h_flex()
+                .child(ui::label("Factor").w(px(140.)))
+                .child(ui::label("Exposure").w(px(140.)))
+                .child(ui::label("Component VaR").w(px(140.)))
+                .child(ui::label("Share of VaR")),
+        );
+        let mut sorted = m.factors.clone();
+        sorted.sort_by(|a, b| {
+            b.exposure_usd
+                .abs()
+                .partial_cmp(&a.exposure_usd.abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for f in &sorted {
+            let share = f
+                .share_pct
+                .map(|s| format!("{s:.1}%"))
+                .unwrap_or_else(|| "\u{2014}".into());
+            let component = f
+                .component_usd
+                .map(usd)
+                .unwrap_or_else(|| "\u{2014}".into());
+            drawn.factors.push(format!(
+                "{} {} {}",
+                f.factor,
+                usd_signed(f.exposure_usd),
+                share
+            ));
+            factors = factors.child(
+                h_flex()
+                    .h(px(28.))
+                    .child(ui::figure(f.factor.clone(), px(13.)).w(px(140.)))
+                    .child(
+                        ui::figure(usd_signed(f.exposure_usd), px(13.))
+                            .w(px(140.))
+                            .text_color(ui::tone_of(sign(f.exposure_usd))),
+                    )
+                    .child(ui::figure(component, px(13.)).w(px(140.)))
+                    .child(ui::figure(share, px(13.))),
+            );
+        }
+        page = page.child(ui::panel().id("risk-factors").test_support().child(factors));
+
+        let mut limits = v_flex().px_5().py_4().gap(px(2.)).child(heading("Limits"));
+        for (name, state) in &m.limits {
+            let word = match state.state.as_str() {
+                "not_set" => "not set".to_string(),
+                "within" => format!(
+                    "within: {} of {}",
+                    state.figure.map(usd).unwrap_or_default(),
+                    state.limit.map(usd).unwrap_or_default()
+                ),
+                "breached" => format!(
+                    "breached: {} over {}",
+                    state.figure.map(usd).unwrap_or_default(),
+                    state.limit.map(usd).unwrap_or_default()
+                ),
+                "unmeasured" => "unmeasured".to_string(),
+                other => other.to_string(),
+            };
+            drawn.limits.push(format!("{}: {word}", limit_name(name)));
+            let tone = if state.state == "breached" {
+                Palette::loss()
+            } else {
+                Palette::text()
+            };
+            limits = limits.child(ui::row(
+                limit_name(name),
+                ui::figure(word, px(13.)).text_color(tone),
+            ));
+        }
+        if m.limits.is_empty() {
+            limits = limits.child(ui::label("galata-risk evaluates no limit."));
+        }
+        page = page.child(ui::panel().id("risk-limits").test_support().child(limits));
+        if let Some(proxy) = &m.proxy {
+            page = page.child(ui::label(format!("{proxy}.")).text_size(px(12.)));
+        }
+        page.into_any_element()
     }
 }
 
-/// A portfolio row as the risk figures need it: signed USD value and the
-/// mark, from the row's own mark or its value over its size.
-fn risk_position(row: &PositionRow) -> Option<RiskPosition> {
-    let notional = row.signed_value().to_f64()?;
-    let mark = row
-        .mark
-        .or_else(|| (!row.size.is_zero()).then(|| row.value.abs() / row.size.abs()))
-        .and_then(|m| m.to_f64())
-        .unwrap_or(0.0);
-    Some(RiskPosition {
-        market: MarketId::from_parts(&row.dex, &row.market),
-        notional,
-        mark,
-    })
-}
-
 impl Render for Risk {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let positions = self.positions(cx);
-        if let Some(p) = &positions {
-            self.keep_loading(p);
-        }
-        let now = (self.clock)();
-        let report = positions
-            .as_ref()
-            .map(|p| RiskReport::compute(p, &self.candles.series, now, &self.settings));
-
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let mut drawn = Drawn::default();
-        let view_tabs = TabBar::new("risk-view")
-            .underline()
-            .small()
-            .selected_index(match self.view {
-                View::VarCovariance => 0,
-                View::BetaClusters => 1,
-            })
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.view = if *ix == 0 {
-                    View::VarCovariance
-                } else {
-                    View::BetaClusters
-                };
-                cx.notify();
-            }))
-            .children(["VaR & covariance", "Beta & clusters"]);
-
-        let mut page = v_flex()
-            .w_full()
-            .max_w(px(1440.))
-            .gap(px(16.))
-            .p_5()
-            .child(view_tabs)
-            .child(self.controls(cx));
-
-        if let Some(r) = &report
-            && !r.excluded.is_empty()
-        {
-            let names: Vec<String> = r
-                .excluded
-                .iter()
-                .map(|(m, why)| {
-                    format!(
-                        "{} ({})",
-                        m.coin(),
-                        match why {
-                            Exclusion::Failed => "history could not be loaded",
-                            Exclusion::TooShort => "too little history",
-                        }
-                    )
-                })
-                .collect();
-            let text = format!("Figures exclude {}.", names.join(", "));
-            drawn.excluded = text.clone();
-            page = page.child(ui::notice(text).id("risk-excluded").test_support());
-        }
-
-        let body: AnyElement = match (&positions, &report) {
-            (None, _) | (_, None) => {
-                drawn.state = "loading";
-                ui::placeholder(px(420.), px(24.)).into_any_element()
-            }
-            (Some(_), Some(r)) => match &r.focus {
-                FocusState::Empty => {
-                    drawn.state = "empty";
-                    ui::panel()
-                        .id("risk-empty")
-                        .test_support()
-                        .p_5()
-                        .child(ui::label("No open positions: there is nothing to measure."))
-                        .into_any_element()
-                }
-                FocusState::Loading => {
-                    drawn.state = "loading";
-                    v_flex()
-                        .gap(px(16.))
-                        .child(
-                            h_flex()
-                                .id("risk-loading")
-                                .test_support()
-                                .gap_3()
-                                .child(ui::placeholder(px(220.), px(64.)))
-                                .child(ui::placeholder(px(220.), px(64.)))
-                                .child(ui::placeholder(px(220.), px(64.)))
-                                .child(ui::label("Loading candle history…")),
-                        )
-                        .when(self.view == View::VarCovariance, |d| {
-                            d.child(var::periods(self, r, &mut drawn))
-                        })
-                        .into_any_element()
-                }
-                FocusState::TooFew { count } => {
-                    drawn.state = "too-few";
-                    v_flex()
-                        .gap(px(16.))
-                        .child(ui::notice(format!(
-                            "{} has only {count} return{} shared by every position: too few to estimate risk.",
-                            self.settings.focus.label(),
-                            if *count == 1 { "" } else { "s" }
-                        )))
-                        .when(self.view == View::VarCovariance, |d| {
-                            d.child(var::periods(self, r, &mut drawn))
-                        })
-                        .into_any_element()
-                }
-                FocusState::Ready(f) => {
-                    drawn.state = "ready";
-                    match self.view {
-                        View::VarCovariance => var::render(self, r, f, &mut drawn, cx),
-                        View::BetaClusters => beta::render(self, r, f, &mut drawn, cx),
-                    }
-                }
-            },
-        };
-        if let Some(r) = &report {
-            drawn.oracle = r
-                .included
-                .iter()
-                .filter(|p| p.oracle_priced())
-                .map(|p| p.market.coin().to_string())
-                .collect();
-        }
+        let body = self.body(&mut drawn);
         *self.drawn.borrow_mut() = drawn;
-
         div()
             .id("risk")
             .test_support()
             .size_full()
             .overflow_y_scroll()
-            .child(h_flex().w_full().justify_center().child(page.child(body)))
+            .child(
+                h_flex().w_full().justify_center().child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(1440.))
+                        .gap(px(16.))
+                        .p_5()
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child("The book across every venue"),
+                        )
+                        .child(body),
+                ),
+            )
     }
 }
 
 // ---- Formatting -------------------------------------------------------------
+
+fn limit_name(name: &str) -> String {
+    match name {
+        "var_99" => "1-day VaR 99%".into(),
+        "gross" => "Gross exposure".into(),
+        "factor_share" => "Largest factor's share".into(),
+        other => other.into(),
+    }
+}
+
+fn heading(text: &'static str) -> gpui_kit::Div {
+    div()
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_size(px(12.5))
+        .pb_1()
+        .child(text)
+}
+
+fn sign(v: f64) -> i32 {
+    if v.round() > 0.0 {
+        1
+    } else if v.round() < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
 
 fn group(n: u64) -> String {
     let s = n.to_string();
@@ -441,60 +425,17 @@ pub(crate) fn usd_signed(v: f64) -> String {
     }
 }
 
-/// A quantity of a market's units to four significant figures, signed:
-/// `+0.02449 BTC`, `-65,625 DOGE`.
-pub(crate) fn units(v: f64, market: &MarketId) -> String {
-    let a = v.abs();
-    let body = if a >= 1000.0 {
-        group(a.round() as u64)
-    } else if a == 0.0 {
-        "0".into()
-    } else {
-        let places = (3 - a.log10().floor() as i32).max(0) as usize;
-        format!("{a:.places$}")
-    };
-    let sign = if v > 0.0 && body != "0" {
-        "+"
-    } else if v < 0.0 && body != "0" {
-        "-"
-    } else {
-        ""
-    };
-    format!("{sign}{body} {}", market.ticker())
-}
-
-/// A card along the top of a view.
-pub(crate) fn card(
-    name: String,
-    value: String,
-    note: String,
-    tone: gpui_kit::Hsla,
-    drawn: &mut Drawn,
-) -> AnyElement {
+/// A card along the top.
+fn card(name: String, value: String, note: String, drawn: &mut Drawn) -> AnyElement {
     drawn.cards.push(format!("{name}: {value}"));
     ui::panel()
-        .flex_1()
-        .min_w(px(200.))
+        .w(px(240.))
         .px_4()
         .py_3()
-        .gap(px(6.))
+        .gap(px(4.))
         .child(ui::label(name))
-        .child(ui::figure(value, px(22.)).text_color(tone))
+        .child(ui::figure(value, px(22.)))
         .child(ui::label(note).text_size(px(12.)))
-        .into_any_element()
-}
-
-/// A small amber tag beside a market's name.
-pub(crate) fn tag(text: &'static str) -> AnyElement {
-    div()
-        .px(px(6.))
-        .rounded(px(4.))
-        .bg(Palette::amber_ground())
-        .border_1()
-        .border_color(Palette::amber_line())
-        .text_color(Palette::amber_text())
-        .text_size(px(10.5))
-        .child(text)
         .into_any_element()
 }
 
@@ -504,34 +445,12 @@ impl Risk {
         self.drawn.borrow().clone()
     }
 
-    /// Hand the view candles as the feed would.
-    pub fn set_candles(
-        &mut self,
-        series: std::collections::HashMap<
-            (MarketId, Interval),
-            galata_desk_core::risk::SeriesState,
-        >,
-        cx: &mut Context<Self>,
-    ) {
-        self.candles = RiskCandles {
-            version: self.candles.version + 1,
-            series: std::sync::Arc::new(series),
-        };
-        cx.notify();
-    }
-
-    /// Read the clock from here instead of the system's.
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
     }
 
-    pub fn settings(&self) -> &RiskSettings {
-        &self.settings
-    }
-
-    /// What the feed was last asked for.
-    pub fn wanted(&self) -> &(Vec<MarketId>, Vec<Interval>) {
-        &self.wanted
+    pub fn connected(&self) -> bool {
+        self.connected
     }
 }
 
@@ -546,10 +465,6 @@ mod tests {
         assert_eq!(usd_signed(2400.0), "+$2,400");
         assert_eq!(usd_signed(-21000.0), "-$21,000");
         assert_eq!(usd_signed(0.2), "$0");
-        let btc = MarketId::new("BTC");
-        assert_eq!(units(0.024_489_8, &btc), "+0.02449 BTC");
-        assert_eq!(units(-0.81, &btc), "-0.8100 BTC");
-        assert_eq!(units(-65_625.0, &MarketId::new("DOGE")), "-65,625 DOGE");
-        assert_eq!(units(12.5, &MarketId::new("xyz:SILVER")), "+12.50 SILVER");
+        assert_eq!(limit_name("var_99"), "1-day VaR 99%");
     }
 }

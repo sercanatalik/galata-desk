@@ -107,12 +107,29 @@ impl Desk {
             SettingsEvent::MainnetTrading(allowed) => this.set_mainnet_trading(*allowed, cx),
             SettingsEvent::QuickSizes(list) => this.set_quick_sizes(list.clone(), cx),
             SettingsEvent::Watcher(url) => this.set_watcher(url.clone(), window, cx),
+            SettingsEvent::Markets(url) => this.set_markets(url.clone(), cx),
             SettingsEvent::Done => this.close_settings(cx),
         });
         let link = self.watcher.clone();
         view.update(cx, |view, cx| view.set_link(link, cx));
         self.settings = Some((view, events));
         cx.notify();
+    }
+
+    /// Read the book's risk from this galata-markets from now on, or from
+    /// none, and remember it.
+    fn set_markets(
+        &mut self,
+        url: Option<galata_desk_core::risk::MarketsUrl>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.global_mut::<Core>().markets_url = url;
+        let core = Core::get(cx);
+        // A choice that could not be saved still applies until the app quits.
+        let _ = core.store.save_settings(&core.settings());
+        if let Screen::Connected { risk, .. } = &self.screen {
+            risk.update(cx, |risk, cx| risk.reconnect(cx));
+        }
     }
 
     /// Connect to this watcher from now on, or to none, and remember it.
@@ -254,10 +271,8 @@ impl Desk {
             let portfolio = view.clone();
             cx.new(|cx| History::new(portfolio, address, window, cx))
         };
-        let risk = {
-            let portfolio = view.clone();
-            cx.new(|cx| Risk::new(portfolio, cx))
-        };
+        // The book's risk is galata-markets', not this account's.
+        let risk = cx.new(Risk::new);
         #[allow(unused_mut)]
         let mut screen = Screen::Connected {
             section: Section::Portfolio,
@@ -594,7 +609,6 @@ impl Render for Desk {
                         portfolio.update(cx, |view, cx| view.freshness(cx)),
                         history.clone().into_any_element(),
                     ),
-                    // Risk's positions are the portfolio's.
                     (Section::Risk, _) => (
                         portfolio.update(cx, |view, cx| view.freshness(cx)),
                         risk.clone().into_any_element(),

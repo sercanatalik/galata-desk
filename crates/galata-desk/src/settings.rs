@@ -6,6 +6,7 @@
 use galata_desk_core::api_key::ApiKey;
 use galata_desk_core::connect::Address;
 use galata_desk_core::network::Network;
+use galata_desk_core::risk::MARKETS_TOKEN_NAME;
 use galata_desk_core::secrets::{WATCHER_TOKEN_NAME, api_key_name};
 use galata_desk_core::store::{QuickSizeRule, QuickSizes};
 use std::collections::BTreeSet;
@@ -39,6 +40,9 @@ pub const QUICK_SIZES_NOTE: &str = "The dollar amounts the order ticket offers a
 /// What the page says about the watcher.
 pub const WATCHER_NOTE: &str = "galata-watcher sends Telegram alerts for your accounts while the desk is closed. Connect it here to see its health, choose the accounts it watches, and change its call levels and stop alerts. Its token is kept in the macOS Keychain, never in a file, and is not shown again after saving.";
 
+/// What the page says about galata-markets.
+pub const MARKETS_NOTE: &str = "The Risk section shows the whole book's risk across every venue as galata-markets serves it. Connect it here with its address and the desk's token (galata-markets' controlboard client). The token is kept in the macOS Keychain, never in a file, and is not shown again after saving.";
+
 /// What the page says about the accounts the watcher watches.
 pub const WATCHED_NOTE: &str = "The accounts galata-markets serves the watcher, by venue and alias. Watching every account includes one added later, such as a new Derive subaccount.";
 
@@ -54,6 +58,9 @@ pub enum SettingsEvent {
     /// Connect to the watcher at this address, whose token is now in the
     /// keychain; or, with `None`, forget the watcher.
     Watcher(Option<WatcherUrl>),
+    /// Read the book's risk from galata-markets at this address, whose token
+    /// is now in the keychain; or, with `None`, from none.
+    Markets(Option<WatcherUrl>),
     /// Go back to where the user was.
     Done,
 }
@@ -125,6 +132,11 @@ pub struct Settings {
     watcher_token_saved: bool,
     /// The outcome of the last watcher action, and whether it is a problem.
     watcher_message: Option<(SharedString, bool)>,
+    /// galata-markets' address and token, as typed, as for the watcher.
+    markets_url: Entity<InputState>,
+    markets_token: Entity<InputState>,
+    markets_token_saved: bool,
+    markets_message: Option<(SharedString, bool)>,
     /// A connection test is under way.
     testing: bool,
     /// The accounts the watcher lists, asked once it is configured.
@@ -161,8 +173,27 @@ impl Settings {
                 .masked(true)
                 .placeholder("API token")
         });
+        let saved_markets = Core::get(cx)
+            .markets_url
+            .as_ref()
+            .map(|u| u.to_string())
+            .unwrap_or_default();
+        let markets_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("http://100.64.0.1:8780")
+                .default_value(saved_markets)
+        });
+        let markets_token = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Token")
+        });
         let mut this = Self {
             key,
+            markets_url,
+            markets_token,
+            markets_token_saved: false,
+            markets_message: None,
             saved: Saved::Nothing,
             message: None,
             quick: Vec::new(),
@@ -209,6 +240,7 @@ impl Settings {
             Err(e) => Saved::Unreadable(e.to_string()),
         };
         self.watcher_token_saved = matches!(core.secrets.get(WATCHER_TOKEN_NAME), Ok(Some(_)));
+        self.markets_token_saved = matches!(core.secrets.get(MARKETS_TOKEN_NAME), Ok(Some(_)));
         cx.notify();
     }
 
@@ -346,6 +378,60 @@ impl Settings {
     /// keychain.
     fn watcher_saved(&self, cx: &gpui_kit::App) -> bool {
         self.watcher_token_saved && Core::get(cx).watcher_url.is_some()
+    }
+
+    /// galata-markets is connected: an address is saved and its token is in
+    /// the keychain.
+    fn markets_saved(&self, cx: &gpui_kit::App) -> bool {
+        self.markets_token_saved && Core::get(cx).markets_url.is_some()
+    }
+
+    fn save_markets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = match WatcherUrl::parse(&self.markets_url.read(cx).value()) {
+            Ok(url) => url,
+            Err(e) => {
+                self.markets_message = Some((format!("Not saved: {e}").into(), true));
+                cx.notify();
+                return;
+            }
+        };
+        let token = self.markets_token.read(cx).value().trim().to_string();
+        if token.is_empty() && !self.markets_token_saved {
+            self.markets_message = Some(("Not saved: enter galata-markets' token.".into(), true));
+            cx.notify();
+            return;
+        }
+        if !token.is_empty()
+            && let Err(e) = Core::get(cx).secrets.set(MARKETS_TOKEN_NAME, &token)
+        {
+            self.markets_message = Some((format!("Not saved: {e}.").into(), true));
+            cx.notify();
+            return;
+        }
+        // The token is in the keychain now and should be nowhere else.
+        self.markets_token
+            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        self.markets_token_saved = true;
+        self.markets_message = Some(("Saved. The token is in the keychain.".into(), false));
+        cx.emit(SettingsEvent::Markets(Some(url)));
+        cx.notify();
+    }
+
+    fn remove_markets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = Core::get(cx).secrets.delete(MARKETS_TOKEN_NAME) {
+            self.markets_message = Some((format!("Not removed: {e}.").into(), true));
+            cx.notify();
+            return;
+        }
+        self.markets_token_saved = false;
+        self.markets_url
+            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        self.markets_message = Some((
+            "Removed. The token is deleted from the keychain.".into(),
+            false,
+        ));
+        cx.emit(SettingsEvent::Markets(None));
+        cx.notify();
     }
 
     fn save_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -978,6 +1064,85 @@ impl Settings {
             .into_any_element()
     }
 
+    fn markets_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let saved = self.markets_saved(cx);
+        let body: AnyElement = if saved {
+            let saved_url = Core::get(cx).markets_url.as_ref().map(|u| u.to_string());
+            h_flex()
+                .gap_3()
+                .px_3()
+                .py(px(10.))
+                .border_1()
+                .border_color(Palette::line())
+                .rounded(px(8.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child("Connected \u{b7}")
+                                .child(
+                                    div().font_family(MONO).child(saved_url.unwrap_or_default()),
+                                ),
+                        )
+                        .child(ui::label("Token saved in the keychain.")),
+                )
+                .child(
+                    Button::new("remove-markets")
+                        .small()
+                        .label("Remove")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.remove_markets(window, cx)),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .gap(px(4.))
+                .child(ui::label("Address"))
+                .child(Input::new(&self.markets_url))
+                .child(ui::label("Token"))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().flex_1().child(Input::new(&self.markets_token)))
+                        .child(
+                            Button::new("save-markets")
+                                .primary()
+                                .label("Save")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.save_markets(window, cx)
+                                    }),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        };
+        ui::panel()
+            .px_5()
+            .py_4()
+            .gap_3()
+            .child(Self::heading("GALATA-MARKETS"))
+            .child(ui::label(MARKETS_NOTE))
+            .child(body)
+            .children(self.markets_message.clone().map(|(text, problem)| {
+                div()
+                    .text_size(px(12.5))
+                    .text_color(if problem {
+                        Palette::loss()
+                    } else {
+                        Palette::muted()
+                    })
+                    .child(text)
+            }))
+            .into_any_element()
+    }
+
     fn watcher_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let saved = self.watcher_saved(cx);
         let saved_url = Core::get(cx).watcher_url.as_ref().map(|u| u.to_string());
@@ -1104,7 +1269,8 @@ impl Render for Settings {
                         .child(self.key_panel(cx))
                         .child(self.trading_panel(cx))
                         .child(self.quick_panel(cx))
-                        .child(self.watcher_panel(cx)),
+                        .child(self.watcher_panel(cx))
+                        .child(self.markets_panel(cx)),
                 ),
             )
             .test_support()
@@ -1113,6 +1279,33 @@ impl Render for Settings {
 
 #[cfg(test)]
 impl Settings {
+    /// Type galata-markets' address and token.
+    pub fn set_markets_text(
+        &self,
+        url: &str,
+        token: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.markets_url
+            .update(cx, |input, cx| input.set_value(url.to_string(), window, cx));
+        self.markets_token.update(cx, |input, cx| {
+            input.set_value(token.to_string(), window, cx)
+        });
+    }
+
+    pub fn click_save_markets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_markets(window, cx);
+    }
+
+    pub fn click_remove_markets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_markets(window, cx);
+    }
+
+    pub fn markets_message(&self) -> Option<String> {
+        self.markets_message.as_ref().map(|(t, _)| t.to_string())
+    }
+
     /// Type into the key field.
     pub fn set_key_text(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.key.update(cx, |input, cx| {

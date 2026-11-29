@@ -22,6 +22,11 @@
   owner_s3`: choose **Every account**, which includes one added later, or
   some of them, and **Save accounts**. The desk never sends the watcher an
   address.
+- **galata-markets**: its address and the desk's token (galata-markets'
+  `controlboard` client), for the [Risk](risk.md) section. The same address
+  rule as the watcher's: plain `http://` only for this Mac, a home network or
+  Tailscale (a `100.x` address or a `*.ts.net` name). The token is kept in the
+  Keychain and never shown again. **Remove** deletes it.
 
 ## Storage
 
