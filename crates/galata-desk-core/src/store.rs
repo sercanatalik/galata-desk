@@ -21,15 +21,20 @@ const CONFIG_FILE: &str = "config.toml";
 const WATCHLIST_FILE: &str = "watchlist.json";
 const SETTINGS_FILE: &str = "settings.json";
 const WORKSPACE_FILE: &str = "workspace.json";
+/// When this machine's watchlist was copied to the shared one: once, ever.
+const SHARED_FILE: &str = "shared-watchlist.json";
 
 /// The version of `workspace.json` this build writes and reads.
 pub const WORKSPACE_VERSION: u32 = 1;
 
-/// A market as saved: by dex and ticker, as the watchlist file has it.
+/// A market as saved: by dex and ticker, as the watchlist file has it, and
+/// its venue where it is not Hyperliquid — an option's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedMarket {
     pub dex: String,
     pub ticker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
 }
 
 impl From<&MarketId> for SavedMarket {
@@ -37,14 +42,24 @@ impl From<&MarketId> for SavedMarket {
         Self {
             dex: market.dex().to_string(),
             ticker: market.ticker().to_string(),
+            venue: market.is_option().then(|| market.venue().to_string()),
         }
     }
 }
 
 impl From<&SavedMarket> for MarketId {
     fn from(saved: &SavedMarket) -> Self {
-        MarketId::from_parts(&saved.dex, &saved.ticker)
+        match saved.venue.as_deref() {
+            Some(crate::market::OPTIONS_VENUE) => MarketId::option(&saved.ticker),
+            _ => MarketId::from_parts(&saved.dex, &saved.ticker),
+        }
     }
+}
+
+/// When this machine's watchlist was copied to the shared one.
+#[derive(Serialize, Deserialize)]
+struct SharedRecord {
+    copied_at_ms: u64,
 }
 
 /// The Markets workspace on disk: the layout in use, and the layouts the
@@ -127,6 +142,27 @@ struct WatchlistRecord {
 struct WatchedMarket {
     dex: String,
     ticker: String,
+    /// An option's venue; absent for a Hyperliquid perpetual, as every file
+    /// before options had it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    venue: Option<String>,
+}
+
+impl WatchedMarket {
+    fn of(m: &MarketId) -> WatchedMarket {
+        WatchedMarket {
+            dex: m.dex().to_string(),
+            ticker: m.ticker().to_string(),
+            venue: m.is_option().then(|| m.venue().to_string()),
+        }
+    }
+
+    fn market(&self) -> MarketId {
+        match self.venue.as_deref() {
+            Some(crate::market::OPTIONS_VENUE) => MarketId::option(&self.ticker),
+            _ => MarketId::from_parts(&self.dex, &self.ticker),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -358,7 +394,7 @@ impl Store {
     pub fn watchlist(&self) -> Option<Watchlist> {
         let text = std::fs::read_to_string(self.dir.join(WATCHLIST_FILE)).ok()?;
         let record: WatchlistRecord = serde_json::from_str(&text).ok()?;
-        let id = |m: &WatchedMarket| MarketId::from_parts(&m.dex, &m.ticker);
+        let id = WatchedMarket::market;
         (record.v == 1).then(|| {
             Watchlist::with_selection(
                 record.markets.iter().map(id),
@@ -388,12 +424,29 @@ impl Store {
         self.write_whole(WORKSPACE_FILE, &text)
     }
 
-    /// Remember the watchlist and its order.
+    /// Whether this machine's watchlist was copied to the shared one
+    /// (`market-watchlist`): once, ever.
+    pub fn shared_copied(&self) -> bool {
+        std::fs::read_to_string(self.dir.join(SHARED_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str::<SharedRecord>(&text).ok())
+            .is_some()
+    }
+
+    /// Remember that it was, at `at_ms`.
+    pub fn mark_shared_copied(&self, at_ms: u64) -> std::io::Result<()> {
+        let text = serde_json::to_string(&SharedRecord {
+            copied_at_ms: at_ms,
+        })
+        .expect("the record serialises");
+        self.write_whole(SHARED_FILE, &text)
+    }
+
+    /// Remember the watchlist and its order. With the shared watchlist this
+    /// is the last one received, shown while galata-markets cannot be
+    /// reached, and the selection.
     pub fn save_watchlist(&self, watchlist: &Watchlist) -> std::io::Result<()> {
-        let watched = |m: &MarketId| WatchedMarket {
-            dex: m.dex().to_string(),
-            ticker: m.ticker().to_string(),
-        };
+        let watched = WatchedMarket::of;
         let record = WatchlistRecord {
             v: 1,
             markets: watchlist.markets().iter().map(watched).collect(),
@@ -653,6 +706,21 @@ mod tests {
         store.save_watchlist(&Watchlist::default()).unwrap();
         // Empty, not absent: the default must not come back.
         assert_eq!(store.watchlist(), Some(Watchlist::default()));
+    }
+
+    #[test]
+    fn an_option_is_remembered_as_one_and_the_copy_is_remembered_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        let put = MarketId::option("BTC-20261225-60000-P");
+        let list = Watchlist::from_markets([MarketId::new("BTC"), put.clone()]);
+        store.save_watchlist(&list).unwrap();
+        assert_eq!(store.watchlist().unwrap().markets(), list.markets());
+        assert!(!store.shared_copied());
+        store.mark_shared_copied(5).unwrap();
+        assert!(store.shared_copied());
+        let saved = SavedMarket::from(&put);
+        assert_eq!(MarketId::from(&saved), put);
     }
 
     #[test]

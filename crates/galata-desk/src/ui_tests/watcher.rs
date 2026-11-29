@@ -885,10 +885,6 @@ fn watchlist_saved(
     })
 }
 
-fn listed(markets: &[&str]) -> Option<Vec<String>> {
-    Some(markets.iter().map(|m| m.to_string()).collect())
-}
-
 #[gpui_kit::test]
 fn the_market_update_is_one_switch(cx: &mut TestAppContext) {
     let (window, desk, link, _dir) = open_with_watcher(
@@ -945,17 +941,13 @@ fn an_older_watcher_gets_no_market_update_switch_and_no_watchlist(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn the_desks_watchlist_is_written_to_the_watcher_and_follows_it(cx: &mut TestAppContext) {
+fn the_desks_watchlist_is_never_written_to_the_watcher(cx: &mut TestAppContext) {
+    // `dynamic-watchlist-on-bus`: the watcher reads the shared watchlist from
+    // galata-markets, so the desk copies nothing into its configuration.
     let (window, desk, link, dir) = open_with_watcher(
         cx,
         answered(ConfigState::Read(with_market_update(&[])), now()),
     );
-    assert!(
-        watchlist_saved(&link, cx).is_empty(),
-        "nothing is written before the desk has a saved watchlist"
-    );
-
-    // The next snapshot finds the desk's list differs from the watcher's.
     Store::at(dir.path())
         .save_watchlist(&super::watchlist(&["BTC", "xyz:NVDA", "ETH"]))
         .unwrap();
@@ -966,22 +958,6 @@ fn the_desks_watchlist_is_written_to_the_watcher_and_follows_it(cx: &mut TestApp
         })
     });
     cx.run_until_parked();
-    assert_eq!(
-        watchlist_saved(&link, cx),
-        [listed(&["BTC", "xyz:NVDA", "ETH"])],
-        "written once, in the desk's order"
-    );
-    cx.update(|cx| {
-        let saved = link.read(cx).saved.last().unwrap().clone();
-        assert_eq!(
-            saved.levels,
-            recorded_config().levels,
-            "nothing else changes"
-        );
-        assert_eq!(saved.market_update, Some(true));
-    });
-
-    // Removing a market in Markets writes the shorter list at once.
     super::go_to_markets(window, &desk, cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -992,69 +968,7 @@ fn the_desks_watchlist_is_written_to_the_watcher_and_follows_it(cx: &mut TestApp
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        watchlist_saved(&link, cx).last().unwrap(),
-        &listed(&["BTC", "ETH"])
-    );
-}
-
-#[gpui_kit::test]
-fn a_watchlist_is_not_written_to_another_network_or_twice_when_refused(cx: &mut TestAppContext) {
-    // Watching another network: its markets are not the ones shown here.
-    let mut other = with_market_update(&[]);
-    other.network = galata_desk_core::network::Network::Testnet;
-    let (_window, _desk, link, dir) =
-        open_with_watcher(cx, answered(ConfigState::Read(other), now()));
-    Store::at(dir.path())
-        .save_watchlist(&super::watchlist(&["BTC"]))
-        .unwrap();
-    let again = |link: &Entity<WatcherLink>, cx: &mut TestAppContext| {
-        cx.update(|cx| {
-            link.update(cx, |l, cx| {
-                let again = l.snapshot().clone();
-                l.set_snapshot(again, cx);
-            })
-        });
-        cx.run_until_parked();
-    };
-    again(&link, cx);
-    assert!(watchlist_saved(&link, cx).is_empty());
-
-    // Refused: the same list is not sent again with every snapshot.
-    let (_window, _desk, link, dir) = open_with_watcher(
-        cx,
-        answered(ConfigState::Read(with_market_update(&[])), now()),
-    );
-    Store::at(dir.path())
-        .save_watchlist(&super::watchlist(&["BTC"]))
-        .unwrap();
-    cx.update(|cx| {
-        link.update(cx, |l, _| {
-            l.next_outcome = Some(WatcherError::Refused {
-                problems: vec!["`watchlist`: no".into()],
-            })
-        })
-    });
-    again(&link, cx);
-    again(&link, cx);
-    assert!(
-        watchlist_saved(&link, cx).is_empty(),
-        "refused once, not retried"
-    );
-
-    // Changed elsewhere: tried again with the next snapshot.
-    Store::at(dir.path())
-        .save_watchlist(&super::watchlist(&["BTC", "ETH"]))
-        .unwrap();
-    cx.update(|cx| {
-        link.update(cx, |l, _| {
-            l.next_outcome = Some(WatcherError::Changed { version: 9 })
-        })
-    });
-    again(&link, cx);
-    assert!(watchlist_saved(&link, cx).is_empty());
-    again(&link, cx);
-    assert_eq!(watchlist_saved(&link, cx), [listed(&["BTC", "ETH"])]);
+    assert!(watchlist_saved(&link, cx).iter().all(Option::is_none));
 }
 
 #[gpui_kit::test]

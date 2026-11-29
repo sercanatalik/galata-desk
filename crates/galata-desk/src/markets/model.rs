@@ -8,6 +8,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use galata_desk_core::market::feed::{ChartKey, Connection, MarketFeed, MarketSnapshot, Tile};
 use galata_desk_core::market::pnl::{self, MarketPnl};
+use galata_desk_core::market::shared::{
+    self, Add, Added, Client as SharedClient, SharedFeed, SharedState,
+};
 use galata_desk_core::market::sort::{self, SortBy};
 use galata_desk_core::market::watchlist::{AddError, Watchlist};
 use galata_desk_core::market::{MarketId, MarketPeriod};
@@ -133,9 +136,63 @@ pub struct MarketsModel {
     /// armed call levels are drawn on the chart, and new ones added from the
     /// chart and the tiles.
     pub(super) watcher: Option<Entity<crate::watcher_link::WatcherLink>>,
+    /// The shared watchlist, while galata-markets is configured
+    /// (`market-watchlist`): the list is its, the selection this machine's.
+    pub(super) shared: Option<SharedLink>,
+    /// What the shared watchlist last said back: a refusal, or what the
+    /// first copy could not take.
+    pub(super) shared_notice: Option<SharedString>,
+    /// What the first copy would add, in the headless tests, which reach no
+    /// galata-markets.
+    #[cfg(test)]
+    pub(super) copied: Option<Vec<MarketId>>,
+    /// What the add action would have asked galata-markets to add, in the
+    /// headless tests.
+    #[cfg(test)]
+    pub(super) asked_adds: Vec<Add>,
+    /// Choosing an option in the add action.
+    pub(super) options: OptionsPick,
+    /// With the shared watchlist, the perpetuals galata-markets offers, by
+    /// dex, read as the add action opens.
+    pub(super) perpetuals: Fetch<Vec<shared::Perpetual>>,
+    /// Each watched option's figures now, from galata-markets.
+    pub(super) option_quotes: HashMap<MarketId, shared::OptionQuote>,
     _watcher_changes: Option<Subscription>,
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Something asked of galata-markets for the add action.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) enum Fetch<T> {
+    #[default]
+    Idle,
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+/// Choosing an option to add: an underlying, then an expiry, then a strike
+/// and right, each read from galata-markets as it is chosen.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) struct OptionsPick {
+    pub(super) underlyings: Fetch<Vec<shared::Underlying>>,
+    pub(super) underlying: Option<String>,
+    pub(super) expiries: Fetch<Vec<shared::Expiry>>,
+    /// `YYYY-MM-DD`.
+    pub(super) expiry: Option<String>,
+    pub(super) strikes: Fetch<Vec<shared::Strike>>,
+}
+
+/// The window's connection to the shared watchlist.
+pub(super) struct SharedLink {
+    pub(super) client: SharedClient,
+    /// The list as last read, and whether the last read succeeded.
+    pub(super) state: SharedState,
+    /// The first copy of this machine's list is under way.
+    copying: bool,
+    _feed: Option<SharedFeed>,
+    _watch: Task<()>,
 }
 
 /// What the account holds and has made, as the tiles show it.
@@ -240,12 +297,453 @@ impl MarketsModel {
             about: AboutBook::default(),
             opened_at: Instant::now(),
             watcher: None,
+            shared: None,
+            shared_notice: None,
+            #[cfg(test)]
+            copied: None,
+            #[cfg(test)]
+            asked_adds: Vec::new(),
+            options: OptionsPick::default(),
+            option_quotes: HashMap::new(),
+            perpetuals: Fetch::Idle,
             _watcher_changes: None,
             _watch: watch,
             _subscriptions: subscriptions,
         };
+        this.connect_shared(cx);
         this.decide_default(cx);
         this
+    }
+
+    /// Follow the shared watchlist as Settings now say: while galata-markets'
+    /// address and token are saved, the list is its; otherwise it is this
+    /// machine's, as before.
+    pub(super) fn connect_shared(&mut self, cx: &mut Context<Self>) {
+        let core = Core::get(cx);
+        let token = core
+            .secrets
+            .get(galata_desk_core::risk::MARKETS_TOKEN_NAME)
+            .ok()
+            .flatten();
+        let (Some(url), Some(token)) = (core.markets_url.clone(), token) else {
+            self.shared = None;
+            return;
+        };
+        let client = SharedClient::new(url, token);
+        // The headless tests give the model its states directly.
+        #[cfg(not(test))]
+        let (feed, watch) = {
+            let feed = {
+                let _io = core.runtime.enter();
+                SharedFeed::start(client.clone())
+            };
+            let mut states = feed.states();
+            let watch = cx.spawn(async move |this, cx| {
+                while states.changed().await.is_ok() {
+                    let state = states.borrow_and_update().clone();
+                    if this
+                        .update(cx, |this: &mut Self, cx| this.take_shared(state, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            (Some(feed), watch)
+        };
+        #[cfg(test)]
+        let (feed, watch) = (None, Task::ready(()));
+        #[cfg(not(test))]
+        self.poll_option_quotes(client.clone(), cx);
+        self.shared = Some(SharedLink {
+            client,
+            state: SharedState::default(),
+            copying: false,
+            _feed: feed,
+            _watch: watch,
+        });
+    }
+
+    /// Read the watched options' figures from galata-markets every two
+    /// seconds, for as long as this model lives.
+    #[cfg(not(test))]
+    fn poll_option_quotes(&mut self, client: SharedClient, cx: &mut Context<Self>) {
+        let runtime = Core::get(cx).runtime.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(names) = this.update(cx, |this: &mut Self, _| {
+                    this.watchlist
+                        .as_ref()
+                        .map(|w| {
+                            w.markets()
+                                .iter()
+                                .filter(|m| m.is_option() && !w.is_expired(m))
+                                .map(|m| m.ticker().to_string())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                }) else {
+                    break;
+                };
+                let client = client.clone();
+                let answer = runtime
+                    .spawn(async move { client.option_quotes(&names).await })
+                    .await;
+                if let Ok(Ok(quotes)) = answer {
+                    let _ = this.update(cx, |this: &mut Self, cx| {
+                        this.option_quotes = quotes
+                            .into_iter()
+                            .map(|(name, q)| (MarketId::option(&name), q))
+                            .collect();
+                        cx.notify();
+                    });
+                }
+                cx.background_executor().timer(shared::EVERY).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Follow a shared watchlist as `state` says, in the headless tests: as
+    /// though galata-markets were configured and had answered so.
+    #[cfg(test)]
+    pub(super) fn share_for_test(&mut self, state: SharedState, cx: &mut Context<Self>) {
+        if self.shared.is_none() {
+            let url = galata_desk_core::risk::MarketsUrl::parse("http://127.0.0.1:9")
+                .expect("a loopback address");
+            self.shared = Some(SharedLink {
+                client: SharedClient::new(url, "stand-in"),
+                state: SharedState::default(),
+                copying: false,
+                _feed: None,
+                _watch: Task::ready(()),
+            });
+        }
+        self.take_shared(state, cx);
+    }
+
+    /// Whether the list can be changed now. With the shared watchlist, only
+    /// while galata-markets answered its latest read.
+    pub(super) fn read_only(&self) -> bool {
+        self.shared.as_ref().is_some_and(|l| !l.state.reachable())
+    }
+
+    /// **Take the shared watchlist as last read**: copy this machine's list
+    /// into it once, then follow it — what left it removed as a remove here
+    /// would be, what joined it watched — and keep it, so a launch that cannot
+    /// reach galata-markets shows the last one received.
+    pub(super) fn take_shared(&mut self, state: SharedState, cx: &mut Context<Self>) {
+        let Some(link) = &mut self.shared else {
+            return;
+        };
+        link.state = state.clone();
+        let Some(rows) = state.rows else {
+            cx.notify();
+            return;
+        };
+        if !link.copying && !Core::get(cx).store.shared_copied() {
+            let local: Vec<MarketId> = self
+                .watchlist
+                .as_ref()
+                .map(|w| w.markets().to_vec())
+                .unwrap_or_default();
+            let copy = shared::to_copy(&local, &rows);
+            link.copying = true;
+            self.copy_to_shared(copy, cx);
+        }
+        let list = self.watchlist.get_or_insert_with(Watchlist::default);
+        let before: Vec<MarketId> = list.markets().to_vec();
+        list.follow(&rows);
+        for gone in before.iter().filter(|m| !list.contains(m)) {
+            self.feed.unwatch(gone.clone());
+        }
+        for joined in list.markets().iter().filter(|m| !before.contains(m)) {
+            self.feed.watch(joined.clone());
+        }
+        self.feed.select(list.selected().cloned());
+        if list.markets() != before.as_slice() {
+            self.reorder = true;
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Add each market to the shared watchlist, in order, once: a market it
+    /// refuses is named, and does not stop the others.
+    fn copy_to_shared(&mut self, markets: Vec<MarketId>, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.copied = Some(markets);
+            let _ = Core::get(cx).store.mark_shared_copied(now_ms());
+            if let Some(link) = &mut self.shared {
+                link.copying = false;
+            }
+            return;
+        }
+        #[allow(unreachable_code)]
+        let Some(link) = &self.shared else {
+            return;
+        };
+        let client = link.client.clone();
+        let runtime = Core::get(cx).runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let mut refused = Vec::new();
+            for market in markets {
+                let Some(add) = Add::of_perpetual(&market) else {
+                    continue;
+                };
+                let client = client.clone();
+                match runtime.spawn(async move { client.add(&add).await }).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => refused.push(format!("{market} ({e})")),
+                    Err(_) => refused.push(market.to_string()),
+                }
+            }
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                if let Err(e) = Core::get(cx).store.mark_shared_copied(now_ms()) {
+                    this.warning =
+                        Some(format!("The watchlist copy could not be remembered: {e}").into());
+                }
+                if let Some(link) = &mut this.shared {
+                    link.copying = false;
+                }
+                if !refused.is_empty() {
+                    this.shared_notice = Some(
+                        format!("Not copied to the shared watchlist: {}", refused.join(", "))
+                            .into(),
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// **The perpetuals the add action offers**: galata-markets' with the
+    /// shared watchlist — the venue's listing as capture reads it, delisted
+    /// ones left out, main dex first — and otherwise the venue's own, as
+    /// before. Leverage is the venue's, where the desk has read it.
+    pub(super) fn picker_listing(&self) -> galata_desk_core::market::feed::Listing {
+        use galata_desk_core::market::feed::{Listed, Listing};
+        if self.shared.is_none() {
+            return self.snapshot.listing.clone();
+        }
+        match &self.perpetuals {
+            Fetch::Idle | Fetch::Loading => Listing::Loading,
+            Fetch::Failed(_) => Listing::Failed,
+            Fetch::Ready(perps) => {
+                let leverage = |market: &MarketId| match &self.snapshot.listing {
+                    Listing::Ready(listed) => listed
+                        .iter()
+                        .find(|l| &l.market == market)
+                        .map_or(0, |l| l.max_leverage),
+                    _ => 0,
+                };
+                let mut listed: Vec<Listed> = perps
+                    .iter()
+                    .filter(|p| p.active)
+                    .map(|p| {
+                        let market = match &p.dex {
+                            Some(dex) => MarketId::from_parts(dex, &p.ticker),
+                            None => MarketId::new(p.ticker.clone()),
+                        };
+                        Listed {
+                            max_leverage: leverage(&market),
+                            market,
+                        }
+                    })
+                    .collect();
+                // Main dex first, then each builder dex, each in galata-markets' order.
+                listed.sort_by_key(|l| (!l.market.dex().is_empty(), l.market.dex().to_string()));
+                Listing::Ready(std::sync::Arc::new(listed))
+            }
+        }
+    }
+
+    /// Read the perpetuals galata-markets offers, as the add action opens:
+    /// each time, so what was added since reads as watched.
+    pub(super) fn load_perpetuals(&mut self, cx: &mut Context<Self>) {
+        let Some(link) = &self.shared else {
+            return;
+        };
+        // The headless tests do not reach galata-markets.
+        if cfg!(test) {
+            return;
+        }
+        if !matches!(self.perpetuals, Fetch::Ready(_)) {
+            self.perpetuals = Fetch::Loading;
+        }
+        let client = link.client.clone();
+        let runtime = Core::get(cx).runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = runtime
+                .spawn(async move { client.perpetuals().await })
+                .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.perpetuals = fetched(answer);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Read the underlyings with options, as the add action opens.
+    pub(super) fn load_underlyings(&mut self, cx: &mut Context<Self>) {
+        let Some(link) = &self.shared else {
+            return;
+        };
+        if matches!(self.options.underlyings, Fetch::Loading | Fetch::Ready(_)) {
+            return;
+        }
+        // The headless tests do not reach galata-markets.
+        if cfg!(test) {
+            return;
+        }
+        self.options.underlyings = Fetch::Loading;
+        let client = link.client.clone();
+        let runtime = Core::get(cx).runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = runtime
+                .spawn(async move { client.underlyings().await })
+                .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.options.underlyings = fetched(answer);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Choose an underlying, and read its expiries.
+    pub(super) fn pick_underlying(&mut self, underlying: String, cx: &mut Context<Self>) {
+        let Some(link) = &self.shared else {
+            return;
+        };
+        self.options.underlying = Some(underlying.clone());
+        self.options.expiry = None;
+        self.options.strikes = Fetch::Idle;
+        // The headless tests do not reach galata-markets.
+        if cfg!(test) {
+            cx.notify();
+            return;
+        }
+        self.options.expiries = Fetch::Loading;
+        let client = link.client.clone();
+        let runtime = Core::get(cx).runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = underlying.clone();
+            let answer = runtime
+                .spawn(async move { client.expiries(&asked).await })
+                .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                if this.options.underlying.as_deref() == Some(&underlying) {
+                    this.options.expiries = fetched(answer);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Choose an expiry, and read its strikes.
+    pub(super) fn pick_expiry(&mut self, expiry: String, cx: &mut Context<Self>) {
+        let (Some(link), Some(underlying)) = (&self.shared, self.options.underlying.clone()) else {
+            return;
+        };
+        self.options.expiry = Some(expiry.clone());
+        // The headless tests do not reach galata-markets.
+        if cfg!(test) {
+            cx.notify();
+            return;
+        }
+        self.options.strikes = Fetch::Loading;
+        let client = link.client.clone();
+        let runtime = Core::get(cx).runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = expiry.clone();
+            let answer = runtime
+                .spawn(async move { client.strikes(&underlying, &asked).await })
+                .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                if this.options.expiry.as_deref() == Some(&expiry) {
+                    this.options.strikes = fetched(answer);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Add the chosen underlying and expiry's option at `strike`, `right`
+    /// being `call` or `put`.
+    pub(super) fn add_option(&mut self, strike: String, right: &str, cx: &mut Context<Self>) {
+        let (Some(underlying), Some(expiry)) =
+            (self.options.underlying.clone(), self.options.expiry.clone())
+        else {
+            return;
+        };
+        self.add_shared(
+            Add::Option {
+                underlying,
+                expiry,
+                strike,
+                right: right.to_string(),
+            },
+            cx,
+        );
+        // Its strikes again, so the one added reads as watched.
+        if let Some(expiry) = self.options.expiry.clone() {
+            self.pick_expiry(expiry, cx);
+        }
+    }
+
+    /// Ask galata-markets to add `add`, and watch it once it says so.
+    pub(super) fn add_shared(&mut self, add: Add, cx: &mut Context<Self>) {
+        let Some(link) = &self.shared else {
+            return;
+        };
+        if !link.state.reachable() {
+            self.shared_notice =
+                Some("The watchlist is read-only until galata-markets is reached again.".into());
+            cx.notify();
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.asked_adds.push(add);
+            cx.notify();
+            return;
+        }
+        #[allow(unreachable_code)]
+        let client = link.client.clone();
+        let runtime = Core::get(cx).runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = runtime.spawn(async move { client.add(&add).await }).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                match answer {
+                    Ok(Ok(Added::New(row) | Added::AlreadyWatched(row))) => {
+                        this.shared_notice = None;
+                        if let (Some(list), Some(market)) = (&mut this.watchlist, row.market())
+                            && list.add(market.clone()).is_ok()
+                        {
+                            this.feed.watch(market);
+                            this.feed.select(list.selected().cloned());
+                            this.save(cx);
+                        }
+                    }
+                    Ok(Err(e)) => this.shared_notice = Some(e.to_string().into()),
+                    Err(_) => {
+                        this.shared_notice = Some("galata-markets could not be asked.".into())
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Start the feed on the selected market. Called once the shell has
@@ -414,7 +912,8 @@ impl MarketsModel {
     /// With no remembered watchlist, start from what the account holds, once
     /// its positions are known.
     fn decide_default(&mut self, cx: &mut Context<Self>) {
-        if self.watchlist.is_some() {
+        // The shared watchlist is galata-markets': no default is decided here.
+        if self.watchlist.is_some() || self.shared.is_some() {
             return;
         }
         let Some(list) = self
@@ -458,13 +957,15 @@ impl MarketsModel {
         {
             self.warning = Some(format!("The watchlist could not be saved: {error}").into());
         }
-        // The watcher's market update lists these markets.
-        if let Some(link) = &self.watcher {
-            link.update(cx, |link, cx| link.sync_watchlist(cx));
-        }
     }
 
     pub(super) fn add(&mut self, market: MarketId, cx: &mut Context<Self>) {
+        if self.shared.is_some() {
+            if let Some(add) = Add::of_perpetual(&market) {
+                self.add_shared(add, cx);
+            }
+            return;
+        }
         let Some(list) = &mut self.watchlist else {
             return;
         };
@@ -476,13 +977,56 @@ impl MarketsModel {
                 self.save(cx);
             }
             // The list shows both states; choosing such a row adds nothing.
-            Err(AddError::AlreadyWatched | AddError::Full) => {}
+            Err(AddError::AlreadyWatched) => {}
         }
         cx.notify();
     }
 
     /// Stop watching `market`. Whether it was watched.
     pub(super) fn remove(&mut self, market: &MarketId, cx: &mut Context<Self>) -> bool {
+        if let Some(link) = &self.shared {
+            if self.watchlist.as_ref().is_some_and(|w| w.is_pinned(market)) {
+                self.shared_notice = Some(
+                    format!("{market} is pinned by the deployment and is removed only there.")
+                        .into(),
+                );
+            } else if !link.state.reachable() {
+                self.shared_notice = Some(
+                    "The watchlist is read-only until galata-markets is reached again.".into(),
+                );
+            } else {
+                let (client, market) = (link.client.clone(), market.clone());
+                let runtime = Core::get(cx).runtime.clone();
+                cx.spawn(async move |this, cx| {
+                    let asked = market.clone();
+                    let answer = runtime
+                        .spawn(async move { client.remove(&asked).await })
+                        .await;
+                    let _ = this.update(cx, |this: &mut Self, cx| match answer {
+                        Ok(Ok(_)) => {
+                            this.shared_notice = None;
+                            this.remove_here(&market, cx);
+                        }
+                        Ok(Err(e)) => {
+                            this.shared_notice = Some(e.to_string().into());
+                            cx.notify();
+                        }
+                        Err(_) => {
+                            this.shared_notice = Some("galata-markets could not be asked.".into());
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            cx.notify();
+            return false;
+        }
+        self.remove_here(market, cx)
+    }
+
+    /// Stop watching `market` here. Whether it was watched.
+    pub(super) fn remove_here(&mut self, market: &MarketId, cx: &mut Context<Self>) -> bool {
         let Some(list) = &mut self.watchlist else {
             return false;
         };
@@ -606,6 +1150,21 @@ impl MarketsModel {
     /// Whether the feed has failed to connect for long enough to say so.
     pub(super) fn unreachable(&self) -> bool {
         self.snapshot.connection == Connection::Connecting && self.opened_at.elapsed() >= PATIENCE
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A request's answer, as the add action shows it.
+fn fetched<T>(answer: Result<Result<T, shared::SharedError>, tokio::task::JoinError>) -> Fetch<T> {
+    match answer {
+        Ok(Ok(value)) => Fetch::Ready(value),
+        Ok(Err(e)) => Fetch::Failed(e.to_string()),
+        Err(_) => Fetch::Failed("galata-markets could not be asked.".into()),
     }
 }
 

@@ -253,6 +253,8 @@ impl MarketFeed {
             listing_at: None,
             leverage: HashMap::new(),
         };
+        // Options never reach the venue's stream: see [`MarketFeed::watch`].
+        let watched: Vec<MarketId> = watched.into_iter().filter(|m| !m.is_option()).collect();
         let task = tokio::spawn(run(state, watched, tx, rx, events, loaded));
         Self {
             snapshots,
@@ -266,7 +268,13 @@ impl MarketFeed {
         self.snapshots.clone()
     }
 
+    /// Watch a Hyperliquid perpetual. **An option is refused here**, never
+    /// sent to the venue: Hyperliquid hangs up on an unknown coin, and every
+    /// other subscription with it. An option's figures come from galata-markets.
     pub fn watch(&self, market: MarketId) {
+        if market.is_option() {
+            return;
+        }
         let _ = self.commands.send(Command::Watch(market));
     }
 
@@ -281,6 +289,8 @@ impl MarketFeed {
     /// Name the market the panel shows; its candles are published with each
     /// snapshot. `None` publishes no chart.
     pub fn select(&self, market: Option<MarketId>) {
+        // An option has no chart here: the panel shows its detail instead.
+        let market = market.filter(|m| !m.is_option());
         let _ = self.commands.send(Command::Select(market));
     }
 

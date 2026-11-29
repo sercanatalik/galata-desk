@@ -14,7 +14,6 @@ use galata_desk_core::market::candles::Placement;
 use galata_desk_core::market::feed::{Connection, Listed, Listing};
 use galata_desk_core::market::fills::{CandleFills, FillSide, SideFills};
 use galata_desk_core::market::sort::SortBy;
-use galata_desk_core::market::watchlist::{LIMIT, Watchlist};
 use galata_desk_core::market::{Interval, MarketId, MarketPeriod};
 use galata_desk_core::model::OrderRow;
 use galata_desk_core::rust_decimal::Decimal;
@@ -775,6 +774,11 @@ impl Markets {
         self.model.update(cx, |m, cx| m.add(market, cx));
     }
 
+    /// Follow the shared watchlist as Settings now say.
+    pub fn reconnect_shared(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| m.connect_shared(cx));
+    }
+
     fn remove(&mut self, market: &MarketId, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| m.remove(market, cx));
     }
@@ -783,7 +787,11 @@ impl Markets {
         self.picker_open = !self.picker_open;
         if self.picker_open {
             // The list may have failed to load, or grown old.
-            self.model.update(cx, |m, cx| m.refresh_listing(cx));
+            self.model.update(cx, |m, cx| {
+                m.refresh_listing(cx);
+                m.load_underlyings(cx);
+                m.load_perpetuals(cx);
+            });
         }
         cx.notify();
     }
@@ -988,16 +996,190 @@ impl Markets {
             .into_any_element()
     }
 
+    /// Choosing an option to add, with the shared watchlist: an underlying,
+    /// then an expiry, then a strike's call or put, each read from
+    /// galata-markets. `None` without the shared watchlist.
+    fn options_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use model::Fetch;
+        let m = self.model.read(cx);
+        m.shared.as_ref()?;
+        let pick = m.options.clone();
+        let read_only = m.read_only();
+        let chip = |id: SharedString, label: String, on: bool| {
+            div()
+                .id(id)
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .text_size(px(12.))
+                .font_family(MONO)
+                .cursor_pointer()
+                .when(on, |d| {
+                    d.bg(Palette::raise()).text_color(Palette::amber_text())
+                })
+                .when(!on, |d| {
+                    d.text_color(Palette::muted())
+                        .hover(|s| s.bg(Palette::raise()))
+                })
+                .child(label)
+        };
+        let status = |text: String| {
+            div()
+                .px_3()
+                .pb_1()
+                .text_size(px(12.))
+                .text_color(Palette::muted())
+                .child(text)
+                .into_any_element()
+        };
+        let mut rows: Vec<AnyElement> = vec![
+            div()
+                .px_3()
+                .pt_1()
+                .pb_1()
+                .text_size(px(11.))
+                .text_color(Palette::faint())
+                .child("Options (Derive)")
+                .into_any_element(),
+        ];
+        match &pick.underlyings {
+            Fetch::Idle | Fetch::Loading => {
+                rows.push(status("Loading the underlyings\u{2026}".into()))
+            }
+            Fetch::Failed(e) => rows.push(status(e.clone())),
+            Fetch::Ready(underlyings) => rows.push(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .px_3()
+                    .pb_1()
+                    .children(underlyings.iter().map(|u| {
+                        let name = u.underlying.clone();
+                        let on = pick.underlying.as_deref() == Some(name.as_str());
+                        chip(format!("opt-u-{name}").into(), name.clone(), on).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let name = name.clone();
+                                this.model.update(cx, |m, cx| m.pick_underlying(name, cx));
+                            }),
+                        )
+                    }))
+                    .into_any_element(),
+            ),
+        }
+        if pick.underlying.is_some() {
+            match &pick.expiries {
+                Fetch::Idle => {}
+                Fetch::Loading => rows.push(status("Loading the expiries\u{2026}".into())),
+                Fetch::Failed(e) => rows.push(status(e.clone())),
+                Fetch::Ready(expiries) => rows.push(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .px_3()
+                        .pb_1()
+                        .children(expiries.iter().map(|e| {
+                            let date = e.date.clone();
+                            let on = pick.expiry.as_deref() == Some(date.as_str());
+                            chip(format!("opt-e-{date}").into(), date.clone(), on).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let date = date.clone();
+                                    this.model.update(cx, |m, cx| m.pick_expiry(date, cx));
+                                }),
+                            )
+                        }))
+                        .into_any_element(),
+                ),
+            }
+        }
+        if pick.expiry.is_some() {
+            match &pick.strikes {
+                Fetch::Idle => {}
+                Fetch::Loading => rows.push(status("Loading the strikes\u{2026}".into())),
+                Fetch::Failed(e) => rows.push(status(e.clone())),
+                Fetch::Ready(strikes) => {
+                    let side = |strike: &str,
+                                label: &str,
+                                right: &'static str,
+                                listed: Option<&galata_desk_core::market::shared::Side>|
+                     -> AnyElement {
+                        let Some(listed) = listed else {
+                            return div().w(px(28.)).into_any_element();
+                        };
+                        let blocked = listed.watched || read_only;
+                        let strike = strike.to_string();
+                        div()
+                            .id(SharedString::from(format!("opt-{}", listed.name)))
+                            .w(px(28.))
+                            .text_size(px(12.))
+                            .font_family(MONO)
+                            .when(blocked, |d| d.text_color(Palette::faint()))
+                            .when(!blocked, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(Palette::raise()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let strike = strike.clone();
+                                        this.model
+                                            .update(cx, |m, cx| m.add_option(strike, right, cx));
+                                    }))
+                            })
+                            .child(if listed.watched {
+                                format!("{label}\u{2713}")
+                            } else {
+                                label.to_string()
+                            })
+                            .test_support()
+                            .into_any_element()
+                    };
+                    rows.push(
+                        v_flex()
+                            .id("opt-strikes")
+                            .max_h(px(140.))
+                            .overflow_y_scroll()
+                            .px_3()
+                            .pb_1()
+                            .children(strikes.iter().map(|k| {
+                                h_flex()
+                                    .gap_2()
+                                    .h(px(22.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .font_family(MONO)
+                                            .text_size(px(12.))
+                                            .child(k.strike.clone()),
+                                    )
+                                    .child(side(&k.strike, "C", "call", k.call.as_ref()))
+                                    .child(side(&k.strike, "P", "put", k.put.as_ref()))
+                            }))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        rows.push(
+            div()
+                .px_3()
+                .pt_1()
+                .text_size(px(11.))
+                .text_color(Palette::faint())
+                .child("Perpetuals (Hyperliquid)")
+                .into_any_element(),
+        );
+        Some(v_flex().children(rows).into_any_element())
+    }
+
     /// The add-market list, opened from the add button.
     fn picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (full, listing, watched_now) = {
+        let (read_only, notice, listing, watched_now) = {
             let m = self.model.read(cx);
             (
-                m.watchlist.as_ref().is_some_and(Watchlist::is_full),
-                m.snapshot.listing.clone(),
+                m.read_only(),
+                m.shared_notice.clone(),
+                m.picker_listing(),
                 m.watchlist.clone(),
             )
         };
+        let full = read_only;
         let query = self.search.read(cx).value().trim().to_lowercase();
 
         let body: AnyElement = match &listing {
@@ -1020,7 +1202,10 @@ impl Markets {
                             .small()
                             .label("Retry")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.model.update(cx, |m, cx| m.refresh_listing(cx));
+                                this.model.update(cx, |m, cx| {
+                                    m.refresh_listing(cx);
+                                    m.load_perpetuals(cx);
+                                });
                             })),
                     ),
                 )
@@ -1090,8 +1275,10 @@ impl Markets {
                                         .text_color(Palette::faint())
                                         .child(if watched {
                                             "Watched".to_string()
-                                        } else {
+                                        } else if listed.max_leverage > 0 {
                                             format!("up to {}x", listed.max_leverage)
+                                        } else {
+                                            String::new()
                                         }),
                                 )
                                 .test_support()
@@ -1129,19 +1316,131 @@ impl Markets {
                     .p_2()
                     .child(Input::new(&self.search).small().cleanable(true)),
             )
-            .when(full, |d| {
+            .when(read_only, |d| {
                 d.child(
                     div()
+                        .id("picker-read-only")
                         .px_3()
                         .pb_2()
                         .text_size(px(12.5))
                         .text_color(Palette::amber_text())
-                        .child(format!(
-                            "The watchlist is full ({LIMIT} markets). Remove one to add another."
-                        )),
+                        .child("The watchlist is read-only until galata-markets is reached again.")
+                        .test_support(),
                 )
             })
+            .children(notice.map(|notice| {
+                div()
+                    .id("picker-notice")
+                    .px_3()
+                    .pb_2()
+                    .text_size(px(12.5))
+                    .text_color(Palette::amber_text())
+                    .child(notice)
+                    .test_support()
+            }))
+            .children(self.options_picker(cx))
             .child(body)
+            .into_any_element()
+    }
+
+    /// **A selected option's detail** (`markets-monitor`): its terms, its
+    /// figures from galata-markets and its expiry. No chart, no position and
+    /// no order control: options are watched here, not traded.
+    fn option_panel(&self, market: &MarketId, cx: &mut Context<Self>) -> AnyElement {
+        let m = self.model.read(cx);
+        let list = m.watchlist.as_ref();
+        let terms = list.and_then(|w| w.terms(market)).cloned();
+        let expired = list.is_some_and(|w| w.is_expired(market));
+        let quote = m.option_quotes.get(market).cloned().unwrap_or_default();
+        let row = |label: &'static str, value: String| {
+            h_flex()
+                .gap_4()
+                .child(div().w(px(150.)).text_color(Palette::muted()).child(label))
+                .child(div().font_family(MONO).child(value))
+        };
+        let dash = || DASH.to_string();
+        let side = |px: Option<Decimal>, size: Option<Decimal>| match (px, size) {
+            (Some(px), Some(size)) => format!(
+                "{} \u{d7} {}",
+                galata_desk_core::format::price(px),
+                size.normalize()
+            ),
+            (Some(px), None) => galata_desk_core::format::price(px),
+            _ => DASH.to_string(),
+        };
+        v_flex()
+            .id("option-panel")
+            .size_full()
+            .p_4()
+            .gap_2()
+            .child(
+                div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(
+                    terms
+                        .as_ref()
+                        .map_or_else(|| market.ticker().to_string(), |t| t.label()),
+                ),
+            )
+            .child(row("Venue name", market.ticker().to_string()))
+            .child(row(
+                "Price",
+                quote
+                    .price
+                    .map_or_else(dash, galata_desk_core::format::price),
+            ))
+            .child(row(
+                "Mark",
+                quote
+                    .mark
+                    .map_or_else(dash, galata_desk_core::format::price),
+            ))
+            .child(row("Bid", side(quote.bid, quote.bid_size)))
+            .child(row("Ask", side(quote.ask, quote.ask_size)))
+            .child(row(
+                "Implied volatility",
+                quote.iv.map_or_else(dash, vol_text),
+            ))
+            .child(row(
+                "Bid / ask volatility",
+                format!(
+                    "{} / {}",
+                    quote.bid_iv.map_or_else(dash, vol_text),
+                    quote.ask_iv.map_or_else(dash, vol_text)
+                ),
+            ))
+            .child(row("Delta", quote.delta.map_or_else(dash, greek_text)))
+            .child(row(
+                "Gamma",
+                quote.gamma.map_or_else(dash, |g| g.normalize().to_string()),
+            ))
+            .child(row("Vega", quote.vega.map_or_else(dash, greek_text)))
+            .child(row("Theta", quote.theta.map_or_else(dash, greek_text)))
+            .child(row(
+                "Index",
+                quote
+                    .index
+                    .map_or_else(dash, galata_desk_core::format::price),
+            ))
+            .child(row(
+                "Open interest",
+                quote
+                    .open_interest
+                    .map_or_else(dash, |o| o.normalize().to_string()),
+            ))
+            .children(terms.as_ref().map(|t| {
+                row(
+                    if expired { "Expired" } else { "Expires" },
+                    format!(
+                        "{}{}",
+                        expiry_time(t.expiry_micros),
+                        if expired {
+                            String::new()
+                        } else {
+                            format!(" (in {})", time_left(t.expiry_micros))
+                        }
+                    ),
+                )
+            }))
+            .test_support()
             .into_any_element()
     }
 
@@ -1149,6 +1448,9 @@ impl Markets {
     /// on the right. `None` when nothing is watched.
     fn panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let market = self.selected(cx)?;
+        if market.is_option() {
+            return Some(self.option_panel(&market, cx));
+        }
         let tile = self.model.read(cx).tile_of(&market);
         let tile = &tile;
         let content: AnyElement = if tile.unavailable {
@@ -2501,6 +2803,104 @@ impl Markets {
         }
     }
 
+    /// Follow a shared watchlist as galata-markets answered `rows`, or
+    /// failed to answer with `problem`.
+    pub fn share(
+        &mut self,
+        rows: Option<Vec<galata_desk_core::market::shared::Row>>,
+        problem: Option<galata_desk_core::market::shared::SharedError>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = galata_desk_core::market::shared::SharedState { rows, problem };
+        self.model.update(cx, |m, cx| m.share_for_test(state, cx));
+    }
+
+    /// What galata-markets offers the add action, as it would answer: its
+    /// perpetuals, and one underlying's expiries and strikes.
+    pub fn offer(
+        &mut self,
+        perpetuals: Vec<galata_desk_core::market::shared::Perpetual>,
+        underlying: &str,
+        expiry: &str,
+        strikes: Vec<galata_desk_core::market::shared::Strike>,
+        cx: &mut Context<Self>,
+    ) {
+        use galata_desk_core::market::shared::{Expiry, Underlying};
+        self.model.update(cx, |m, cx| {
+            m.perpetuals = model::Fetch::Ready(perpetuals);
+            m.options.underlyings = model::Fetch::Ready(vec![Underlying {
+                underlying: underlying.to_string(),
+                options: strikes.len() as u64,
+            }]);
+            m.options.expiries = model::Fetch::Ready(vec![Expiry {
+                date: expiry.to_string(),
+                expiry_micros: 0,
+            }]);
+            m.options.strikes = model::Fetch::Ready(strikes);
+            // Chosen, as the user would choose them.
+            m.options.underlying = Some(underlying.to_string());
+            m.options.expiry = Some(expiry.to_string());
+            cx.notify();
+        });
+    }
+
+    /// What the add action asked galata-markets to add.
+    pub fn asked_adds(&self, cx: &gpui_kit::App) -> Vec<galata_desk_core::market::shared::Add> {
+        self.model.read(cx).asked_adds.clone()
+    }
+
+    /// Give a watched option its figures, as galata-markets would.
+    pub fn quote_option(
+        &mut self,
+        name: &str,
+        quote: galata_desk_core::market::shared::OptionQuote,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.update(cx, |m, cx| {
+            m.option_quotes.insert(MarketId::option(name), quote);
+            cx.notify();
+        });
+    }
+
+    /// Select a watched option, as its tile does.
+    pub fn select_option_for_test(&mut self, name: &str, cx: &mut Context<Self>) {
+        let market = MarketId::option(name);
+        self.model.update(cx, |m, cx| {
+            m.select(&market, cx);
+        });
+    }
+
+    /// Select `market`, as its tile does.
+    pub fn select_for_test(&mut self, market: &str, cx: &mut Context<Self>) {
+        let market = MarketId::new(market);
+        self.model.update(cx, |m, cx| {
+            m.select(&market, cx);
+        });
+    }
+
+    /// What the first copy to the shared watchlist would add.
+    pub fn copied(&self, cx: &gpui_kit::App) -> Option<Vec<String>> {
+        self.model
+            .read(cx)
+            .copied
+            .as_ref()
+            .map(|c| c.iter().map(|m| m.to_string()).collect())
+    }
+
+    /// The shared watchlist's last word: a refusal, or what was not copied.
+    pub fn shared_notice(&self, cx: &gpui_kit::App) -> Option<String> {
+        self.model
+            .read(cx)
+            .shared_notice
+            .as_ref()
+            .map(|n| n.to_string())
+    }
+
+    /// Whether the watchlist is read-only now.
+    pub fn read_only(&self, cx: &gpui_kit::App) -> bool {
+        self.model.read(cx).read_only()
+    }
+
     pub fn set_snapshot(&mut self, snapshot: MarketSnapshot, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| {
             m.snapshot = snapshot;
@@ -2578,6 +2978,43 @@ impl Markets {
     /// The "Alert for <market>…" form, while it is open.
     pub fn tile_form(&self, cx: &gpui_kit::App) -> Option<Entity<crate::level_form::LevelForm>> {
         self.tiles.read(cx).tile_form()
+    }
+}
+
+/// When an option expires, as a tile says it: `25 Dec 26 08:00 UTC`.
+pub(crate) fn expiry_time(micros: i64) -> String {
+    let of_day = micros.div_euclid(1_000_000).rem_euclid(86_400);
+    format!(
+        "{} {:02}:{:02} UTC",
+        galata_desk_core::market::shared::date_of(micros),
+        of_day / 3_600,
+        of_day % 3_600 / 60
+    )
+}
+
+/// An implied volatility, a fraction a year, as a percent: `52.3%`.
+pub(crate) fn vol_text(v: Decimal) -> String {
+    format!("{}%", (v * Decimal::ONE_HUNDRED).round_dp(1))
+}
+
+/// A greek as the venue printed it, to four places: `-0.3112`.
+pub(crate) fn greek_text(v: Decimal) -> String {
+    v.round_dp(4).normalize().to_string()
+}
+
+/// How long until an option expires: `3d 4h`, `5h 12m`, `12m`.
+pub(crate) fn time_left(expiry_micros: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let left = (expiry_micros.div_euclid(1_000_000) - now).max(0);
+    let (d, h, m) = (left / 86_400, left % 86_400 / 3_600, left % 3_600 / 60);
+    if d > 0 {
+        format!("{d}d {h}h")
+    } else if h > 0 {
+        format!("{h}h {m}m")
+    } else {
+        format!("{m}m")
     }
 }
 

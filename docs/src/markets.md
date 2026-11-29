@@ -4,7 +4,36 @@
 
 ## Tiles
 
-A heatmap of the markets you watch, up to 40. **+ Add market** adds one.
+A heatmap of the markets you watch. **+ Add market** adds one.
+
+**The watchlist is shared** once galata-markets is set in
+[Settings](settings.md): it is the one list galata-datawatch captures, the
+watcher alerts on and every desk shows, kept by galata-markets. A market
+added or removed on another machine appears or goes here within a few
+seconds, and the selected market stays this machine's own. The first time
+galata-markets is reached, the markets this desk watched are copied to the
+shared list, once; any it refuses are named. Without galata-markets the
+watchlist stays on this machine, as before.
+
+- **What can be added** comes from galata-markets: the perpetuals capture's
+  listing shows (delisted ones are left out), main dex first, each marked
+  **Watched** where it already is.
+- **No limit of the desk's own.** galata-markets refuses an add only past the
+  venue's own subscription limit, and says so.
+- **Options.** **+ Add market** also offers Derive options: choose an
+  underlying, an expiry, then a strike's call (`C`) or put (`P`). An option's
+  tile shows its terms (`BTC 25 Dec 26 60000 P`), its price, mark, implied
+  volatility and delta from galata-markets, and the time left. Selecting one
+  shows its detail: bid and ask with sizes, the implied volatilities, delta,
+  gamma, vega and theta as the venue printed them, the underlying's index and
+  the open interest. There is no chart and no order control.
+- **Pinned** markets are declared in the deployment's configuration: they
+  show **Pinned** and have no remove action.
+- **An expired option** stays, greyed, with its expiry time, until you remove
+  it. Nothing replaces it with a later one.
+- **While galata-markets cannot be reached** the tiles stay as last received
+  and adding and removing are disabled until it answers again.
+
 
 - Each tile shows the last price, the change and volatility over the period
   you pick (3 minutes to 1 year), and a dot when you hold a position there.

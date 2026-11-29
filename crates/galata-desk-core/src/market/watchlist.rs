@@ -1,18 +1,21 @@
 //! Which markets are watched, and the rules for changing that.
+//!
+//! **No limit of the desk's own** (`dynamic-watchlist-on-bus`): the only limit
+//! is the venue's, which galata-markets applies to an add. With the shared
+//! watchlist the list is galata-markets', followed by [`Watchlist::follow`];
+//! only the selection is this machine's.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::MarketId;
+use super::shared::{OptionTerms, Row};
 use crate::model::PositionRow;
-
-/// The most markets a watchlist holds.
-pub const LIMIT: usize = 40;
 
 /// Why a market was not added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AddError {
     #[error("that market is already watched")]
     AlreadyWatched,
-    #[error("the watchlist is full; remove a market first")]
-    Full,
 }
 
 /// The watched markets, in the order they were added, and which of them is
@@ -23,11 +26,17 @@ pub enum AddError {
 pub struct Watchlist {
     markets: Vec<MarketId>,
     selected: Option<MarketId>,
+    /// Declared in the deployment: shown pinned, never removed from here.
+    pinned: BTreeSet<MarketId>,
+    /// Options past their expiry: shown expired until removed.
+    expired: BTreeSet<MarketId>,
+    /// Each watched option's terms, as galata-markets states them.
+    terms: BTreeMap<MarketId, OptionTerms>,
 }
 
 impl Watchlist {
-    /// From a stored list. Duplicates are dropped and the list is cut at the
-    /// limit, so a hand-edited file cannot break the rules.
+    /// From a stored list. Duplicates are dropped, so a hand-edited file
+    /// cannot break the rules.
     pub fn from_markets(markets: impl IntoIterator<Item = MarketId>) -> Self {
         let mut list = Self::default();
         for market in markets {
@@ -83,10 +92,6 @@ impl Watchlist {
         self.markets.contains(market)
     }
 
-    pub fn is_full(&self) -> bool {
-        self.markets.len() >= LIMIT
-    }
-
     pub fn is_empty(&self) -> bool {
         self.markets.is_empty()
     }
@@ -96,15 +101,63 @@ impl Watchlist {
         if self.contains(&market) {
             return Err(AddError::AlreadyWatched);
         }
-        if self.is_full() {
-            return Err(AddError::Full);
-        }
         // The selection stays where it is, unless there was nothing to select.
         if self.selected.is_none() {
             self.selected = Some(market.clone());
         }
         self.markets.push(market);
         Ok(())
+    }
+
+    /// **Follow the shared watchlist**: its entries, in its order, pinned
+    /// first. What left it is removed as the user removing it would be, so a
+    /// selected market removed elsewhere gives way to its neighbour; what
+    /// joined it does not move the selection, unless nothing was selected.
+    pub fn follow(&mut self, rows: &[Row]) {
+        let shared: Vec<MarketId> = rows.iter().filter_map(Row::market).collect();
+        for gone in self
+            .markets
+            .iter()
+            .filter(|m| !shared.contains(m))
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            self.remove(&gone);
+        }
+        for market in &shared {
+            let _ = self.add(market.clone());
+        }
+        self.markets = shared;
+        self.pinned.clear();
+        self.expired.clear();
+        self.terms.clear();
+        for row in rows {
+            let Some(market) = row.market() else { continue };
+            if row.pinned {
+                self.pinned.insert(market.clone());
+            }
+            if row.expired {
+                self.expired.insert(market.clone());
+            }
+            if let Some(terms) = row.terms() {
+                self.terms.insert(market, terms);
+            }
+        }
+    }
+
+    /// Whether the deployment declares it: it cannot be removed from here.
+    pub fn is_pinned(&self, market: &MarketId) -> bool {
+        self.pinned.contains(market)
+    }
+
+    /// Whether it is an option past its expiry.
+    pub fn is_expired(&self, market: &MarketId) -> bool {
+        self.expired.contains(market)
+    }
+
+    /// An option's terms, where galata-markets stated them.
+    pub fn terms(&self, market: &MarketId) -> Option<&OptionTerms> {
+        self.terms.get(market)
     }
 
     /// Remove a market. Returns whether it was watched.
@@ -183,16 +236,76 @@ mod tests {
     }
 
     #[test]
-    fn the_watchlist_is_full_at_forty() {
+    fn there_is_no_limit_of_the_desks_own() {
         let mut list = Watchlist::default();
-        for i in 0..LIMIT {
+        for i in 0..120 {
             list.add(id(&format!("M{i}"))).unwrap();
         }
-        assert!(list.is_full());
-        assert_eq!(list.add(id("ONE-MORE")), Err(AddError::Full));
-        // Removing one makes room again.
-        assert!(list.remove(&id("M0")));
-        list.add(id("ONE-MORE")).unwrap();
+        assert_eq!(list.markets().len(), 120);
+    }
+
+    fn shared_row(market: &str, pinned: bool) -> Row {
+        let m = id(market);
+        serde_json::from_value(serde_json::json!({
+            "key": m.key(), "venue": "hyperliquid",
+            "dex": (!m.dex().is_empty()).then(|| m.dex().to_string()),
+            "ticker": m.ticker(), "kind": "perpetual", "pinned": pinned
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_shared_list_is_followed_in_its_order_with_the_selection_kept() {
+        let mut list = Watchlist::with_selection([id("ETH"), id("xyz:NVDA")], Some(id("xyz:NVDA")));
+        list.follow(&[
+            shared_row("BTC", true),
+            shared_row("ETH", true),
+            shared_row("xyz:NVDA", false),
+            shared_row("SOL", false),
+        ]);
+        assert_eq!(
+            list.markets(),
+            [id("BTC"), id("ETH"), id("xyz:NVDA"), id("SOL")]
+        );
+        assert_eq!(
+            list.selected(),
+            Some(&id("xyz:NVDA")),
+            "adding elsewhere moves nothing"
+        );
+        assert!(list.is_pinned(&id("BTC")) && !list.is_pinned(&id("SOL")));
+    }
+
+    #[test]
+    fn a_selected_market_removed_elsewhere_gives_way_to_its_neighbour() {
+        let mut list = Watchlist::with_selection(
+            [id("ETH"), id("xyz:NVDA"), id("xyz:SILVER")],
+            Some(id("xyz:NVDA")),
+        );
+        list.follow(&[shared_row("ETH", false), shared_row("xyz:SILVER", false)]);
+        assert_eq!(list.selected(), Some(&id("xyz:SILVER")));
+        list.follow(&[]);
+        assert_eq!(list.selected(), None);
+    }
+
+    #[test]
+    fn an_expired_option_is_followed_and_marked() {
+        let row: Row = serde_json::from_value(serde_json::json!({
+            "key": "derive-xyz.main.BTC-20261225-60000-P", "venue": "derive-xyz",
+            "ticker": "BTC-20261225-60000-P", "kind": "option", "pinned": false,
+            "underlying": "BTC", "strike": "60000", "expiry_micros": 1, "right": "put",
+            "expired": true
+        }))
+        .unwrap();
+        let mut list = Watchlist::default();
+        list.follow(&[row]);
+        let put = MarketId::option("BTC-20261225-60000-P");
+        assert_eq!(
+            list.selected(),
+            Some(&put),
+            "added to an empty list: selected"
+        );
+        assert!(list.is_expired(&put));
+        assert_eq!(list.terms(&put).unwrap().strike, "60000");
     }
 
     #[test]
@@ -305,6 +418,6 @@ mod tests {
     fn a_stored_list_cannot_break_the_rules() {
         let stored = (0..50).map(|i| id(&format!("M{}", i % 45)));
         let list = Watchlist::from_markets(stored);
-        assert_eq!(list.markets().len(), LIMIT);
+        assert_eq!(list.markets().len(), 45, "each once");
     }
 }

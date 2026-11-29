@@ -275,6 +275,16 @@ impl TilesPanel {
                 m.calls_in(&market, cx).1,
             )
         };
+        let (pinned, expired, terms, option_quote) = {
+            let m = self.model.read(cx);
+            let list = m.watchlist.as_ref();
+            (
+                list.is_some_and(|w| w.is_pinned(&market)),
+                list.is_some_and(|w| w.is_expired(&market)),
+                list.and_then(|w| w.terms(&market)).cloned(),
+                m.option_quotes.get(&market).cloned(),
+            )
+        };
         // Pointing at a tile, or focusing it, shows its remove button.
         let reachable = focused || self.hovered.as_ref() == Some(&market);
         let position = account.position(&market);
@@ -289,6 +299,7 @@ impl TilesPanel {
                     .child(market.ticker().to_string()),
             )
             .when(!market.dex().is_empty(), |d| d.child(dex_tag(market.dex())))
+            .when(pinned, |d| d.child(pin_tag(ix)))
             .when(held, |d| {
                 d.child(div().size(px(7.)).rounded_full().bg(Palette::amber()))
             })
@@ -303,6 +314,151 @@ impl TilesPanel {
                     .text_color(gpui_kit::rgb(SOFT))
                     .children(headline.clone()),
             );
+
+        // **An option's tile** (`markets-monitor`): its terms, the time to
+        // expiry and its figures from galata-markets; expired, the expiry and
+        // a remove action, and no figures.
+        if market.is_option() {
+            let label = terms
+                .as_ref()
+                .map(|t| t.label())
+                .unwrap_or_else(|| market.ticker().to_string());
+            let header = h_flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .font_family(MONO)
+                        .text_size(px(12.5))
+                        .child(label.clone()),
+                )
+                .child(div().flex_1())
+                .when(pinned, |d| d.child(pin_tag(ix)))
+                .when(reachable && !pinned && !expired, |d| {
+                    d.child(remove_button(ix, &market, cx))
+                });
+            let body = if expired {
+                v_flex()
+                    .flex_1()
+                    .justify_between()
+                    .child(header)
+                    .child({
+                        let said = match &terms {
+                            Some(t) => format!("Expired {}", super::expiry_time(t.expiry_micros)),
+                            None => "Expired".to_string(),
+                        };
+                        div()
+                            .id(("expired", ix))
+                            .aria_label(gpui_kit::SharedString::from(said.clone()))
+                            .text_size(px(12.))
+                            .text_color(Palette::muted())
+                            .child(said)
+                            .test_support()
+                    })
+                    .when(!pinned, |d| {
+                        d.child(h_flex().child(remove_labelled(ix, &market, cx)))
+                    })
+                    .into_any_element()
+            } else {
+                let figure = |id: &'static str, label: &'static str, value: Option<String>| {
+                    h_flex()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(gpui_kit::rgb(SOFT))
+                                .child(label),
+                        )
+                        .child(match value {
+                            Some(text) => div()
+                                .id((id, ix))
+                                .font_family(MONO)
+                                .text_size(px(11.))
+                                .child(text)
+                                .test_support()
+                                .into_any_element(),
+                            None => ui::placeholder(px(40.), px(11.)).into_any_element(),
+                        })
+                };
+                let quote = option_quote.as_ref();
+                v_flex()
+                    .flex_1()
+                    .justify_between()
+                    .child(header)
+                    .child(match quote.and_then(|q| q.price) {
+                        Some(price) => ui::figure(f::price(price), px(19.)).into_any_element(),
+                        None => ui::placeholder(px(110.), px(22.)).into_any_element(),
+                    })
+                    .child(figure(
+                        "opt-mark",
+                        "Mark",
+                        quote.and_then(|q| q.mark).map(f::price),
+                    ))
+                    .child(figure(
+                        "opt-iv",
+                        "IV",
+                        quote.and_then(|q| q.iv).map(super::vol_text),
+                    ))
+                    .child(figure(
+                        "opt-delta",
+                        "Delta",
+                        quote.and_then(|q| q.delta).map(super::greek_text),
+                    ))
+                    .child(figure(
+                        "opt-left",
+                        "Expires in",
+                        terms.as_ref().map(|t| super::time_left(t.expiry_micros)),
+                    ))
+                    .into_any_element()
+            };
+            let (hover_market, click_market, key_market) =
+                (market.clone(), market.clone(), market.clone());
+            return div()
+                .id(("tile", ix))
+                .h(px(TILE_HEIGHT))
+                .cursor_pointer()
+                .track_focus(&handle)
+                .aria_label(gpui_kit::SharedString::from(label))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered = Some(hover_market.clone());
+                    } else if this.hovered.as_ref() == Some(&hover_market) {
+                        this.hovered = None;
+                    }
+                    cx.notify();
+                }))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.select(&click_market, window, cx)),
+                )
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "enter" | "space" => this.select(&key_market, window, cx),
+                        "backspace" | "delete" => this.remove(&key_market, cx),
+                        _ => {}
+                    }
+                }))
+                .child(
+                    v_flex()
+                        .size_full()
+                        .px_3()
+                        .pt(px(10.))
+                        .pb(px(9.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if selected {
+                            Palette::amber()
+                        } else if focused {
+                            Palette::amber_line()
+                        } else {
+                            Palette::text().opacity(0.08)
+                        })
+                        .when(expired, |d| d.opacity(0.6))
+                        .child(body),
+                )
+                .test_support()
+                .into_any_element();
+        }
 
         let soft = gpui_kit::rgb(SOFT);
         let mut name = market.ticker().to_string();
@@ -402,7 +558,9 @@ impl TilesPanel {
                                 .into_any_element(),
                             None => pending(52., 14.),
                         })
-                        .when(reachable, |d| d.child(remove_button(ix, &market, cx))),
+                        .when(reachable && !pinned, |d| {
+                            d.child(remove_button(ix, &market, cx))
+                        }),
                 )
                 .child(
                     h_flex()
@@ -667,6 +825,20 @@ impl Render for TilesPanel {
         };
         div().relative().size_full().child(measure).child(body)
     }
+}
+
+/// The mark of a market the deployment pins: it is removed only there.
+fn pin_tag(ix: usize) -> impl IntoElement {
+    div()
+        .id(("pinned", ix))
+        .px_1()
+        .rounded_sm()
+        .text_size(px(10.))
+        .text_color(Palette::muted())
+        .border_1()
+        .border_color(Palette::line())
+        .child("Pinned")
+        .test_support()
 }
 
 /// The remove action on an unavailable tile: always shown, and labelled.

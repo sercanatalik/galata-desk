@@ -32,8 +32,9 @@ After changing the connect page, rebuild it with
 The app refreshes holdings every 5 seconds, orders every 10 and history every
 60, and backs off when Hyperliquid asks it to. The History section asks for
 nothing until a tab is opened. Market data comes over one WebSocket
-connection. A full 40-market watchlist stays well inside the venue's request
-budget.
+connection; an option's figures come from galata-markets instead, every two
+seconds, as does the shared watchlist. History loading paces itself within the
+venue's request budget however many markets are watched.
 
 ## Environment switches
 

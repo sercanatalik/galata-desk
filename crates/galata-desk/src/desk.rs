@@ -127,8 +127,12 @@ impl Desk {
         let core = Core::get(cx);
         // A choice that could not be saved still applies until the app quits.
         let _ = core.store.save_settings(&core.settings());
-        if let Screen::Connected { risk, .. } = &self.screen {
+        if let Screen::Connected { risk, markets, .. } = &self.screen {
             risk.update(cx, |risk, cx| risk.reconnect(cx));
+            // And the shared watchlist, which is galata-markets' too.
+            if let Some(markets) = markets {
+                markets.update(cx, |view, cx| view.reconnect_shared(cx));
+            }
         }
     }
 

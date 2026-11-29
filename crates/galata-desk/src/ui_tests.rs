@@ -17,7 +17,7 @@ use std::sync::Arc as StdArc;
 
 use galata_desk_core::market::MarketId;
 use galata_desk_core::market::feed::{Listed, Listing, MarketSnapshot, Tile};
-use galata_desk_core::market::watchlist::{LIMIT, Watchlist};
+use galata_desk_core::market::watchlist::Watchlist;
 use galata_desk_core::model::PositionRow;
 use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::venue::MarginMode;
@@ -595,8 +595,9 @@ fn a_market_is_added_by_search_and_not_added_twice(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_full_watchlist_takes_no_more(cx: &mut TestAppContext) {
-    let coins: Vec<String> = (0..LIMIT).map(|i| format!("M{i}")).collect();
+fn there_is_no_limit_of_the_desks_own(cx: &mut TestAppContext) {
+    // Forty was the desk's own number; a forty-first is added.
+    let coins: Vec<String> = (0..40).map(|i| format!("M{i}")).collect();
     let refs: Vec<&str> = coins.iter().map(String::as_str).collect();
     let (window, desk, _dir) = open_with(cx, Some(&refs));
     let markets = go_to_markets(window, &desk, cx);
@@ -609,8 +610,8 @@ fn a_full_watchlist_takes_no_more(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click(("pick", 0usize), cx);
         window.render_frame(cx);
-        assert_eq!(markets.read(cx).watched(cx).len(), LIMIT);
-        assert!(!markets.read(cx).watched(cx).contains(&"BTC".to_string()));
+        assert_eq!(markets.read(cx).watched(cx).len(), 41);
+        assert!(markets.read(cx).watched(cx).contains(&"BTC".to_string()));
     })
     .unwrap();
 }
@@ -4786,6 +4787,7 @@ fn the_ticket_offers_the_quick_sizes_chosen_in_settings(cx: &mut TestAppContext)
 // ---- The History section -------------------------------------------------
 
 mod risk;
+mod shared_watchlist;
 mod watcher;
 
 mod history_section {

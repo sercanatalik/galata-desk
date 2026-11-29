@@ -23,7 +23,8 @@
   some of them, and **Save accounts**. The desk never sends the watcher an
   address.
 - **galata-markets**: its address and the desk's token (galata-markets'
-  `controlboard` client), for the [Risk](risk.md) section. The same address
+  `controlboard` client), for the [Risk](risk.md) section and the shared
+  watchlist in [Markets](markets.md). The same address
   rule as the watcher's: plain `http://` only for this Mac, a home network or
   Tailscale (a `100.x` address or a `*.ts.net` name). The token is kept in the
   Keychain and never shown again. **Remove** deletes it.
@@ -35,7 +36,8 @@ Other state is in `~/Library/Application Support/galata-desk/`:
 | File | Holds |
 |---|---|
 | `account.json` | The connected address. |
-| `watchlist.json` | The watched markets. |
+| `watchlist.json` | The watched markets: with galata-markets, the last shared list received and the selection. |
+| `shared-watchlist.json` | When this machine's watchlist was copied to the shared one. |
 | `settings.json` | Network, mainnet switch, quick sizes, the watcher's address. |
 | `config.toml` | Optional configuration. |
 

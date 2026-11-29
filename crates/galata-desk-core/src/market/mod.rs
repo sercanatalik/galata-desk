@@ -8,20 +8,87 @@ pub mod fill_history;
 pub mod fills;
 pub mod history;
 pub mod pnl;
+pub mod shared;
 pub mod sort;
 pub mod watchlist;
 pub mod ws;
 
 use std::fmt;
 
-/// A perpetual market, by the venue's own coin name: `BTC` on the main dex,
-/// `xyz:NVDA` on a builder-deployed one.
+/// The venue of options a watchlist can hold (`dynamic-watchlist-on-bus`).
+pub const OPTIONS_VENUE: &str = "derive-xyz";
+
+/// The venue every perpetual here is on.
+pub const PERPS_VENUE: &str = "hyperliquid";
+
+/// A watched market: a Hyperliquid perpetual by the venue's own coin name,
+/// `BTC` on the main dex or `xyz:NVDA` on a builder-deployed one, or a Derive
+/// option by its venue name, held as `derive-xyz/BTC-20261225-60000-P` — a
+/// form no coin name takes, so the two never meet.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MarketId(String);
 
 impl MarketId {
     pub fn new(coin: impl Into<String>) -> Self {
         Self(coin.into())
+    }
+
+    /// A Derive option, by the venue's name for it.
+    pub fn option(name: &str) -> Self {
+        Self(format!("{OPTIONS_VENUE}/{name}"))
+    }
+
+    /// Whether it is an option: shown from galata-markets, never asked of
+    /// Hyperliquid.
+    pub fn is_option(&self) -> bool {
+        self.0
+            .strip_prefix(OPTIONS_VENUE)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    /// The venue it is on.
+    pub fn venue(&self) -> &'static str {
+        if self.is_option() {
+            OPTIONS_VENUE
+        } else {
+            PERPS_VENUE
+        }
+    }
+
+    /// The venue's own name, without any dex prefix: `NVDA`,
+    /// `BTC-20261225-60000-P`.
+    pub fn venue_name(&self) -> &str {
+        match self.0.split_once('/') {
+            Some((_, name)) if self.is_option() => name,
+            _ => self.ticker(),
+        }
+    }
+
+    /// Its key in the shared watchlist: `hyperliquid.main.BTC`,
+    /// `hyperliquid.xyz.NVDA`, `derive-xyz.main.BTC-20261225-60000-P`.
+    pub fn key(&self) -> String {
+        let dex = if self.is_option() || self.dex().is_empty() {
+            "main"
+        } else {
+            self.dex()
+        };
+        format!("{}.{dex}.{}", self.venue(), self.venue_name())
+    }
+
+    /// The market a shared watchlist key names, or `None` for a key of
+    /// another venue or shape.
+    pub fn from_key(key: &str) -> Option<Self> {
+        let mut parts = key.splitn(3, '.');
+        let (venue, dex, name) = (parts.next()?, parts.next()?, parts.next()?);
+        if name.is_empty() {
+            return None;
+        }
+        match venue {
+            PERPS_VENUE if dex == "main" => Some(Self::new(name)),
+            PERPS_VENUE => Some(Self::from_parts(dex, name)),
+            OPTIONS_VENUE => Some(Self::option(name)),
+            _ => None,
+        }
     }
 
     /// From a dex name (empty for the main dex) and a ticker.
@@ -43,8 +110,12 @@ impl MarketId {
         self.0.split_once(':').map(|(dex, _)| dex).unwrap_or("")
     }
 
-    /// The ticker without any dex prefix: `NVDA`.
+    /// The ticker without any dex prefix: `NVDA`. An option's is its venue
+    /// name.
     pub fn ticker(&self) -> &str {
+        if self.is_option() {
+            return self.0.split_once('/').map(|(_, n)| n).unwrap_or(&self.0);
+        }
         self.0.split_once(':').map(|(_, t)| t).unwrap_or(&self.0)
     }
 }
@@ -237,6 +308,24 @@ mod tests {
         assert_eq!(nvda.ticker(), "NVDA");
         assert_eq!(MarketId::from_parts("xyz", "NVDA"), nvda);
         assert_eq!(nvda.to_string(), "xyz:NVDA");
+    }
+
+    #[test]
+    fn an_option_is_its_own_kind_and_keys_round_trip() {
+        let put = MarketId::option("BTC-20261225-60000-P");
+        assert!(put.is_option());
+        assert_eq!(put.venue(), "derive-xyz");
+        assert_eq!(put.ticker(), "BTC-20261225-60000-P");
+        assert_eq!(put.dex(), "");
+        assert_eq!(put.key(), "derive-xyz.main.BTC-20261225-60000-P");
+        let nvda = MarketId::new("xyz:NVDA");
+        assert!(!nvda.is_option());
+        assert_eq!(nvda.key(), "hyperliquid.xyz.NVDA");
+        assert_eq!(MarketId::new("BTC").key(), "hyperliquid.main.BTC");
+        for m in [put, nvda, MarketId::new("BTC")] {
+            assert_eq!(MarketId::from_key(&m.key()), Some(m));
+        }
+        assert_eq!(MarketId::from_key("rh-chain.main.TSLA"), None);
     }
 
     #[test]
