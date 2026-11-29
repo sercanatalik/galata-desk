@@ -1033,10 +1033,11 @@ impl Portfolio {
                         )
                     }),
             );
-        // A paper order names its strategy: empty is the venue's name, and the
-        // strategies already used on the account are offered.
-        if let Some(paper) = &self.paper {
-            let used = paper.used.clone();
+        // A paper order names its strategy: empty is the venue's name, and
+        // every strategy the account has used is offered, this desk's latest
+        // first (`strategy-desk-view`).
+        if self.paper.is_some() {
+            let used = self.offered_strategies();
             body = body.child(field("Strategy".into(), &t.strategy)).child(
                 h_flex()
                     .gap_1()

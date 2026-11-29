@@ -377,6 +377,153 @@ pub fn fills_of(history: &Value, ids: &PaperIds) -> Fills {
     }
 }
 
+// ---- strategies (`add-strategy-attribution`) --------------------------------
+
+/// **A paper account's strategies**, as galata-markets folds them: one epoch,
+/// most recent first.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Strategies {
+    pub epoch: u32,
+    /// When galata-markets computed it, in microseconds.
+    pub computed_at: i64,
+    pub rows: Vec<StrategyRow>,
+}
+
+/// One strategy's totals.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrategyRow {
+    pub name: String,
+    pub realised: Decimal,
+    /// `None` where a mark is stale.
+    pub unrealised: Option<Decimal>,
+    pub fees: Decimal,
+    pub funding: Decimal,
+    /// `None` where a mark is stale.
+    pub total: Option<Decimal>,
+    /// Its net exposure in USD, summed over its risk factors.
+    pub net_exposure: Decimal,
+    /// Some figure is stale, or some holding could not be valued.
+    pub stale: bool,
+}
+
+/// One strategy's instruments.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Instruments {
+    pub strategy: String,
+    pub computed_at: i64,
+    pub rows: Vec<InstrumentRow>,
+}
+
+/// One strategy's holding in one instrument.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstrumentRow {
+    pub ticker: String,
+    /// `spot`, `perp` or `options`.
+    pub leg: String,
+    pub size: Decimal,
+    pub entry: Option<Decimal>,
+    pub mark: Option<Decimal>,
+    pub realised: Decimal,
+    pub unrealised: Option<Decimal>,
+    pub fees: Decimal,
+    pub funding: Decimal,
+    pub total: Option<Decimal>,
+    /// Exposure in USD by leg, and net.
+    pub spot: Decimal,
+    pub perp: Decimal,
+    pub options: Decimal,
+    pub net: Decimal,
+    pub stale: bool,
+}
+
+fn exposure_sum(exposure: &Value, leg: &str) -> Decimal {
+    exposure
+        .as_object()
+        .map(|factors| factors.values().filter_map(|f| dec(f, leg)).sum())
+        .unwrap_or_default()
+}
+
+/// **A strategies answer**, read.
+pub fn strategies_of(answer: &Value) -> Strategies {
+    let rows = answer["strategies"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|s| {
+            let unvalued = s["unvalued"].as_array().is_some_and(|u| !u.is_empty());
+            Some(StrategyRow {
+                name: text(s, "strategy")?.to_string(),
+                realised: dec(s, "realised").unwrap_or_default(),
+                unrealised: dec(s, "unrealised"),
+                fees: dec(s, "fees").unwrap_or_default(),
+                funding: dec(s, "funding").unwrap_or_default(),
+                total: dec(s, "total"),
+                net_exposure: exposure_sum(&s["exposure"], "net"),
+                stale: s["stale"] == true || unvalued,
+            })
+        })
+        .collect();
+    Strategies {
+        epoch: answer["epoch"].as_u64().unwrap_or(1) as u32,
+        computed_at: answer["computed_at"].as_i64().unwrap_or_default(),
+        rows,
+    }
+}
+
+/// **A strategy's instruments answer**, read.
+pub fn instruments_of(answer: &Value) -> Instruments {
+    let rows = answer["instruments"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|i| {
+            let x = &i["exposure"];
+            Some(InstrumentRow {
+                ticker: text(i, "ticker")?.to_string(),
+                leg: text(i, "leg").unwrap_or("perp").to_string(),
+                size: dec(i, "size").unwrap_or_default(),
+                entry: dec(i, "entry"),
+                mark: dec(i, "mark"),
+                realised: dec(i, "realised").unwrap_or_default(),
+                unrealised: dec(i, "unrealised"),
+                fees: dec(i, "fees").unwrap_or_default(),
+                funding: dec(i, "funding").unwrap_or_default(),
+                total: dec(i, "total"),
+                spot: exposure_sum(x, "spot"),
+                perp: exposure_sum(x, "perp"),
+                options: exposure_sum(x, "options"),
+                net: exposure_sum(x, "net"),
+                stale: i["stale"] == true
+                    || i["unvalued"].as_array().is_some_and(|u| !u.is_empty()),
+            })
+        })
+        .collect();
+    Instruments {
+        strategy: text(answer, "strategy").unwrap_or_default().to_string(),
+        computed_at: answer["computed_at"].as_i64().unwrap_or_default(),
+        rows,
+    }
+}
+
+/// A path segment that is a token, as galata-markets requires of a
+/// strategy's name: nothing to escape.
+fn segment(name: &str) -> Result<&str, PaperError> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(name)
+    } else {
+        Err(PaperError::Refused(format!(
+            "{name:?} is not a strategy's name"
+        )))
+    }
+}
+
 // ---- the client ------------------------------------------------------------
 
 /// A client of galata-markets' paper routes and paper accounts.
@@ -498,6 +645,60 @@ impl Client {
             None,
         )
         .await
+    }
+
+    /// The account's strategies, in its newest epoch.
+    pub async fn strategies(&self, alias: &str) -> Result<Strategies, PaperError> {
+        let answer = self
+            .call(
+                reqwest::Method::GET,
+                &format!("/v1/strategies/{PAPER}/{alias}"),
+                None,
+            )
+            .await?;
+        Ok(strategies_of(&answer))
+    }
+
+    /// One strategy's instruments.
+    pub async fn strategy(&self, alias: &str, strategy: &str) -> Result<Instruments, PaperError> {
+        let answer = self
+            .call(
+                reqwest::Method::GET,
+                &format!("/v1/strategies/{PAPER}/{alias}/{}", segment(strategy)?),
+                None,
+            )
+            .await?;
+        Ok(instruments_of(&answer))
+    }
+
+    /// One strategy's fills in one instrument, newest first.
+    pub async fn strategy_fills(
+        &self,
+        alias: &str,
+        strategy: &str,
+        ticker: &str,
+        ids: &PaperIds,
+    ) -> Result<Fills, PaperError> {
+        let ticker: String = ticker
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let answer = self
+            .call(
+                reqwest::Method::GET,
+                &format!(
+                    "/v1/strategies/{PAPER}/{alias}/{}/fills?ticker={ticker}",
+                    segment(strategy)?
+                ),
+                None,
+            )
+            .await?;
+        Ok(fills_of(&answer, ids))
     }
 
     /// Place an order.
@@ -849,6 +1050,19 @@ impl PaperFeed {
                         next.holdings.error = Some(e.clone());
                         next.orders.error = Some(e);
                     }
+                }
+                // Its strategies, read as often as the account
+                // (`strategy-desk-view`): galata-markets folds them once per
+                // change, and answers from its cache otherwise.
+                match client.strategies(&alias).await {
+                    Ok(strategies) => {
+                        next.strategies = Section {
+                            data: Some(strategies),
+                            fetched_at: Some(SystemTime::now()),
+                            error: None,
+                        };
+                    }
+                    Err(e) => next.strategies.error = Some(venue_error(&e)),
                 }
                 if last_fills.is_none_or(|t| t.elapsed() >= fills_every) {
                     last_fills = Some(tokio::time::Instant::now());

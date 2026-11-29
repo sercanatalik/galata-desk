@@ -15,7 +15,7 @@ use crate::portfolio::Portfolio;
 const MARKETS: &str = "http://100.64.0.7:8780";
 const TOKEN: &str = "test-markets-token";
 
-fn redraw(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+pub(super) fn redraw(cx: &mut TestAppContext, window: WindowHandle<Root>) {
     cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
         .unwrap();
@@ -23,7 +23,7 @@ fn redraw(cx: &mut TestAppContext, window: WindowHandle<Root>) {
 
 /// Open the app connected, with galata-markets saved when `saved`, and the
 /// paper account `alpha` served to it.
-fn open_with_paper(
+pub(super) fn open_with_paper(
     cx: &mut TestAppContext,
     saved: bool,
 ) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
@@ -57,7 +57,7 @@ fn open_with_paper(
     (window, desk, dir)
 }
 
-fn show(
+pub(super) fn show(
     cx: &mut TestAppContext,
     window: WindowHandle<Root>,
     desk: &Entity<Desk>,

@@ -29,6 +29,7 @@ use gpui_kit::{
 
 mod orders;
 mod positions;
+mod strategies;
 mod ticket;
 
 #[cfg(test)]
@@ -59,6 +60,8 @@ enum Tab {
     Balances,
     Positions,
     Orders,
+    /// A paper account's strategies (`strategy-desk-view`).
+    Strategies,
 }
 
 /// Where a portfolio's snapshots come from: the venue, for the connected
@@ -98,8 +101,12 @@ pub struct PaperShown {
     /// The account's equity, as last read, for what it can trade.
     equity: std::sync::Arc<std::sync::Mutex<galata_desk_core::rust_decimal::Decimal>>,
     /// The strategies this desk has placed the account's orders with, most
-    /// recent first: what the ticket offers.
+    /// recent first: offered first by the ticket, before the account's own.
     pub used: Vec<String>,
+    /// The account's alias, and galata-markets, for its strategies' reads.
+    alias: String,
+    client: galata_desk_core::paper::Client,
+    ids: galata_desk_core::paper::PaperIds,
 }
 
 pub struct Portfolio {
@@ -123,6 +130,8 @@ pub struct Portfolio {
     copied: bool,
     /// Amending and cancelling orders.
     actions: orders::Actions,
+    /// What is drilled into on the Strategies tab.
+    drill: strategies::Drill,
 }
 
 impl EventEmitter<PortfolioEvent> for Portfolio {}
@@ -176,7 +185,7 @@ impl Portfolio {
         };
         let snapshots = feed.snapshots();
         let trader = std::sync::Arc::new(galata_desk_core::paper::PaperTrader::new(
-            client,
+            client.clone(),
             account.alias.clone(),
             feed.ids(),
         ));
@@ -188,6 +197,9 @@ impl Portfolio {
             trader,
             equity,
             used: Vec::new(),
+            alias: account.alias.clone(),
+            client,
+            ids: feed.ids(),
         };
         Self::build(
             address,
@@ -315,6 +327,7 @@ impl Portfolio {
             warning: None,
             copied: false,
             actions,
+            drill: strategies::Drill::default(),
         };
         #[cfg(feature = "shot")]
         this.preselect();
@@ -431,7 +444,11 @@ impl Portfolio {
             });
         }
         let orders_changed = snapshot.orders.data != self.snapshot.orders.data;
+        let strategies_changed = snapshot.strategies.data != self.snapshot.strategies.data;
         self.snapshot = snapshot;
+        if strategies_changed {
+            self.strategies_changed(cx);
+        }
         if orders_changed {
             // Rebuilds the positions too: their TP/SL come from the orders.
             self.rebuild_orders(cx);
@@ -1090,7 +1107,7 @@ impl Portfolio {
             None => name.to_string(),
         };
         let holdings = self.holdings();
-        let labels = [
+        let mut labels = vec![
             count(holdings.map(|h| h.balances.len()), "Balances"),
             count(holdings.map(|h| h.positions.len()), "Positions"),
             count(
@@ -1098,23 +1115,44 @@ impl Portfolio {
                 "Open orders",
             ),
         ];
+        // A paper account's strategies (`strategy-desk-view`).
+        let paper = self.paper.is_some();
+        if paper {
+            labels.push(count(self.strategies().map(|s| s.rows.len()), "Strategies"));
+        }
         let tabs = TabBar::new("holdings")
             .underline()
             .selected_index(match self.tab {
                 Tab::Balances => 0,
                 Tab::Positions => 1,
                 Tab::Orders => 2,
+                Tab::Strategies => 3,
             })
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.tab = [Tab::Balances, Tab::Positions, Tab::Orders][*ix];
+                this.tab = [Tab::Balances, Tab::Positions, Tab::Orders, Tab::Strategies][*ix];
                 cx.notify();
             }))
             .children(labels);
+        if self.tab == Tab::Strategies {
+            let body = self.strategies_body(cx);
+            return ui::panel()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    h_flex()
+                        .px_2()
+                        .pt_1()
+                        .flex_shrink_0()
+                        .child(div().flex_1().min_w_0().child(tabs)),
+                )
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element();
+        }
 
         let (state, loaded, what) = match self.tab {
             Tab::Balances => (&self.balances, holdings.is_some(), "Balances"),
             Tab::Positions => (&self.positions, holdings.is_some(), "Positions"),
-            Tab::Orders => (
+            Tab::Orders | Tab::Strategies => (
                 &self.orders,
                 self.snapshot.orders.data.is_some(),
                 "Open orders",
@@ -1502,6 +1540,19 @@ impl Portfolio {
         self.apply(snapshot, cx);
     }
 
+    /// Give the view a paper account's strategies, as if the feed had read
+    /// them.
+    pub fn set_strategies(
+        &mut self,
+        strategies: galata_desk_core::paper::Strategies,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snapshot = self.snapshot.clone();
+        snapshot.strategies.data = Some(strategies);
+        snapshot.strategies.error = None;
+        self.apply(snapshot, cx);
+    }
+
     /// Give the view resting orders, as if the venue had reported them.
     pub fn set_orders(&mut self, orders: Vec<OrderRow>, cx: &mut Context<Self>) {
         let mut snapshot = self.snapshot.clone();
@@ -1547,6 +1598,7 @@ impl Portfolio {
                 Tab::Balances => "balances",
                 Tab::Positions => "positions",
                 Tab::Orders => "orders",
+                Tab::Strategies => "strategies",
             },
         )
     }

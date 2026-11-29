@@ -99,6 +99,9 @@ pub struct Snapshot {
     /// The account's fills across all markets: the walk back through its
     /// history once it has finished, and the latest fills on top.
     pub fills: Section<crate::market::fills::Fills>,
+    /// A paper account's strategies (`add-strategy-attribution`); never
+    /// filled for the connected account.
+    pub strategies: Section<crate::paper::Strategies>,
     /// The venue has asked the app to slow down and it has not yet recovered.
     pub slowed: bool,
 }

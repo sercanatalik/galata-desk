@@ -198,3 +198,86 @@ async fn galata_markets_away_is_an_unknown_outcome_not_a_refusal() {
         Answer::Unknown(_)
     ));
 }
+
+/// galata-markets' strategies answer, as `tests/strategies_live.rs` there
+/// records it (`add-strategy-attribution`).
+const STRATEGIES: &str = r#"{"alias":"alpha","computed_at":1795981706120555,"epoch":1,"position":14,"strategies":[{"exposure":{"BTC":{"net":"50.025","options":"0","perp":"50.025","spot":"0"}},"fees":"0","funding":"0","realised":"0","stale":false,"strategy":"trend","total":"-0.025","unrealised":"-0.025","unvalued":[]},{"exposure":{},"fees":"0.1","funding":"-2","realised":"5","stale":true,"strategy":"carry","total":null,"unrealised":null,"unvalued":[]}],"venue":"paper"}"#;
+
+#[tokio::test]
+async fn a_paper_accounts_strategies_are_read_down_to_their_fills() {
+    let (url, seen) = markets(|_, path| match path {
+        "/v1/strategies/paper/alpha" => (200, STRATEGIES.into()),
+        "/v1/strategies/paper/alpha/trend" => (
+            200,
+            r#"{"strategy":"trend","computed_at":7,"instruments":[{"ticker":"BTC","leg":"perp","size":"0.05","entry":"1001","mark":"1000.5","realised":"0","unrealised":"-0.025","fees":"0","funding":"0","total":"-0.025","stale":false,"unvalued":[],"exposure":{"BTC":{"spot":"0","perp":"50.025","options":"0","net":"50.025"}}}]}"#.into(),
+        ),
+        "/v1/strategies/paper/alpha/trend/fills?ticker=BTC" => (
+            200,
+            r#"{"rows":[{"ticker":"BTC","order_id":"101","side":"bid","size":"0.05","price":"1001","fee":"0","at_micros":1795981714701547,"trade_id":"101-1","direction":"Open Long"}]}"#.into(),
+        ),
+        _ => (404, r#"{"error":"no route"}"#.into()),
+    })
+    .await;
+    let client = Client::new(url, "token");
+    let strategies = client.strategies("alpha").await.unwrap();
+    assert_eq!(
+        (strategies.epoch, strategies.computed_at),
+        (1, 1795981706120555)
+    );
+    let trend = &strategies.rows[0];
+    assert_eq!(
+        (trend.name.as_str(), trend.total, trend.net_exposure),
+        ("trend", Some(d("-0.025")), d("50.025"))
+    );
+    let carry = &strategies.rows[1];
+    assert_eq!(
+        (carry.total, carry.unrealised, carry.stale),
+        (None, None, true),
+        "stale stays stale"
+    );
+
+    let instruments = client.strategy("alpha", "trend").await.unwrap();
+    let btc = &instruments.rows[0];
+    assert_eq!(
+        (btc.ticker.as_str(), btc.leg.as_str(), btc.size, btc.perp),
+        ("BTC", "perp", d("0.05"), d("50.025"))
+    );
+    let fills = client
+        .strategy_fills("alpha", "trend", "BTC", &PaperIds::default())
+        .await
+        .unwrap();
+    assert_eq!((fills.rows.len(), fills.rows[0].oid), (1, 101));
+
+    // A name that is not a token never reaches galata-markets.
+    assert!(client.strategy("alpha", "../accounts").await.is_err());
+    assert!(!seen.lock().unwrap().iter().any(|r| r.contains("..")));
+}
+
+#[tokio::test]
+async fn the_paper_feed_reads_the_strategies_with_the_account() {
+    let (url, _) = markets(|_, path| match path {
+        "/v1/strategies/paper/alpha" => (200, STRATEGIES.into()),
+        p if p.starts_with("/v1/accounts/paper/alpha/now") => (200, r#"{"kinds":{}}"#.into()),
+        p if p.starts_with("/v1/accounts/paper/alpha/fills") => (200, r#"{"rows":[]}"#.into()),
+        _ => (404, "{}".into()),
+    })
+    .await;
+    let feed = galata_desk_core::paper::PaperFeed::start_every(
+        Client::new(url, "token"),
+        "alpha".into(),
+        std::time::Duration::from_millis(50),
+        std::time::Duration::from_secs(60),
+    );
+    let mut snapshots = feed.snapshots();
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(s) = snapshots.borrow_and_update().strategies.data.clone() {
+                return s;
+            }
+            snapshots.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the strategies are read with the account");
+    assert_eq!(read.rows.len(), 2);
+}

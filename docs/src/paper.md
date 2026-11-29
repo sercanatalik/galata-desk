@@ -37,8 +37,9 @@ nothing sent until you confirm. The differences are:
 - **No key and no gate.** The order goes to galata-markets' paper routes, and
   mainnet trading need not be switched on.
 - **A Strategy field.** An empty field is the venue's name (`hyperliquid`).
-  The strategies already used for the account in this session are offered as
-  buttons. The strategy groups the account's PnL and risk later.
+  Every strategy the account has used is offered as a button, the ones you
+  used just now first. The strategy groups the account's PnL and exposure on
+  the Strategies tab.
 - **No take-profit or stop-loss.** A paper order takes neither.
 - The facts name the paper account and the strategy, not the network and a
   signer. The confirm button names the account: *Buy 0.5 BTC on paper/alpha*.
@@ -52,6 +53,31 @@ average price, partly filled, resting, or rejected with the reason.
 The Orders panel cancels and amends a paper account's resting orders the same
 way, through galata-markets. Positions cannot be closed from their row on a
 paper account. Close one with a reduce-only order from the ticket.
+
+## Strategies
+
+A paper account has a fourth tab beside Balances, Positions and Open orders:
+**Strategies**, marked PAPER. Each strategy is listed with its total PnL,
+realised and unrealised PnL, fees, funding and net exposure in USD, for the
+account's current epoch, most recently traded first. The line above the list
+says which epoch and when galata-markets computed the figures.
+
+- **Click a strategy** to see its instruments: position, entry, mark,
+  unrealised PnL, and exposure in spot, perpetual and options' delta. Click an
+  instrument to see that strategy's fills in it, newest first, each with its
+  order.
+- **Each strategy keeps its own position** in an instrument, at its own
+  average entry. Two strategies on opposite sides each show their own; the
+  positions add up to the account's. Funding is split between them by their
+  share of the net position.
+- **The figures follow the account.** They are read again with the account,
+  every two seconds and at once after an order action, and a strategy you
+  have open is read again with them.
+- **A stale figure says stale.** Where an instrument's mark is older than a
+  minute, its unrealised PnL and total are not given, and the row is dimmed.
+- **Read-only.** Nothing on the tab moves an order to another strategy or
+  renames one. galata-markets has the routes for it; the desk will offer them
+  in a later release.
 
 ## How paper orders fill
 
