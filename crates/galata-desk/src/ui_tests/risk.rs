@@ -395,3 +395,109 @@ fn a_schema_1_measurement_states_the_breakdown_as_not_measured(cx: &mut TestAppC
     })
     .unwrap();
 }
+
+/// An invented schema 3 book: the schema 2 book, with ETH's options measured
+/// non-linearly (the option-risk spec's hedged straddle) and BTC's options
+/// unmeasured for want of pricing, and one put awaiting settlement.
+fn schema_3() -> BookRisk {
+    let mut book = schema_2();
+    book.measurement.schema = 3;
+    let expiry = (NOW + 4 * 86_400_000 + 18 * 3_600_000) * 1000;
+    book.measurement.option_risk = Some(
+        serde_json::from_str(&format!(
+            r#"{{"shocks": [-0.1, 0.0, 0.1],
+            "underlyings": [
+              {{"factor": "BTC", "mark": 60000.0,
+                "greeks_usd": {{"delta": 24000.0, "gamma_1pct": -1440.0, "vega_point": -90.0, "theta_day": 40.0}},
+                "ladder": null, "expiries": null,
+                "unmeasured": [{{"what": "derive-xyz/s1 BTC-20261225-60000-P", "why": "capture serves no pricing for it"}}]}},
+              {{"factor": "ETH", "mark": 2000.0,
+                "greeks_usd": {{"delta": -663.0, "gamma_1pct": -1920.0, "vega_point": -22.0, "theta_day": 78.0}},
+                "ladder": {{"spot": [1800.0, 2000.0, 2200.0],
+                  "options_delta_usd": [14040.0, -663.0, -16839.0], "net_delta_usd": [23040.0, 9337.0, -5839.0],
+                  "pnl_usd": [-1828.0, 0.0, 108.0], "gamma_1pct_usd": [-815.0, -1919.0, -1042.0],
+                  "options_delta_usd_at_zero_venue": -663.0}},
+                "expiries": [{{"expiry_micros": {expiry}, "left_seconds": 410400, "contracts": -20.0,
+                  "delta_usd": -663.0, "gamma_1pct_usd": -1920.0, "vega_point_usd": -22.0, "theta_day_usd": 78.0}}],
+                "unmeasured": []}}],
+            "totals_usd": {{"delta": 23337.0, "gamma_1pct": -3360.0, "vega_point": -112.0, "theta_day": 118.0}},
+            "awaiting_settlement": [{{"name": "derive-xyz/s1 ETH-20261129-1800-P", "amount": 3.0}}]}}"#
+        ))
+        .unwrap(),
+    );
+    book
+}
+
+#[gpui_kit::test]
+fn an_underlyings_option_risk_shows_greeks_ladders_and_expiries(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(schema_3()));
+    cx.update_window(window.into(), |_, window, cx| {
+        let d = risk.read(cx).drawn();
+        assert_eq!(
+            d.greeks[1],
+            "ETH delta -$663 gamma/1% -$1,920 vega/vol -$22 theta/day +$78"
+        );
+        assert_eq!(
+            d.ladder,
+            vec![
+                "ETH -10% spot $1,800 net +$23,040 options +$14,040 pnl -$1,828 gamma -$815",
+                "ETH 0 spot $2,000 net +$9,337 options -$663 pnl $0 gamma -$1,919",
+                "ETH +10% spot $2,200 net -$5,839 options -$16,839 pnl +$108 gamma -$1,042",
+            ]
+        );
+        assert_eq!(d.expiries.len(), 1);
+        assert!(
+            d.expiries[0].contains("4d 18h -20 -$663"),
+            "{}",
+            d.expiries[0]
+        );
+        assert_eq!(d.settling, vec!["derive-xyz/s1 ETH-20261129-1800-P 3"]);
+        assert!(window.try_find("risk-option-risk-ETH").is_some());
+        assert!(window.try_find("risk-ladder-ETH").is_some());
+        assert_eq!(d.cards[0], "1-day VaR 99%: $300", "the VaR is unchanged");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn ladders_unmeasured_for_one_underlying_name_why(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(schema_3()));
+    cx.update_window(window.into(), |_, window, cx| {
+        let d = risk.read(cx).drawn();
+        assert_eq!(
+            d.greeks[0], "BTC delta +$24,000 gamma/1% -$1,440 vega/vol -$90 theta/day +$40",
+            "its greeks are still shown"
+        );
+        assert_eq!(
+            d.option_reasons,
+            vec!["BTC derive-xyz/s1 BTC-20261225-60000-P: capture serves no pricing for it"]
+        );
+        assert!(
+            d.ladder.iter().all(|l| l.starts_with("ETH")),
+            "no BTC ladder"
+        );
+        assert!(window.try_find("risk-option-risk-BTC").is_some());
+        assert!(window.try_find("risk-ladder-BTC").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_schema_2_measurement_states_the_option_risk_as_not_measured(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(schema_2()));
+    cx.update_window(window.into(), |_, window, cx| {
+        let d = risk.read(cx).drawn();
+        assert!(!d.options.is_empty(), "its option losses still show");
+        assert!(
+            d.option_risk_not_measured.contains("not measured"),
+            "{}",
+            d.option_risk_not_measured
+        );
+        assert!(d.greeks.is_empty() && d.ladder.is_empty());
+        assert!(window.try_find("risk-option-risk-not-measured").is_some());
+    })
+    .unwrap();
+}

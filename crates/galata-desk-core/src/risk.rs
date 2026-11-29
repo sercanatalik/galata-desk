@@ -140,10 +140,92 @@ pub struct Stablecoin {
     pub amount: f64,
 }
 
+/// Delta, gamma per 1% move, vega per volatility point and theta per day, in
+/// USD (schema 3); each absent where an option states no such greek.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+pub struct UsdGreeks {
+    #[serde(default)]
+    pub delta: Option<f64>,
+    #[serde(default)]
+    pub gamma_1pct: Option<f64>,
+    #[serde(default)]
+    pub vega_point: Option<f64>,
+    #[serde(default)]
+    pub theta_day: Option<f64>,
+}
+
+/// One underlying's spot and gamma ladders (schema 3): each array aligned to
+/// [`OptionRisk::shocks`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Ladder {
+    pub spot: Vec<f64>,
+    pub options_delta_usd: Vec<f64>,
+    pub net_delta_usd: Vec<f64>,
+    pub pnl_usd: Vec<f64>,
+    pub gamma_1pct_usd: Vec<f64>,
+    /// The venue's delta $ of the options revalued, beside the revalued one at 0.
+    #[serde(default)]
+    pub options_delta_usd_at_zero_venue: Option<f64>,
+}
+
+/// One of an underlying's nearest expiries (schema 3).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Expiry {
+    pub expiry_micros: i64,
+    pub left_seconds: i64,
+    pub contracts: f64,
+    #[serde(default)]
+    pub delta_usd: Option<f64>,
+    #[serde(default)]
+    pub gamma_1pct_usd: Option<f64>,
+    #[serde(default)]
+    pub vega_point_usd: Option<f64>,
+    #[serde(default)]
+    pub theta_day_usd: Option<f64>,
+}
+
+/// One underlying's options, measured non-linearly (schema 3).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UnderlyingRisk {
+    pub factor: String,
+    #[serde(default)]
+    pub mark: Option<f64>,
+    #[serde(default)]
+    pub greeks_usd: UsdGreeks,
+    /// `None` when [`UnderlyingRisk::unmeasured`] says why.
+    #[serde(default)]
+    pub ladder: Option<Ladder>,
+    #[serde(default)]
+    pub expiries: Option<Vec<Expiry>>,
+    #[serde(default)]
+    pub unmeasured: Vec<Unmeasured>,
+}
+
+/// An option held past its expiry, awaiting settlement (schema 3).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Settling {
+    pub name: String,
+    pub amount: f64,
+}
+
+/// The options' non-linear figures (schema 3, `option-risk`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct OptionRisk {
+    /// The ladders' relative spot shocks: −0.1 is down 10%.
+    pub shocks: Vec<f64>,
+    #[serde(default)]
+    pub underlyings: Vec<UnderlyingRisk>,
+    #[serde(default)]
+    pub totals_usd: UsdGreeks,
+    #[serde(default)]
+    pub awaiting_settlement: Vec<Settling>,
+}
+
 /// One measurement of the book, as galata-risk published it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Measurement {
-    /// 1 or 2; 2 carries the breakdown, the options and the stablecoins.
+    /// 1, 2 or 3; 2 carries the breakdown, the options and the stablecoins,
+    /// 3 the options' non-linear figures.
     #[serde(default = "schema_1")]
     pub schema: u32,
     /// When it was measured, microseconds since the epoch.
@@ -170,6 +252,9 @@ pub struct Measurement {
     pub options: Option<OptionFigures>,
     #[serde(default)]
     pub stablecoins: Vec<Stablecoin>,
+    /// The options' non-linear figures; `None` under schemas 1 and 2.
+    #[serde(default)]
+    pub option_risk: Option<OptionRisk>,
 }
 
 fn schema_1() -> u32 {
@@ -386,6 +471,53 @@ mod tests {
         let m = serde_json::from_str::<BookRisk>(text).unwrap().measurement;
         assert_eq!(m.schema, 1);
         assert!(m.breakdown.is_empty() && m.options.is_none() && m.stablecoins.is_empty());
+        assert!(m.option_risk.is_none());
+    }
+
+    #[test]
+    fn a_schema_2_measurement_has_no_option_risk() {
+        let text = r#"{"position": 9, "measurement": {"schema": 2, "measured_at": 1, "var_99_usd": 10.0,
+            "options": {"vega_shock_points": 5.0}}}"#;
+        let m = serde_json::from_str::<BookRisk>(text).unwrap().measurement;
+        assert!(m.options.is_some());
+        assert!(m.option_risk.is_none());
+    }
+
+    #[test]
+    fn a_schema_3_measurement_reads_each_underlyings_option_risk() {
+        let text = r#"{"position": 11, "measurement": {"schema": 3, "measured_at": 1, "var_99_usd": 10.0,
+            "option_risk": {"shocks": [-0.1, 0.0, 0.1],
+              "underlyings": [
+                {"factor": "ETH", "mark": 2000.0,
+                 "greeks_usd": {"delta": -1600.0, "gamma_1pct": -800.0, "vega_point": -60.0, "theta_day": 85.0},
+                 "ladder": {"spot": [1800.0, 2000.0, 2200.0], "options_delta_usd": [14040.0, -663.0, -16839.0],
+                            "net_delta_usd": [23040.0, 9337.0, -5839.0], "pnl_usd": [-1828.0, 0.0, 108.0],
+                            "gamma_1pct_usd": [-815.0, -1919.0, -1042.0], "options_delta_usd_at_zero_venue": -663.0},
+                 "expiries": [{"expiry_micros": 99, "left_seconds": 604800, "contracts": -20.0,
+                               "delta_usd": -663.0, "gamma_1pct_usd": -1919.0, "vega_point_usd": -22.0, "theta_day_usd": 78.0}],
+                 "unmeasured": []},
+                {"factor": "BTC", "greeks_usd": {"delta": 24000.0, "gamma_1pct": null, "vega_point": -90.0, "theta_day": 40.0},
+                 "ladder": null, "expiries": null,
+                 "unmeasured": [{"what": "derive-xyz/a BTC-20261225-60000-P", "why": "capture serves no pricing for it"}]}],
+              "totals_usd": {"delta": 22400.0, "gamma_1pct": null, "vega_point": -150.0, "theta_day": 125.0},
+              "awaiting_settlement": [{"name": "derive-xyz/a ETH-20261129-1800-P", "amount": 3.0}],
+              "discounts": {"99": 1.0}}}}"#;
+        let m = serde_json::from_str::<BookRisk>(text).unwrap().measurement;
+        assert_eq!(m.schema, 3);
+        let r = m.option_risk.unwrap();
+        assert_eq!(r.shocks.len(), 3);
+        let eth = &r.underlyings[0];
+        assert_eq!(eth.greeks_usd.gamma_1pct, Some(-800.0));
+        let l = eth.ladder.as_ref().unwrap();
+        assert_eq!(l.net_delta_usd[2], -5839.0);
+        assert_eq!(l.options_delta_usd_at_zero_venue, Some(-663.0));
+        assert_eq!(eth.expiries.as_ref().unwrap()[0].contracts, -20.0);
+        let btc = &r.underlyings[1];
+        assert!(btc.ladder.is_none() && btc.expiries.is_none());
+        assert_eq!(btc.greeks_usd.gamma_1pct, None);
+        assert_eq!(btc.unmeasured[0].why, "capture serves no pricing for it");
+        assert_eq!(r.totals_usd.theta_day, Some(125.0));
+        assert_eq!(r.awaiting_settlement[0].amount, 3.0);
     }
 
     #[test]

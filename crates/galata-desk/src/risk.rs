@@ -63,6 +63,21 @@ pub struct Drawn {
     /// Why the breakdown and option figures are absent, for a schema 1
     /// measurement; empty otherwise.
     pub not_measured: String,
+    /// Each underlying's USD greeks (schema 3): `factor delta gamma/1% vega/vol
+    /// theta/day`.
+    pub greeks: Vec<String>,
+    /// Each underlying's ladder, one line per shock: `factor shock spot net
+    /// options pnl gamma`.
+    pub ladder: Vec<String>,
+    /// Each underlying's nearest expiries: `factor date left contracts delta`.
+    pub expiries: Vec<String>,
+    /// Why an underlying's ladders are absent, as `factor what: why`.
+    pub option_reasons: Vec<String>,
+    /// Options awaiting settlement, as `name amount`.
+    pub settling: Vec<String>,
+    /// Why the options' non-linear figures are absent, for a schema 1 or 2
+    /// measurement; empty otherwise.
+    pub option_risk_not_measured: String,
 }
 
 pub struct Risk {
@@ -332,6 +347,7 @@ impl Risk {
         }
         page = page.child(ui::panel().id("risk-factors").test_support().child(factors));
         page = self.basis_and_options(m, page, drawn);
+        page = self.option_risk(m, page, drawn);
 
         let mut limits = v_flex().px_5().py_4().gap(px(2.)).child(heading("Limits"));
         for (name, state) in &m.limits {
@@ -526,6 +542,259 @@ impl Risk {
     }
 }
 
+impl Risk {
+    /// Each underlying's USD greeks, spot ladder, gamma ladder and nearest
+    /// expiries (schema 3, `option-risk`), or why they are absent.
+    fn option_risk(
+        &self,
+        m: &Measurement,
+        mut page: gpui_kit::Div,
+        drawn: &mut Drawn,
+    ) -> gpui_kit::Div {
+        let holds_options = m
+            .options
+            .as_ref()
+            .is_some_and(|o| !o.underlyings.is_empty());
+        let Some(r) = &m.option_risk else {
+            if m.schema >= 2 && holds_options {
+                drawn.option_risk_not_measured =
+                    "The options' greeks in USD, their spot and gamma ladders and their nearest expiries are not measured by this galata-risk.".into();
+                page = page.child(
+                    ui::label(drawn.option_risk_not_measured.clone())
+                        .id("risk-option-risk-not-measured")
+                        .test_support(),
+                );
+            }
+            return page;
+        };
+        let or_dash = |v: Option<f64>| v.map(usd_signed).unwrap_or_else(|| "\u{2014}".into());
+        for u in &r.underlyings {
+            let g = &u.greeks_usd;
+            drawn.greeks.push(format!(
+                "{} delta {} gamma/1% {} vega/vol {} theta/day {}",
+                u.factor,
+                or_dash(g.delta),
+                or_dash(g.gamma_1pct),
+                or_dash(g.vega_point),
+                or_dash(g.theta_day)
+            ));
+            let greek = |name: &'static str, v: Option<f64>| {
+                v_flex()
+                    .w(px(150.))
+                    .child(ui::label(name).text_size(px(12.)))
+                    .child(
+                        ui::figure(or_dash(v), px(15.))
+                            .text_color(ui::tone_of(v.map(sign).unwrap_or(0))),
+                    )
+            };
+            let mut panel = v_flex()
+                .px_5()
+                .py_4()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_size(px(12.5))
+                        .child(format!("{} options", u.factor)),
+                )
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .flex_wrap()
+                        .child(greek("Delta $", g.delta))
+                        .child(greek("Gamma $ per 1%", g.gamma_1pct))
+                        .child(greek("Vega $ per vol", g.vega_point))
+                        .child(greek("Theta $ per day", g.theta_day)),
+                );
+            match (&u.ladder, &u.expiries) {
+                (Some(l), Some(expiries)) => {
+                    panel = panel.child(ladder_table(&u.factor, &r.shocks, l, drawn));
+                    panel = panel.child(expiries_table(&u.factor, expiries, drawn));
+                }
+                _ => {
+                    let mut why = v_flex()
+                        .gap(px(4.))
+                        .child(ui::label("Its ladders and expiries are not measured:"));
+                    for x in &u.unmeasured {
+                        drawn
+                            .option_reasons
+                            .push(format!("{} {}: {}", u.factor, x.what, x.why));
+                        why = why.child(
+                            h_flex()
+                                .gap_2()
+                                .child(ui::figure(x.what.clone(), px(13.)))
+                                .child(ui::label(x.why.clone())),
+                        );
+                    }
+                    panel = panel.child(why);
+                }
+            }
+            page = page.child(
+                ui::panel()
+                    .id(gpui_kit::SharedString::from(format!(
+                        "risk-option-risk-{}",
+                        u.factor
+                    )))
+                    .test_support()
+                    .child(panel),
+            );
+        }
+        if !r.awaiting_settlement.is_empty() {
+            let mut settling = v_flex()
+                .px_5()
+                .py_4()
+                .gap(px(2.))
+                .child(heading("Awaiting settlement, past expiry"));
+            for x in &r.awaiting_settlement {
+                drawn.settling.push(format!("{} {}", x.name, x.amount));
+                settling = settling.child(ui::row(
+                    x.name.clone(),
+                    ui::figure(format!("{}", x.amount), px(13.)),
+                ));
+            }
+            page = page.child(
+                ui::panel()
+                    .id("risk-settling")
+                    .test_support()
+                    .child(settling),
+            );
+        }
+        page
+    }
+}
+
+/// A shock as a column heading: `-20%`, `0`, `+5%`.
+fn shock_label(s: f64) -> String {
+    let pct = s * 100.0;
+    if pct == 0.0 {
+        "0".into()
+    } else if pct.fract() == 0.0 {
+        format!("{pct:+.0}%")
+    } else {
+        format!("{pct:+.1}%")
+    }
+}
+
+/// The spot and gamma ladders, one column per shock (sticky strike).
+fn ladder_table(
+    factor: &str,
+    shocks: &[f64],
+    l: &galata_desk_core::risk::Ladder,
+    drawn: &mut Drawn,
+) -> AnyElement {
+    const W: f32 = 92.;
+    let mut header = h_flex().child(ui::label("Spot move").w(px(150.)));
+    for s in shocks {
+        header = header.child(ui::label(shock_label(*s)).w(px(W)));
+    }
+    for (k, s) in shocks.iter().enumerate() {
+        drawn.ladder.push(format!(
+            "{factor} {} spot {} net {} options {} pnl {} gamma {}",
+            shock_label(*s),
+            usd(l.spot[k]),
+            usd_signed(l.net_delta_usd[k]),
+            usd_signed(l.options_delta_usd[k]),
+            usd_signed(l.pnl_usd[k]),
+            usd_signed(l.gamma_1pct_usd[k])
+        ));
+    }
+    let row = |name: &'static str, values: &[f64], signed: bool, muted: bool| {
+        let mut r = h_flex().h(px(24.)).child(ui::label(name).w(px(150.)));
+        for v in values {
+            let text = if signed { usd_signed(*v) } else { usd(*v) };
+            let mut cell = ui::figure(text, px(if muted { 12. } else { 13. })).w(px(W));
+            cell = if muted {
+                cell.text_color(Palette::muted())
+            } else if signed {
+                cell.text_color(ui::tone_of(sign(*v)))
+            } else {
+                cell
+            };
+            r = r.child(cell);
+        }
+        r
+    };
+    v_flex()
+        .gap(px(2.))
+        .child(
+            ui::label("Across spot, sticky strike: each option's volatility held")
+                .text_size(px(12.)),
+        )
+        .child(
+            div()
+                .id(gpui_kit::SharedString::from(format!(
+                    "risk-ladder-{factor}"
+                )))
+                .test_support()
+                .overflow_x_scroll()
+                .child(
+                    v_flex()
+                        .child(header)
+                        .child(row("Spot", &l.spot, false, false))
+                        .child(row("Net delta $", &l.net_delta_usd, true, false))
+                        .child(row("  options only", &l.options_delta_usd, true, true))
+                        .child(row("P&L $", &l.pnl_usd, true, false))
+                        .child(row("Gamma $ per 1%", &l.gamma_1pct_usd, true, false)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// The nearest expiries, each with what it carries.
+fn expiries_table(
+    factor: &str,
+    expiries: &[galata_desk_core::risk::Expiry],
+    drawn: &mut Drawn,
+) -> AnyElement {
+    let or_dash = |v: Option<f64>| v.map(usd_signed).unwrap_or_else(|| "\u{2014}".into());
+    let mut t = v_flex().gap(px(2.)).child(
+        h_flex()
+            .child(ui::label("Expiry").w(px(150.)))
+            .child(ui::label("Left").w(px(80.)))
+            .child(ui::label("Contracts").w(px(90.)))
+            .child(ui::label("Delta $").w(px(110.)))
+            .child(ui::label("Gamma $/1%").w(px(110.)))
+            .child(ui::label("Vega $/vol").w(px(110.)))
+            .child(ui::label("Theta $/day")),
+    );
+    for e in expiries {
+        let date = chrono::DateTime::from_timestamp_micros(e.expiry_micros)
+            .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default();
+        let left = left(e.left_seconds);
+        drawn.expiries.push(format!(
+            "{factor} {date} {left} {} {}",
+            e.contracts,
+            or_dash(e.delta_usd)
+        ));
+        t = t.child(
+            h_flex()
+                .h(px(24.))
+                .child(ui::figure(date, px(13.)).w(px(150.)))
+                .child(ui::figure(left, px(13.)).w(px(80.)))
+                .child(ui::figure(format!("{}", e.contracts), px(13.)).w(px(90.)))
+                .child(ui::figure(or_dash(e.delta_usd), px(13.)).w(px(110.)))
+                .child(ui::figure(or_dash(e.gamma_1pct_usd), px(13.)).w(px(110.)))
+                .child(ui::figure(or_dash(e.vega_point_usd), px(13.)).w(px(110.)))
+                .child(ui::figure(or_dash(e.theta_day_usd), px(13.))),
+        );
+    }
+    t.into_any_element()
+}
+
+/// Time left: `4d 18h`, `5h 12m`, `12m`.
+fn left(seconds: i64) -> String {
+    let m = seconds.max(0) / 60;
+    let (d, h, m) = (m / 1440, (m % 1440) / 60, m % 60);
+    if d > 0 {
+        format!("{d}d {h}h")
+    } else if h > 0 {
+        format!("{h}h {m}m")
+    } else {
+        format!("{m}m")
+    }
+}
+
 impl Render for Risk {
     fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let mut drawn = Drawn::default();
@@ -653,5 +922,11 @@ mod tests {
         assert_eq!(usd_signed(-21000.0), "-$21,000");
         assert_eq!(usd_signed(0.2), "$0");
         assert_eq!(limit_name("var_99"), "1-day VaR 99%");
+        assert_eq!(shock_label(-0.2), "-20%");
+        assert_eq!(shock_label(0.0), "0");
+        assert_eq!(shock_label(0.05), "+5%");
+        assert_eq!(left(4 * 86_400 + 18 * 3600 + 59), "4d 18h");
+        assert_eq!(left(5 * 3600 + 12 * 60), "5h 12m");
+        assert_eq!(left(-3), "0m");
     }
 }
