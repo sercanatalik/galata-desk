@@ -204,3 +204,130 @@ fn switching_back_returns_to_the_wallet_and_its_gate(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// A paper account shown, acting through a stand-in that answers as the paper
+/// trader does (`tests/paper_trader.rs` holds that it does): the ticket and the
+/// Orders panel show what galata-paper answered, in its own words.
+fn paper_with(
+    cx: &mut TestAppContext,
+    staged: &std::rc::Rc<crate::portfolio::Staged>,
+) -> (
+    WindowHandle<Root>,
+    Entity<Desk>,
+    Entity<Portfolio>,
+    tempfile::TempDir,
+) {
+    let (window, desk, dir) = open_with_paper(cx, true);
+    let view = show(cx, window, &desk, Some("alpha"));
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |v, _| v.use_trading(staged.clone()));
+    })
+    .unwrap();
+    redraw(cx, window);
+    (window, desk, view, dir)
+}
+
+#[gpui_kit::test]
+fn a_paper_order_rejected_for_margin_says_why_in_the_engines_words(cx: &mut TestAppContext) {
+    use galata_desk_core::trade::{Answer, Outcome};
+    let staged = std::rc::Rc::new(crate::portfolio::Staged::new(Ok(())));
+    staged
+        .answers
+        .borrow_mut()
+        .push_back(Ok(Answer::Each(vec![Outcome::Refused(
+            "insufficient_margin: 11250 of initial margin exceeds 10000 of equity".into(),
+        )])));
+    let (window, _desk, view, _dir) = paper_with(cx, &staged);
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_ticket(MarketId::new("HYPE"), true, window, cx)
+        });
+    })
+    .unwrap();
+    redraw(cx, window);
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |v, cx| v.type_ticket("100", "", window, cx));
+    })
+    .unwrap();
+    redraw(cx, window);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("dialog-confirm", cx)
+    })
+    .unwrap();
+    redraw(cx, window);
+    cx.update_window(window.into(), |_, _, cx| {
+        let (said, _, problem) = view.read(cx).ticket_outcome().unwrap();
+        assert!(problem);
+        assert_eq!(
+            said,
+            "The paper engine refused the order: insufficient_margin: 11250 of initial margin exceeds 10000 of equity"
+        );
+        assert!(!said.contains("Hyperliquid"), "{said}");
+    })
+    .unwrap();
+    assert_eq!(
+        staged.placed.borrow().len(),
+        1,
+        "placed once, on the paper account"
+    );
+}
+
+#[gpui_kit::test]
+fn cancelling_a_paper_order_sends_it_and_says_so(cx: &mut TestAppContext) {
+    use galata_desk_core::model::OrderRow;
+    use galata_desk_core::venue::Side;
+    let staged = std::rc::Rc::new(crate::portfolio::Staged::new(Ok(())));
+    let (window, _desk, view, _dir) = paper_with(cx, &staged);
+    let order = OrderRow {
+        placed_ms: 1_794_900_000_001,
+        market: "BTC".into(),
+        dex: String::new(),
+        kind: "Limit".into(),
+        side: Side::Buy,
+        remaining: "0.01".parse().unwrap(),
+        original: "0.01".parse().unwrap(),
+        price: "60000".parse().unwrap(),
+        reduce_only: false,
+        trigger: None,
+        oid: 1_764_400_000_000_000_001,
+        tif: Some("GTC".into()),
+        amendable: true,
+        asset: Some(galata_desk_core::trade::assets::Asset {
+            number: 0,
+            sz_decimals: 8,
+            spot: false,
+        }),
+        trigger_px: None,
+        tpsl: None,
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |v, cx| v.set_orders(vec![order], cx));
+        window.within("holdings").click(2usize, cx);
+    })
+    .unwrap();
+    redraw(cx, window);
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.press_order("cancel-order", 1_764_400_000_000_000_001, window, cx)
+        });
+    })
+    .unwrap();
+    redraw(cx, window);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("dialog-confirm", cx)
+    })
+    .unwrap();
+    redraw(cx, window);
+    let cancels = staged.cancels.borrow().clone();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(
+        cancels[0][0].oid, 1_764_400_000_000_000_001,
+        "the order's own number"
+    );
+    cx.update_window(window.into(), |_, _, cx| {
+        let (said, _, problem) = view.read(cx).orders_reported().unwrap();
+        assert!(!problem);
+        assert!(said.starts_with("Cancelled:"), "{said}");
+    })
+    .unwrap();
+}

@@ -1104,7 +1104,14 @@ impl Portfolio {
             let answer = reply.await;
             let _ = this.update(cx, |this, cx| {
                 this.actions.pending = None;
-                this.actions.report = Some(report(answer));
+                let said = report(answer);
+                // A paper account's answer is galata-paper's, by way of
+                // galata-markets: never the venue's.
+                this.actions.report = Some(if this.paper.is_some() {
+                    paper_words(said)
+                } else {
+                    said
+                });
                 // Whatever happened, the lists are asked for again now:
                 // after a silence it is the only way to know.
                 this.feed.after_action();
@@ -1654,6 +1661,26 @@ pub(super) fn go_button(label: String, enabled: bool, cx: &mut Context<Portfolio
         .label(label)
         .disabled(!enabled)
         .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
+}
+
+/// **A paper account's report, in its own words** (`paper-desk`): the
+/// reports are worded for the venue, and a paper order's answer comes from
+/// galata-paper through galata-markets.
+pub(super) fn paper_words(report: Report) -> Report {
+    let say = |text: &str| {
+        text.replace("Hyperliquid refused", "The paper engine refused")
+            .replace(
+                "No answer from Hyperliquid",
+                "No answer from galata-markets",
+            )
+            .replace("Hyperliquid said", "The paper engine said")
+            .replace("Hyperliquid's answer", "The paper engine's answer")
+    };
+    Report {
+        text: say(&report.text).into(),
+        more: report.more.map(|m| say(&m).into()),
+        problem: report.problem,
+    }
 }
 
 pub(super) fn unsent(unavailable: &Unavailable) -> Report {
