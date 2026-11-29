@@ -55,6 +55,8 @@ pub(super) struct Ticket {
     price: Entity<InputState>,
     take_profit: Entity<InputState>,
     stop_loss: Entity<InputState>,
+    /// A paper order's strategy: empty is the venue's name (`paper-desk`).
+    strategy: Entity<InputState>,
     asset: Fetch<Asset>,
     active: Fetch<ActiveAsset>,
     mid: Fetch<Decimal>,
@@ -158,6 +160,7 @@ impl Portfolio {
         let price = input("", window, cx);
         let take_profit = input("", window, cx);
         let stop_loss = input("", window, cx);
+        let strategy = input("", window, cx);
         let ticket = Ticket {
             market: market.clone(),
             buy,
@@ -169,6 +172,7 @@ impl Portfolio {
             price,
             take_profit,
             stop_loss,
+            strategy,
             asset: Fetch::Loading,
             active: Fetch::Loading,
             mid: Fetch::Loading,
@@ -632,6 +636,16 @@ impl Portfolio {
             take_profit: order.take_profit,
             stop_loss: order.stop_loss,
         };
+        // A paper order carries its strategy (`paper-desk`); the account
+        // remembers it to offer again.
+        if let Some(paper) = &mut self.paper {
+            let typed = t.strategy.read(cx).value().trim().to_string();
+            paper.trader.set_strategy(Some(typed.clone()));
+            if !typed.is_empty() {
+                paper.used.retain(|s| s != &typed);
+                paper.used.insert(0, typed);
+            }
+        }
         let reply = self.actions.trading.place(new_order);
         let what = OrderSummary {
             buy: t.buy,
@@ -1006,16 +1020,53 @@ impl Portfolio {
                                 this.set_ticket(cx, |t| t.reduce_only = on)
                             })),
                     )
-                    .child(
-                        Checkbox::new("ticket-tpsl")
-                            .label("Take-profit / Stop-loss")
-                            .checked(t.with_tpsl)
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                let on = *on;
-                                this.set_ticket(cx, |t| t.with_tpsl = on)
-                            })),
-                    ),
+                    // A paper order takes no take-profit or stop-loss.
+                    .when(self.paper.is_none(), |d| {
+                        d.child(
+                            Checkbox::new("ticket-tpsl")
+                                .label("Take-profit / Stop-loss")
+                                .checked(t.with_tpsl)
+                                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                    let on = *on;
+                                    this.set_ticket(cx, |t| t.with_tpsl = on)
+                                })),
+                        )
+                    }),
             );
+        // A paper order names its strategy: empty is the venue's name, and the
+        // strategies already used on the account are offered.
+        if let Some(paper) = &self.paper {
+            let used = paper.used.clone();
+            body = body.child(field("Strategy".into(), &t.strategy)).child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .text_size(px(12.5))
+                    .child(
+                        div()
+                            .id("ticket-strategy-default")
+                            .text_color(Palette::muted())
+                            .child("Empty is the venue's name: hyperliquid.")
+                            .test_support(),
+                    )
+                    .children(used.into_iter().enumerate().map(|(i, name)| {
+                        let chosen = name.clone();
+                        Button::new(("ticket-strategy-used", i))
+                            .xsmall()
+                            .ghost()
+                            .label(name)
+                            .disabled(t.sent)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let chosen = chosen.clone();
+                                if let Some(t) = &this.actions.ticket {
+                                    t.strategy.update(cx, |input, cx| {
+                                        input.set_value(chosen, window, cx)
+                                    });
+                                }
+                            }))
+                    })),
+            );
+        }
         if t.with_tpsl {
             let tp_text = t.take_profit.read(cx).value().to_string();
             let sl_text = t.stop_loss.read(cx).value().to_string();
@@ -1031,13 +1082,33 @@ impl Portfolio {
                     ("At SL", mono(estimate(sl_text))),
                 ]));
         }
-        body = body.child(facts(vec![
-            ("Order value", mono(order_value)),
-            ("Margin", mono(margin)),
-            ("Fee", mono(fee)),
-            ("Network", network_badge(network)),
-            ("Signed by", signer(self.actions.wallet.as_deref())),
-        ]));
+        body = body.child(facts(match &self.paper {
+            // A paper order is never signed, and no network takes it.
+            Some(paper) => {
+                let typed = t.strategy.read(cx).value().trim().to_string();
+                vec![
+                    ("Order value", mono(order_value)),
+                    ("Margin", mono(margin)),
+                    ("Fee", mono(fee)),
+                    ("Account", paper_badge(&paper.label)),
+                    (
+                        "Strategy",
+                        mono(if typed.is_empty() {
+                            "hyperliquid".into()
+                        } else {
+                            typed
+                        }),
+                    ),
+                ]
+            }
+            None => vec![
+                ("Order value", mono(order_value)),
+                ("Margin", mono(margin)),
+                ("Fee", mono(fee)),
+                ("Network", network_badge(network)),
+                ("Signed by", signer(self.actions.wallet.as_deref())),
+            ],
+        }));
 
         let failed = matches!(t.asset, Fetch::Failed(_))
             || matches!(t.active, Fetch::Failed(_))
@@ -1098,6 +1169,11 @@ impl Portfolio {
                 Ok((order, _)) => format!("{verb} {} {ticker}", rules::wire(order.size)),
                 Err(_) => format!("{verb} {ticker}"),
             };
+            // The confirm control names the paper account it places on.
+            let label = match &self.paper {
+                Some(paper) => format!("{label} on {}", paper.label),
+                None => label,
+            };
             h_flex()
                 .gap_2()
                 .justify_end()
@@ -1121,12 +1197,31 @@ impl Portfolio {
                 )
                 .into_any_element()
         };
-        (
-            format!("Place an order \u{b7} {}", t.label()),
-            body.into_any_element(),
-            buttons,
-        )
+        let title = match &self.paper {
+            Some(_) => format!("PAPER \u{b7} Place an order \u{b7} {}", t.label()),
+            None => format!("Place an order \u{b7} {}", t.label()),
+        };
+        (title, body.into_any_element(), buttons)
     }
+}
+
+/// The paper account an order goes to, marked as paper.
+fn paper_badge(label: &str) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .id("ticket-paper-badge")
+                .px_1()
+                .rounded(px(4.))
+                .bg(Palette::amber().opacity(0.16))
+                .text_color(Palette::amber())
+                .text_size(px(11.))
+                .child("PAPER")
+                .test_support(),
+        )
+        .child(div().font_family(MONO).child(label.to_string()))
+        .into_any_element()
 }
 
 /// What a sent order was, to say what came of it.
@@ -1347,6 +1442,23 @@ impl Portfolio {
 
 #[cfg(test)]
 impl Portfolio {
+    /// Whether an action could be taken now, and who it is shown as acting
+    /// for: the signing wallet, or a paper account.
+    pub fn acting_as(&self) -> (bool, Option<String>) {
+        (
+            self.actions.availability.is_ok(),
+            self.actions.wallet.clone(),
+        )
+    }
+
+    /// The ticket's strategy field, as typed.
+    pub fn ticket_strategy_text(&self, cx: &App) -> Option<String> {
+        self.actions
+            .ticket
+            .as_ref()
+            .map(|t| t.strategy.read(cx).value().to_string())
+    }
+
     /// The ticket's limit price field, as typed.
     pub fn ticket_price_text(&self, cx: &App) -> Option<String> {
         self.actions

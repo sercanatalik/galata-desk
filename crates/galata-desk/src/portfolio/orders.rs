@@ -205,6 +205,171 @@ impl Trading for Live {
     }
 }
 
+/// **A paper account's trader** (`add-paper-trading`, `paper-desk`): the
+/// ticket's orders and the Orders panel's actions go to galata-markets'
+/// paper routes. It reads no key, signs nothing, and never reaches the gate.
+/// The venue is asked only what anyone may ask it: a market's terms and its
+/// mid, to check an order as the real ticket checks one.
+pub struct Paper {
+    trader: Arc<galata_desk_core::paper::PaperTrader>,
+    /// Read only: `market` and `mid`, never an action.
+    venue: Arc<Trader<Http>>,
+    /// The account's equity, as last read: what it can trade.
+    equity: Arc<std::sync::Mutex<Decimal>>,
+    runtime: Arc<tokio::runtime::Runtime>,
+}
+
+impl Paper {
+    pub fn new(
+        account: &Address,
+        trader: Arc<galata_desk_core::paper::PaperTrader>,
+        equity: Arc<std::sync::Mutex<Decimal>>,
+        cx: &App,
+    ) -> Self {
+        let core = Core::get(cx);
+        // The venue's trader, asked for terms and prices only. Its standing
+        // is never consulted: no action of this trader goes to it.
+        let venue = Trader::new(
+            Http::at(core.info_url()),
+            Http::at(core.network.exchange_url()),
+            core.secrets.clone(),
+            Standing {
+                network: core.network,
+                overridden: core.overridden(),
+                mainnet_allowed: false,
+                account: account.clone(),
+            },
+        );
+        Self {
+            trader,
+            venue: Arc::new(venue),
+            equity,
+            runtime: core.runtime.clone(),
+        }
+    }
+
+    fn spawn<F, T>(
+        &self,
+        work: F,
+        lost: impl FnOnce() -> T + 'static,
+    ) -> Pin<Box<dyn Future<Output = T>>>
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        // As `Live`: in the headless tests nothing is asked.
+        if cfg!(test) {
+            drop(work);
+            return Box::pin(std::future::ready(lost()));
+        }
+        let handle = self.runtime.spawn(work);
+        Box::pin(async move { handle.await.unwrap_or_else(|_| lost()) })
+    }
+
+    fn run<F>(&self, action: F) -> Reply
+    where
+        F: Future<Output = Answer> + Send + 'static,
+    {
+        self.spawn(async move { Ok(action.await) }, || {
+            Ok(Answer::Unknown("the request was interrupted".into()))
+        })
+    }
+
+    fn not_on_paper(&self) -> Reply {
+        Box::pin(std::future::ready(Ok(Answer::Refused(
+            "not on a paper account: close a position with a reduce-only order from the ticket"
+                .into(),
+        ))))
+    }
+}
+
+impl Trading for Paper {
+    fn availability(&self) -> Result<(), Unavailable> {
+        Ok(())
+    }
+
+    /// Not a wallet: the paper account the orders go to.
+    fn wallet(&self) -> Option<String> {
+        Some(self.trader.label())
+    }
+
+    fn cancel(&self, orders: Vec<Target>) -> Reply {
+        let trader = self.trader.clone();
+        let oids: Vec<u64> = orders.iter().map(|t| t.oid).collect();
+        self.run(async move { trader.cancel(&oids).await })
+    }
+
+    fn amend(&self, order: Target, to: Checked, _kept: Kept) -> Reply {
+        let trader = self.trader.clone();
+        self.run(async move { trader.amend(order.oid, to.price, to.size).await })
+    }
+
+    fn mid(&self, dex: String, coin: String) -> MidReply {
+        let venue = self.venue.clone();
+        self.spawn(
+            async move { venue.mid(&dex, &coin).await.map_err(|e| e.to_string()) },
+            || Err("the request was interrupted".into()),
+        )
+    }
+
+    fn close(&self, _position: Holding, _size: Decimal, _pricing: Pricing) -> Reply {
+        self.not_on_paper()
+    }
+
+    fn close_all(&self, _positions: Vec<(Holding, Decimal)>) -> Reply {
+        self.not_on_paper()
+    }
+
+    fn set_tpsl(&self, _position: Holding, _now: TpslNow, _tp: Level, _sl: Level) -> TpslReply {
+        Box::pin(std::future::ready(vec![TpslStep {
+            kind: TpslRequest::Place,
+            levels: Vec::new(),
+            answer: Ok(Answer::Refused(
+                "a paper position takes no take-profit or stop-loss".into(),
+            )),
+        }]))
+    }
+
+    fn place(&self, order: NewOrder) -> Reply {
+        let trader = self.trader.clone();
+        self.run(async move { trader.place(&order).await })
+    }
+
+    /// What the paper account can trade: its equity at the mid, once over. The
+    /// engine judges the order against its simulated margin.
+    fn active_asset(&self, coin: String) -> ActiveReply {
+        let venue = self.venue.clone();
+        let equity = self.equity.lock().map(|e| *e).unwrap_or_default();
+        let (dex, _) = coin.split_once(':').unwrap_or(("", ""));
+        let dex = dex.to_string();
+        self.spawn(
+            async move {
+                let mid = venue
+                    .mid(&dex, &coin)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or_default();
+                Ok(galata_desk_core::paper::PaperTrader::can_trade(equity, mid))
+            },
+            || Err("the request was interrupted".into()),
+        )
+    }
+
+    fn market(&self, dex: String, coin: String) -> MarketReply {
+        let (venue, trader) = (self.venue.clone(), self.trader.clone());
+        self.spawn(
+            async move {
+                let asset = venue.market(&dex, &coin).await.map_err(|e| e.to_string())?;
+                if let Some(asset) = asset {
+                    trader.remember(asset, &dex, &coin);
+                }
+                Ok(asset)
+            },
+            || Err("the request was interrupted".into()),
+        )
+    }
+}
+
 /// A stand-in that sends nothing: tests and screenshots set what it says and
 /// read what it was asked to do.
 #[cfg(any(test, feature = "shot"))]
@@ -473,12 +638,17 @@ pub struct Actions {
 
 impl Actions {
     pub fn new(account: &Address, cx: &mut Context<Portfolio>) -> Self {
-        let trading: Rc<dyn Trading> = Rc::new(Live::new(account, cx));
+        Self::with(Rc::new(Live::new(account, cx)), false, cx)
+    }
+
+    /// The same, acting through `trading`, kept when settings change where
+    /// `kept` (a paper account's trader).
+    pub fn with(trading: Rc<dyn Trading>, kept: bool, cx: &mut Context<Portfolio>) -> Self {
         let availability = trading.availability();
         let wallet = availability.is_ok().then(|| trading.wallet()).flatten();
         Self {
             trading,
-            staged: false,
+            staged: kept,
             availability,
             wallet,
             dialog: None,
@@ -937,7 +1107,7 @@ impl Portfolio {
                 this.actions.report = Some(report(answer));
                 // Whatever happened, the lists are asked for again now:
                 // after a silence it is the only way to know.
-                this.feed.refresh_after_action();
+                this.feed.after_action();
                 this.actions.refreshes += 1;
                 // A key found not to be this account's is known from here on.
                 this.reread_availability(cx);
