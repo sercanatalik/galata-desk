@@ -56,8 +56,10 @@ paper account. Close one with a reduce-only order from the ticket.
 ## How paper orders fill
 
 Paper fills are simulated by galata-paper, with no queue position or depth.
-A Hyperliquid limit fills only when a public trade prints through its price,
-and a market order fills at the touch within 5% of the mid. Fees are the
+A Hyperliquid limit fills when a public trade prints through its price, or at
+the touch while no trade has reached the engine for a minute, as this
+deployment captures none. A market order fills at the touch within 5% of the
+mid. Fees are the
 venue's base rates. Margin is a stated simple model (`paper-simple-v1`), and
 an account below maintenance margin is flagged and never liquidated. The
 galata-datawatch README's "Paper trading" section gives every rule.
