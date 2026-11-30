@@ -13,6 +13,7 @@
 - [Watcher](watcher.md)
 - [Trading](trading.md)
 - [Paper trading](paper.md)
+- [Strategies](strategies.md)
 - [Settings and storage](settings.md)
 
 # Reference

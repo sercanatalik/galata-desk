@@ -19,17 +19,26 @@ use tokio::net::TcpListener;
 async fn markets(
     answer: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'static,
 ) -> (MarketsUrl, Arc<Mutex<Vec<String>>>) {
+    let (url, seen, _) = markets_raw(answer).await;
+    (url, seen)
+}
+
+/// [`markets`], keeping each request whole as well: its headers and body.
+async fn markets_raw(
+    answer: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'static,
+) -> (MarketsUrl, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = MarketsUrl::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let kept = seen.clone();
+    let raw = Arc::new(Mutex::new(Vec::new()));
+    let (kept, whole) = (seen.clone(), raw.clone());
     let answer = Arc::new(answer);
     tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
-            let (answer, kept) = (answer.clone(), kept.clone());
+            let (answer, kept, whole) = (answer.clone(), kept.clone(), whole.clone());
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 16 * 1024];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
@@ -37,6 +46,7 @@ async fn markets(
                 let mut first = text.lines().next().unwrap_or("").split(' ');
                 let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
                 kept.lock().unwrap().push(format!("{method} {path}"));
+                whole.lock().unwrap().push(text.clone());
                 let (status, body) = answer(method, path);
                 let reply = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -46,7 +56,7 @@ async fn markets(
             });
         }
     });
-    (url, seen)
+    (url, seen, raw)
 }
 
 fn d(s: &str) -> Decimal {
@@ -68,6 +78,7 @@ fn order(size: &str) -> NewOrder {
         reduce_only: false,
         take_profit: None,
         stop_loss: None,
+        client_id: galata_desk_core::trade::ClientId::fresh(),
     }
 }
 
@@ -280,4 +291,210 @@ async fn the_paper_feed_reads_the_strategies_with_the_account() {
     .await
     .expect("the strategies are read with the account");
     assert_eq!(read.rows.len(), 2);
+}
+
+// ---- attribute-real-accounts ------------------------------------------------------
+
+fn main_account() -> galata_desk_core::store::GalataAccount {
+    galata_desk_core::store::GalataAccount {
+        venue: "hyperliquid".into(),
+        alias: "main".into(),
+    }
+}
+
+/// galata-markets' answer for a real account over 7D, as its live test reads
+/// one: synthetic figures.
+const REAL: &str = r#"{"venue":"hyperliquid","alias":"main","epoch":null,
+  "history_from":1793000000000000,"period":"7d","total_includes_unrealised":false,
+  "computed_at":1795000000000000,"position":12,"openings_unknown":["HYPE/USDC"],
+  "unresolved_pairs":["@200"],"strategies":[
+  {"strategy":"trend","realised":"2000","unrealised":"150","fees":"0","funding":"0",
+   "total":"2000","stale":false,"unvalued":[],"exposure":{}},
+  {"strategy":"opening","realised":null,"unrealised":null,"fees":"0","funding":"0",
+   "total":null,"stale":false,"unvalued":[],"exposure":{}}]}"#;
+
+#[tokio::test]
+async fn a_real_accounts_strategies_are_read_moved_and_renamed() {
+    let (url, seen) = markets(|method, path| match (method, path) {
+        ("GET", "/v1/strategies/hyperliquid/main?period=7d") => (200, REAL.into()),
+        ("GET", "/v1/strategies/hyperliquid/main/opening?period=all") => (
+            200,
+            r#"{"strategy":"opening","computed_at":1,"instruments":[{"ticker":"xyz:TSLA",
+              "leg":"perp","size":"2","entry":null,"entry_unknown":true,"opening":"2",
+              "realised":null,"fees":"0","funding":"0","stale":false,"exposure":{},"unvalued":[]}]}"#
+                .into(),
+        ),
+        ("GET", "/v1/strategies/hyperliquid/main/opening/fills?ticker=xyz%3ATSLA") => (
+            200,
+            r#"{"rows":[{"order_id":"opening:xyz:TSLA","ticker":"xyz:TSLA","side":"bid",
+              "size":"2","price":null,"fee":"0","at_micros":1}]}"#
+                .into(),
+        ),
+        ("POST", "/v1/strategies/hyperliquid/main/move") => {
+            (200, r#"{"strategy":"trend","moved":["501","502"],"not_moved":[]}"#.into())
+        }
+        ("PUT", "/v1/strategies/hyperliquid/main/openings/xyz%3ATSLA") => {
+            (200, r#"{"ticker":"xyz:TSLA","strategy":"equities","from":"opening"}"#.into())
+        }
+        ("POST", "/v1/strategies/hyperliquid/main/rename") => (
+            409,
+            r#"{"strategy":"trend","moved":["501"],"not_moved":[{"order_id":"502","why":"changed"}]}"#
+                .into(),
+        ),
+        ("GET", "/v1/strategies/hyperliquid/main/orders/501/history") => (
+            200,
+            r#"{"order_id":"501","changes":[{"strategy":"trend","from":"hyperliquid","by":"controlboard","at":5}]}"#
+                .into(),
+        ),
+        _ => (404, r#"{"error":"no such route"}"#.into()),
+    })
+    .await;
+    let client = Client::new(url, "token");
+    let account = main_account();
+    let week = client
+        .strategies_in(&account, galata_desk_core::paper::StrategyPeriod::Week)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            week.epoch,
+            week.history_from,
+            week.total_includes_unrealised
+        ),
+        (0, Some(1_793_000_000_000_000), false)
+    );
+    assert_eq!(week.openings_unknown, ["HYPE/USDC"]);
+    assert_eq!(week.rows[0].realised, Some(d("2000")));
+    assert_eq!(week.rows[1].realised, None, "unknown, not zero");
+    let opening = client
+        .strategy_in(
+            &account,
+            "opening",
+            galata_desk_core::paper::StrategyPeriod::All,
+        )
+        .await
+        .unwrap();
+    assert!(opening.rows[0].entry_unknown);
+    assert_eq!(opening.rows[0].opening, Some(d("2")));
+    let fills = client
+        .fills_in(&account, "opening", "xyz:TSLA")
+        .await
+        .unwrap();
+    assert!(fills[0].is_opening() && fills[0].price.is_none());
+    let moved = client
+        .move_orders(&account, &["501".into(), "502".into()], "trend")
+        .await
+        .unwrap();
+    assert_eq!(moved.moved, ["501", "502"]);
+    client
+        .move_opening(&account, "xyz:TSLA", "equities")
+        .await
+        .unwrap();
+    // A rename that moved only some says which.
+    let renamed = client
+        .rename(&account, "hyperliquid", "trend")
+        .await
+        .unwrap();
+    assert_eq!(renamed.moved, ["501"]);
+    assert_eq!(
+        renamed.not_moved,
+        [("502".to_string(), "changed".to_string())]
+    );
+    let history = client.label_history(&account, "501").await.unwrap();
+    assert_eq!(
+        (history[0].from.as_str(), history[0].by.as_str()),
+        ("hyperliquid", "controlboard")
+    );
+    assert!(
+        seen.lock()
+            .unwrap()
+            .contains(&"PUT /v1/strategies/hyperliquid/main/openings/xyz%3ATSLA".to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_refused_a_forbidden_and_an_unanswered_change_are_told_apart() {
+    let (url, _) = markets(|_, path| {
+        if path.contains("/client-ids/") {
+            (
+                422,
+                r#"{"error":"\"abc\" is not Hyperliquid's client id form"}"#.into(),
+            )
+        } else {
+            (
+                403,
+                r#"{"error":"this client is not granted strategy writes"}"#.into(),
+            )
+        }
+    })
+    .await;
+    let client = Client::new(url, "token");
+    let account = main_account();
+    let refused = client.set_client_id(&account, "abc", "trend").await;
+    assert_eq!(
+        refused,
+        Err(galata_desk_core::paper::PaperError::Refused(
+            "\"abc\" is not Hyperliquid's client id form".into()
+        ))
+    );
+    let forbidden = client.move_opening(&account, "BTC", "trend").await;
+    assert_eq!(
+        forbidden,
+        Err(galata_desk_core::paper::PaperError::NotGranted)
+    );
+    // Nothing listens: no answer, not a refusal.
+    let gone = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        drop(listener);
+        Client::new(MarketsUrl::parse(&format!("http://{at}")).unwrap(), "token")
+    };
+    assert_eq!(
+        gone.move_opening(&account, "BTC", "trend").await,
+        Err(galata_desk_core::paper::PaperError::Unreachable)
+    );
+    // A name that is not a token is refused before anything is sent.
+    assert!(matches!(
+        client.rename(&account, "hyperliquid", "basis carry").await,
+        Err(galata_desk_core::paper::PaperError::Refused(_))
+    ));
+}
+
+#[tokio::test]
+async fn linking_and_storing_a_strategy_never_send_the_wallets_address() {
+    let wallet = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303";
+    let (url, _, raw) = markets_raw(|_, path| {
+        if path == "/v1/accounts" {
+            (
+                200,
+                r#"{"accounts":[{"venue":"hyperliquid","alias":"main","name":null},
+                  {"venue":"derive-xyz","alias":"main_s1","name":"Options"},
+                  {"venue":"paper","alias":"alpha","paper":true}]}"#
+                    .into(),
+            )
+        } else {
+            (
+                200,
+                r#"{"client_id":"x","strategy":"trend","from":"hyperliquid"}"#.into(),
+            )
+        }
+    })
+    .await;
+    let client = Client::new(url, "token");
+    let accounts = client.real_accounts().await.unwrap();
+    assert_eq!(
+        accounts.iter().map(|a| a.label()).collect::<Vec<_>>(),
+        ["hyperliquid/main", "Options (derive-xyz/main_s1)"]
+    );
+    let cid = galata_desk_core::trade::ClientId::fresh().hex();
+    client
+        .set_client_id(&accounts[0].account, &cid, "trend")
+        .await
+        .unwrap();
+    let raw = raw.lock().unwrap();
+    assert_eq!(raw.len(), 2);
+    for request in raw.iter() {
+        assert!(!request.to_lowercase().contains(&wallet[2..]), "{request}");
+    }
+    assert!(raw[1].contains(&format!("/client-ids/{cid}")));
 }

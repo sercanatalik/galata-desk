@@ -27,6 +27,15 @@ ticket. It is the one control in the app that can open or add to a position.
   the TP/SL sides before sending. One line says exactly what will be sent.
 - After you confirm, the ticket shows Hyperliquid's answer: filled with its
   average price, resting, refused with the reason, or unknown.
+- **Strategy**, once the wallet is linked to its galata account
+  ([Strategies](strategies.md)): empty is the venue's name, `hyperliquid`,
+  and the account's strategies are offered, most recent first. A strategy you
+  choose is stored with galata-markets under the order's client id before the
+  order is sent, so the order lands under it even if Hyperliquid's answer is
+  lost. If storing fails, the order is still sent, under `hyperliquid`; the
+  ticket says so and offers **Store again**. An unlinked wallet's ticket says
+  its orders are placed under `hyperliquid`.
+- Every order carries a new client id of its own (Hyperliquid's `cloid`).
 
 ## Open orders
 

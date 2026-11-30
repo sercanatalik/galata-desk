@@ -627,6 +627,23 @@ impl Portfolio {
             self.actions.ticket = Some(t);
             return;
         };
+        // A real order's strategy must be one galata-markets would store:
+        // said before anything is sent.
+        if self.paper.is_none() && self.linked_account().is_some() {
+            let typed = t.strategy.read(cx).value().trim().to_string();
+            if !typed.is_empty()
+                && let Err(why) = super::strategies::strategy_name_ok(&typed)
+            {
+                self.actions.report = Some(Report {
+                    text: why.into(),
+                    more: None,
+                    problem: true,
+                });
+                self.actions.ticket = Some(t);
+                cx.notify();
+                return;
+            }
+        }
         let new_order = NewOrder {
             asset,
             buy: t.buy,
@@ -635,6 +652,7 @@ impl Portfolio {
             reduce_only: t.reduce_only,
             take_profit: order.take_profit,
             stop_loss: order.stop_loss,
+            client_id: galata_desk_core::trade::ClientId::fresh(),
         };
         // A paper order carries its strategy (`paper-desk`); the account
         // remembers it to offer again.
@@ -646,7 +664,19 @@ impl Portfolio {
                 paper.used.insert(0, typed);
             }
         }
-        let reply = self.actions.trading.place(new_order);
+        // A real order's strategy is stored under its client id first, then
+        // the order is sent whatever came of that (`order-actions`).
+        let store = self.store_for(&new_order, &t, cx);
+        self.ticket_store = store.as_ref().map(|(stored, _)| stored.clone());
+        let trading = self.actions.trading.clone();
+        let reply: std::pin::Pin<Box<dyn std::future::Future<Output = _>>> = match store {
+            Some((stored, storing)) => Box::pin(async move {
+                let outcome = storing.await;
+                *stored.outcome.borrow_mut() = Some(outcome);
+                trading.place(new_order).await
+            }),
+            None => trading.place(new_order),
+        };
         let what = OrderSummary {
             buy: t.buy,
             label: t.label(),
@@ -665,6 +695,72 @@ impl Portfolio {
             cx,
             move |answer| report_order(&what, answer),
         );
+    }
+
+    /// The galata account the connected wallet is linked to, for a real
+    /// order's strategy (`strategy-account-link`).
+    pub fn linked_account(&self) -> Option<galata_desk_core::store::GalataAccount> {
+        self.real.as_ref()?.linked.clone()
+    }
+
+    fn the_storer(&self, cx: &App) -> Option<super::strategies::Storer> {
+        let real = self.real.as_ref()?;
+        real.storer.clone().or_else(|| {
+            real.client
+                .clone()
+                .map(|c| super::strategies::storer(c, Core::get(cx).runtime.clone()))
+        })
+    }
+
+    /// What a real order's strategy is stored as before it is sent, and the
+    /// storing: `None` for a paper order, an unlinked wallet, or the venue's
+    /// name.
+    #[allow(clippy::type_complexity)]
+    fn store_for(
+        &self,
+        order: &NewOrder,
+        t: &Ticket,
+        cx: &App,
+    ) -> Option<(
+        Stored,
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>,
+    )> {
+        if self.paper.is_some() {
+            return None;
+        }
+        let account = self.linked_account()?;
+        let typed = t.strategy.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            return None;
+        }
+        let storer = self.the_storer(cx)?;
+        let stored = Stored {
+            account: account.clone(),
+            client_id: order.client_id.hex(),
+            strategy: typed.clone(),
+            outcome: Default::default(),
+        };
+        let storing = storer(account, stored.client_id.clone(), typed);
+        Some((stored, storing))
+    }
+
+    /// Store the last real order's strategy again, after it failed.
+    pub fn store_strategy_again(&mut self, cx: &mut Context<Self>) {
+        let (Some(stored), Some(storer)) = (self.ticket_store.clone(), self.the_storer(cx)) else {
+            return;
+        };
+        *stored.outcome.borrow_mut() = None;
+        let storing = storer(
+            stored.account.clone(),
+            stored.client_id.clone(),
+            stored.strategy.clone(),
+        );
+        cx.notify();
+        self.drill_store_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = storing.await;
+            *stored.outcome.borrow_mut() = Some(outcome);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
     }
 
     /// The ticket, over the screen.
@@ -1036,7 +1132,15 @@ impl Portfolio {
         // A paper order names its strategy: empty is the venue's name, and
         // every strategy the account has used is offered, this desk's latest
         // first (`strategy-desk-view`).
-        if self.paper.is_some() {
+        if self.paper.is_none() && self.real.is_some() && self.linked_account().is_none() {
+            body = body.child(message_line(
+                "ticket-strategy-unlinked",
+                "This wallet is not linked to a galata account: the order is placed under hyperliquid. Link it in Settings."
+                    .into(),
+                false,
+            ));
+        }
+        if self.paper.is_some() || self.linked_account().is_some() {
             let used = self.offered_strategies();
             body = body.child(field("Strategy".into(), &t.strategy)).child(
                 h_flex()
@@ -1102,18 +1206,67 @@ impl Portfolio {
                     ),
                 ]
             }
-            None => vec![
-                ("Order value", mono(order_value)),
-                ("Margin", mono(margin)),
-                ("Fee", mono(fee)),
-                ("Network", network_badge(network)),
-                ("Signed by", signer(self.actions.wallet.as_deref())),
-            ],
+            None => {
+                let mut facts = vec![
+                    ("Order value", mono(order_value)),
+                    ("Margin", mono(margin)),
+                    ("Fee", mono(fee)),
+                    ("Network", network_badge(network)),
+                    ("Signed by", signer(self.actions.wallet.as_deref())),
+                ];
+                if self.linked_account().is_some() {
+                    let typed = t.strategy.read(cx).value().trim().to_string();
+                    facts.push((
+                        "Strategy",
+                        mono(if typed.is_empty() {
+                            "hyperliquid".into()
+                        } else {
+                            typed
+                        }),
+                    ));
+                }
+                facts
+            }
         }));
 
         let failed = matches!(t.asset, Fetch::Failed(_))
             || matches!(t.active, Fetch::Failed(_))
             || (t.at_market && matches!(t.mid, Fetch::Failed(_)));
+        // A real order's strategy, as stored before it was sent.
+        if t.sent
+            && let Some(stored) = &self.ticket_store
+        {
+            let outcome = stored.outcome.borrow().clone();
+            body = body.child(match outcome {
+                None => message_line(
+                    "ticket-strategy-storing",
+                    format!("Storing the strategy {}\u{2026}", stored.strategy),
+                    false,
+                ),
+                Some(Ok(())) => message_line(
+                    "ticket-strategy-stored",
+                    format!("Under {}.", stored.strategy),
+                    false,
+                ),
+                Some(Err(why)) => h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(message_line(
+                        "ticket-strategy-failed",
+                        format!(
+                            "Placed under hyperliquid: {} was not stored ({why}).",
+                            stored.strategy
+                        ),
+                        true,
+                    )))
+                    .child(
+                        Button::new("ticket-strategy-retry")
+                            .small()
+                            .label(format!("Store {} again", stored.strategy))
+                            .on_click(cx.listener(|this, _, _, cx| this.store_strategy_again(cx))),
+                    )
+                    .into_any_element(),
+            });
+        }
         body = match (pending, outcome) {
             (true, _) => body.child(message_line("ticket-message", "Sending\u{2026}".into(), false)),
             (false, Some(report)) => body
@@ -1204,6 +1357,19 @@ impl Portfolio {
         };
         (title, body.into_any_element(), buttons)
     }
+}
+
+/// **A real order's strategy, stored before it was sent**
+/// (`attribute-real-accounts`): under the client id it was sent with, so
+/// the order lands under it whatever the venue answered. A failure leaves the
+/// order on the venue's name, said, with a way to store it again.
+#[derive(Clone)]
+pub struct Stored {
+    pub account: galata_desk_core::store::GalataAccount,
+    pub client_id: String,
+    pub strategy: String,
+    /// `None` while it is being stored.
+    pub outcome: std::rc::Rc<std::cell::RefCell<Option<Result<(), String>>>>,
 }
 
 /// The paper account an order goes to, marked as paper.
@@ -1458,6 +1624,15 @@ impl Portfolio {
             .ticket
             .as_ref()
             .map(|t| t.strategy.read(cx).value().to_string())
+    }
+
+    /// Type into the ticket's strategy field.
+    pub fn type_ticket_strategy(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = &self.actions.ticket {
+            t.strategy.update(cx, |input, cx| {
+                input.set_value(text.to_string(), window, cx)
+            });
+        }
     }
 
     /// The ticket's limit price field, as typed.

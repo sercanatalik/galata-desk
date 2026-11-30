@@ -3967,8 +3967,8 @@ fn close_all_and_tpsl_say_what_was_not_done(cx: &mut TestAppContext) {
 
 // The order ticket, opened from the Markets panel.
 
-use galata_desk_core::trade::NewOrder;
 use galata_desk_core::trade::rules::SizeUnit;
+use galata_desk_core::trade::{ClientId, NewOrder};
 
 const HYPE_ASSET: Asset = Asset {
     number: 4,
@@ -4159,8 +4159,18 @@ fn the_order_sent_is_the_one_shown(cx: &mut TestAppContext) {
         v.type_ticket_tpsl("150", "170", w, cx);
     });
     click(cx, window, "dialog-confirm");
+    // Each order's client id is new and random: compared apart.
+    let placed: Vec<NewOrder> = staged
+        .placed
+        .borrow()
+        .iter()
+        .map(|o| NewOrder {
+            client_id: ClientId::from_bytes([0; 16]),
+            ..*o
+        })
+        .collect();
     assert_eq!(
-        *staged.placed.borrow(),
+        placed,
         vec![
             NewOrder {
                 asset: HYPE_ASSET,
@@ -4172,6 +4182,7 @@ fn the_order_sent_is_the_one_shown(cx: &mut TestAppContext) {
                 reduce_only: false,
                 take_profit: None,
                 stop_loss: None,
+                client_id: ClientId::from_bytes([0; 16]),
             },
             NewOrder {
                 asset: HYPE_ASSET,
@@ -4181,6 +4192,7 @@ fn the_order_sent_is_the_one_shown(cx: &mut TestAppContext) {
                 reduce_only: false,
                 take_profit: Some(dec("150")),
                 stop_loss: Some(dec("170")),
+                client_id: ClientId::from_bytes([0; 16]),
             },
         ]
     );
@@ -4787,6 +4799,7 @@ fn the_ticket_offers_the_quick_sizes_chosen_in_settings(cx: &mut TestAppContext)
 // ---- The History section -------------------------------------------------
 
 mod paper;
+mod real_strategies;
 mod risk;
 mod shared_watchlist;
 mod strategies;

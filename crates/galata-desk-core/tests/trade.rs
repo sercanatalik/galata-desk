@@ -532,7 +532,32 @@ fn filled(size: &str, price: &str) -> Value {
 
 /// The signature in a request body is the one this app makes for the action
 /// in the same body: what was signed is what was sent.
+/// Whether a client id is the venue's form: `0x` and 32 hex digits.
+fn a_cloid(c: &Value) -> bool {
+    c.as_str().is_some_and(|c| {
+        c.len() == 34 && c.starts_with("0x") && c[2..].chars().all(|h| h.is_ascii_hexdigit())
+    })
+}
+
+/// `action` as expected, with each order's client id the one sent: a new
+/// random one for every order but an entry, whose is chosen for it
+/// (`attribute-real-accounts`). Each must be the venue's form.
+fn adopting_cloids(body: &Value, action: &sign::Action) -> sign::Action {
+    let mut action = action.clone();
+    if let sign::Action::Order { orders, .. } = &mut action {
+        for (i, order) in orders.iter_mut().enumerate() {
+            let sent = &body["action"]["orders"][i]["c"];
+            assert!(a_cloid(sent), "order {i} sent with a client id: {body}");
+            if order.c.is_none() {
+                order.c = sent.as_str().map(str::to_string);
+            }
+        }
+    }
+    action
+}
+
 fn signed_as_sent(body: &Value, action: &sign::Action) {
+    let action = &adopting_cloids(body, action);
     assert_eq!(body["action"], serde_json::to_value(action).unwrap());
     let key = galata_desk_core::api_key::ApiKey::parse(KEY).unwrap();
     let nonce = body["nonce"].as_u64().unwrap();
@@ -550,6 +575,7 @@ fn close_order(a: u32, buy: bool, p: &str, s: &str, tif: &str) -> sign::OrderWir
         s: s.into(),
         r: true,
         t: sign::OrderKind::limit(tif),
+        c: None,
     }
 }
 
@@ -762,6 +788,7 @@ fn trigger_order(buy: bool, p: &str, at: &str, tpsl: sign::Tpsl) -> sign::OrderW
             trigger_px: at.into(),
             tpsl,
         }),
+        c: None,
     }
 }
 
@@ -990,6 +1017,10 @@ fn vector_action(name: &str) -> Value {
         .clone()
 }
 
+/// The client id the SDK's `cloid` vectors give an entry:
+/// `0x00000000000000000000000000000abc`.
+const ENTRY_CID: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0xbc];
+
 fn new_order(buy: bool, size: &str, pricing: Pricing) -> NewOrder {
     NewOrder {
         asset: HYPE,
@@ -999,7 +1030,18 @@ fn new_order(buy: bool, size: &str, pricing: Pricing) -> NewOrder {
         reduce_only: false,
         take_profit: None,
         stop_loss: None,
+        client_id: galata_desk_core::trade::ClientId::from_bytes(ENTRY_CID),
     }
+}
+
+/// An action with no order's client id: what is left to compare where
+/// they are random.
+fn without_cloids(action: &Value) -> Value {
+    let mut action = action.clone();
+    for order in action["orders"].as_array_mut().into_iter().flatten() {
+        order.as_object_mut().unwrap().remove("c");
+    }
+    action
 }
 
 #[tokio::test]
@@ -1017,8 +1059,9 @@ async fn an_opening_market_buy_is_sent_as_the_venues_sdk_builds_it() {
     .unwrap();
     let sent = venue.sent();
     assert_eq!(sent.len(), 1);
-    // Not reduce-only: this order may open a position.
-    assert_eq!(sent[0]["action"], vector_action("open_ioc_buy"));
+    // Not reduce-only: this order may open a position. Sent with its client
+    // id, byte for byte as the venue's SDK sends it.
+    assert_eq!(sent[0]["action"], vector_action("open_ioc_buy_cloid"));
 }
 
 #[tokio::test]
@@ -1034,7 +1077,16 @@ async fn an_order_with_tpsl_carries_them_in_the_same_request() {
     .unwrap();
     let sent = venue.sent();
     assert_eq!(sent.len(), 1, "one request for the entry and both triggers");
-    assert_eq!(sent[0]["action"], vector_action("entry_with_tpsl"));
+    // As the SDK builds it, the entry under the client id chosen for it and
+    // each trigger under one of its own.
+    assert_eq!(
+        without_cloids(&sent[0]["action"]),
+        vector_action("entry_with_tpsl")
+    );
+    let orders = sent[0]["action"]["orders"].as_array().unwrap();
+    assert_eq!(orders[0]["c"], "0x00000000000000000000000000000abc");
+    assert!(orders.iter().all(|o| a_cloid(&o["c"])));
+    assert!(orders[1]["c"] != orders[2]["c"] && orders[1]["c"] != orders[0]["c"]);
     // And the signature is this app's for that same action.
     let action: sign::Action = match sent[0]["action"]["grouping"].as_str() {
         Some("normalTpsl") => sign::Action::Order {
@@ -1046,6 +1098,7 @@ async fn an_order_with_tpsl_carries_them_in_the_same_request() {
                     s: "1.5".into(),
                     r: false,
                     t: sign::OrderKind::limit("Gtc"),
+                    c: Some("0x00000000000000000000000000000abc".into()),
                 },
                 sign::OrderWire {
                     a: 4,
@@ -1058,6 +1111,7 @@ async fn an_order_with_tpsl_carries_them_in_the_same_request() {
                         trigger_px: "72".into(),
                         tpsl: sign::Tpsl::Tp,
                     }),
+                    c: None,
                 },
                 sign::OrderWire {
                     a: 4,
@@ -1070,6 +1124,7 @@ async fn an_order_with_tpsl_carries_them_in_the_same_request() {
                         trigger_px: "63".into(),
                         tpsl: sign::Tpsl::Sl,
                     }),
+                    c: None,
                 },
             ],
             grouping: sign::Grouping::NormalTpsl,

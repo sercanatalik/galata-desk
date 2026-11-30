@@ -379,13 +379,20 @@ pub fn fills_of(history: &Value, ids: &PaperIds) -> Fills {
 
 // ---- strategies (`add-strategy-attribution`) --------------------------------
 
-/// **A paper account's strategies**, as galata-markets folds them: one epoch,
-/// most recent first.
+/// **An account's strategies**, as galata-markets folds them: a paper
+/// account's epoch, or a real account's whole history; most recent first.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Strategies {
+    /// The paper epoch; 0 for a real account.
     pub epoch: u32,
+    /// When a real account's history begins, in microseconds.
+    pub history_from: Option<i64>,
     /// When galata-markets computed it, in microseconds.
     pub computed_at: i64,
+    /// Whether totals include unrealised PnL: over all of the history only.
+    pub total_includes_unrealised: bool,
+    /// Spot tokens whose opening holding is not known.
+    pub openings_unknown: Vec<String>,
     pub rows: Vec<StrategyRow>,
 }
 
@@ -393,7 +400,9 @@ pub struct Strategies {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrategyRow {
     pub name: String,
-    pub realised: Decimal,
+    /// `None` where some of it is unknown: a close of an opening holding
+    /// with no known entry.
+    pub realised: Option<Decimal>,
     /// `None` where a mark is stale.
     pub unrealised: Option<Decimal>,
     pub fees: Decimal,
@@ -422,8 +431,13 @@ pub struct InstrumentRow {
     pub leg: String,
     pub size: Decimal,
     pub entry: Option<Decimal>,
+    /// The holding's entry is not known: an opening holding the history
+    /// states none for.
+    pub entry_unknown: bool,
+    /// The account's opening holding in it, where it has one.
+    pub opening: Option<Decimal>,
     pub mark: Option<Decimal>,
-    pub realised: Decimal,
+    pub realised: Option<Decimal>,
     pub unrealised: Option<Decimal>,
     pub fees: Decimal,
     pub funding: Decimal,
@@ -454,7 +468,7 @@ pub fn strategies_of(answer: &Value) -> Strategies {
             let unvalued = s["unvalued"].as_array().is_some_and(|u| !u.is_empty());
             Some(StrategyRow {
                 name: text(s, "strategy")?.to_string(),
-                realised: dec(s, "realised").unwrap_or_default(),
+                realised: dec(s, "realised"),
                 unrealised: dec(s, "unrealised"),
                 fees: dec(s, "fees").unwrap_or_default(),
                 funding: dec(s, "funding").unwrap_or_default(),
@@ -465,8 +479,17 @@ pub fn strategies_of(answer: &Value) -> Strategies {
         })
         .collect();
     Strategies {
-        epoch: answer["epoch"].as_u64().unwrap_or(1) as u32,
+        epoch: answer["epoch"].as_u64().unwrap_or(0) as u32,
+        history_from: answer["history_from"].as_i64(),
         computed_at: answer["computed_at"].as_i64().unwrap_or_default(),
+        total_includes_unrealised: answer["total_includes_unrealised"] != false,
+        openings_unknown: answer["openings_unknown"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|t| t.as_str().map(str::to_string))
+            .collect(),
         rows,
     }
 }
@@ -485,8 +508,10 @@ pub fn instruments_of(answer: &Value) -> Instruments {
                 leg: text(i, "leg").unwrap_or("perp").to_string(),
                 size: dec(i, "size").unwrap_or_default(),
                 entry: dec(i, "entry"),
+                entry_unknown: i["entry_unknown"] == true,
+                opening: dec(i, "opening"),
                 mark: dec(i, "mark"),
-                realised: dec(i, "realised").unwrap_or_default(),
+                realised: dec(i, "realised"),
                 unrealised: dec(i, "unrealised"),
                 fees: dec(i, "fees").unwrap_or_default(),
                 funding: dec(i, "funding").unwrap_or_default(),
@@ -505,6 +530,133 @@ pub fn instruments_of(answer: &Value) -> Instruments {
         computed_at: answer["computed_at"].as_i64().unwrap_or_default(),
         rows,
     }
+}
+
+/// **A period of the drill-down** (`strategy-desk-view`): realised PnL, fees
+/// and funding over it; positions and unrealised PnL as of now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrategyPeriod {
+    Day,
+    Week,
+    Month,
+    #[default]
+    All,
+}
+
+impl StrategyPeriod {
+    pub const ALL: [StrategyPeriod; 4] = [Self::Day, Self::Week, Self::Month, Self::All];
+
+    /// As galata-markets takes it.
+    pub fn query(self) -> &'static str {
+        match self {
+            Self::Day => "24h",
+            Self::Week => "7d",
+            Self::Month => "30d",
+            Self::All => "all",
+        }
+    }
+
+    /// As the desk shows it, as History does.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Day => "24H",
+            Self::Week => "7D",
+            Self::Month => "30D",
+            Self::All => "All",
+        }
+    }
+}
+
+/// One fill of a strategy, as the drill-down attributes it: its order by
+/// galata-markets' own id, which a move names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrategyFill {
+    /// The venue's order id, or `opening:<ticker>` for an opening holding.
+    pub order_id: String,
+    pub ticker: String,
+    /// `bid` or `ask`.
+    pub side: String,
+    pub size: Decimal,
+    /// `None` for an opening holding with no known entry.
+    pub price: Option<Decimal>,
+    pub fee: Decimal,
+    pub at_micros: i64,
+}
+
+impl StrategyFill {
+    /// Whether it is an opening holding, not an order's fill.
+    pub fn is_opening(&self) -> bool {
+        self.order_id.starts_with("opening:")
+    }
+}
+
+/// **A strategy fills answer**, read.
+pub fn strategy_fills_of(answer: &Value) -> Vec<StrategyFill> {
+    answer["rows"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|r| {
+            Some(StrategyFill {
+                order_id: text(r, "order_id")?.to_string(),
+                ticker: text(r, "ticker").unwrap_or_default().to_string(),
+                side: text(r, "side").unwrap_or_default().to_string(),
+                size: dec(r, "size").unwrap_or_default(),
+                price: dec(r, "price"),
+                fee: dec(r, "fee").unwrap_or_default(),
+                at_micros: r["at_micros"].as_i64().unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// One change of a label, as galata-markets keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelChange {
+    /// The strategy after it; `None` for a clear.
+    pub strategy: Option<String>,
+    pub from: String,
+    /// The client that made it.
+    pub by: String,
+    pub at_micros: i64,
+}
+
+/// What a move or a rename moved, and what it did not.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Moved {
+    pub moved: Vec<String>,
+    /// Each with why.
+    pub not_moved: Vec<(String, String)>,
+}
+
+/// One real account galata-markets serves the desk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealAccount {
+    pub account: crate::store::GalataAccount,
+    /// What the venue calls it, where it does.
+    pub name: Option<String>,
+}
+
+impl RealAccount {
+    /// Its name and `venue/alias`, or `venue/alias`.
+    pub fn label(&self) -> String {
+        match &self.name {
+            Some(name) => format!("{name} ({})", self.account.label()),
+            None => self.account.label(),
+        }
+    }
+}
+
+/// Text as one path segment or query value: every byte outside
+/// `[A-Za-z0-9._-]` percent-encoded.
+fn encoded(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// A path segment that is a token, as galata-markets requires of a
@@ -588,6 +740,9 @@ impl Client {
         };
         match status {
             s if s.is_success() => Ok(answer),
+            // A move or rename that moved some and not others answers which:
+            // that is its result, read as one.
+            StatusCode::CONFLICT if answer["not_moved"].is_array() => Ok(answer),
             StatusCode::UNAUTHORIZED => Err(PaperError::TokenRefused),
             StatusCode::FORBIDDEN => Err(PaperError::NotGranted),
             StatusCode::NOT_FOUND if said().starts_with("no account") => {
@@ -699,6 +854,228 @@ impl Client {
             )
             .await?;
         Ok(fills_of(&answer, ids))
+    }
+
+    // ---- any account's strategies (`attribute-real-accounts`) ----------------
+
+    /// The real accounts galata-markets serves this desk, for the link.
+    pub async fn real_accounts(&self) -> Result<Vec<RealAccount>, PaperError> {
+        let answer = self
+            .call(reqwest::Method::GET, "/v1/accounts", None)
+            .await?;
+        Ok(answer["accounts"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|a| a["paper"] != true && a["venue"] != PAPER)
+            .filter_map(|a| {
+                Some(RealAccount {
+                    account: crate::store::GalataAccount {
+                        venue: a["venue"].as_str()?.to_string(),
+                        alias: a["alias"].as_str()?.to_string(),
+                    },
+                    name: a["name"].as_str().map(str::to_string),
+                })
+            })
+            .collect())
+    }
+
+    fn base(account: &crate::store::GalataAccount) -> Result<String, PaperError> {
+        Ok(format!(
+            "/v1/strategies/{}/{}",
+            segment(&account.venue)?,
+            segment(&account.alias)?
+        ))
+    }
+
+    /// An account's strategies over a period.
+    pub async fn strategies_in(
+        &self,
+        account: &crate::store::GalataAccount,
+        period: StrategyPeriod,
+    ) -> Result<Strategies, PaperError> {
+        let path = format!("{}?period={}", Self::base(account)?, period.query());
+        Ok(strategies_of(
+            &self.call(reqwest::Method::GET, &path, None).await?,
+        ))
+    }
+
+    /// One strategy's instruments over a period.
+    pub async fn strategy_in(
+        &self,
+        account: &crate::store::GalataAccount,
+        strategy: &str,
+        period: StrategyPeriod,
+    ) -> Result<Instruments, PaperError> {
+        let path = format!(
+            "{}/{}?period={}",
+            Self::base(account)?,
+            segment(strategy)?,
+            period.query()
+        );
+        Ok(instruments_of(
+            &self.call(reqwest::Method::GET, &path, None).await?,
+        ))
+    }
+
+    /// One strategy's fills in one instrument, newest first, by their orders'
+    /// own ids.
+    pub async fn fills_in(
+        &self,
+        account: &crate::store::GalataAccount,
+        strategy: &str,
+        ticker: &str,
+    ) -> Result<Vec<StrategyFill>, PaperError> {
+        let path = format!(
+            "{}/{}/fills?ticker={}",
+            Self::base(account)?,
+            segment(strategy)?,
+            encoded(ticker)
+        );
+        Ok(strategy_fills_of(
+            &self.call(reqwest::Method::GET, &path, None).await?,
+        ))
+    }
+
+    /// Every fill of a strategy, in every instrument: what a rename of it
+    /// would move.
+    pub async fn all_fills_in(
+        &self,
+        account: &crate::store::GalataAccount,
+        strategy: &str,
+    ) -> Result<Vec<StrategyFill>, PaperError> {
+        let path = format!("{}/{}/fills", Self::base(account)?, segment(strategy)?);
+        Ok(strategy_fills_of(
+            &self.call(reqwest::Method::GET, &path, None).await?,
+        ))
+    }
+
+    fn moved(answer: &Value) -> Moved {
+        Moved {
+            moved: answer["moved"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|m| m.as_str().map(str::to_string))
+                .collect(),
+            not_moved: answer["not_moved"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|m| {
+                    Some((
+                        m["order_id"].as_str()?.to_string(),
+                        m["why"].as_str().unwrap_or_default().to_string(),
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    /// Move orders, with all their fills, to a strategy: every order checked
+    /// before any is moved.
+    pub async fn move_orders(
+        &self,
+        account: &crate::store::GalataAccount,
+        order_ids: &[String],
+        strategy: &str,
+    ) -> Result<Moved, PaperError> {
+        let body = json!({"order_ids": order_ids, "strategy": segment(strategy)?});
+        let path = format!("{}/move", Self::base(account)?);
+        Ok(Self::moved(
+            &self.call(reqwest::Method::POST, &path, Some(body)).await?,
+        ))
+    }
+
+    /// Move an opening holding, whole, to a strategy.
+    pub async fn move_opening(
+        &self,
+        account: &crate::store::GalataAccount,
+        ticker: &str,
+        strategy: &str,
+    ) -> Result<(), PaperError> {
+        let path = format!("{}/openings/{}", Self::base(account)?, encoded(ticker));
+        let body = json!({"strategy": segment(strategy)?});
+        self.call(reqwest::Method::PUT, &path, Some(body)).await?;
+        Ok(())
+    }
+
+    /// Return an opening holding to `opening`.
+    pub async fn clear_opening(
+        &self,
+        account: &crate::store::GalataAccount,
+        ticker: &str,
+    ) -> Result<(), PaperError> {
+        let path = format!("{}/openings/{}", Self::base(account)?, encoded(ticker));
+        self.call(reqwest::Method::DELETE, &path, None).await?;
+        Ok(())
+    }
+
+    /// Rename a strategy: everything under `from` moves to `to`.
+    pub async fn rename(
+        &self,
+        account: &crate::store::GalataAccount,
+        from: &str,
+        to: &str,
+    ) -> Result<Moved, PaperError> {
+        let body = json!({"from": segment(from)?, "to": segment(to)?});
+        let path = format!("{}/rename", Self::base(account)?);
+        Ok(Self::moved(
+            &self.call(reqwest::Method::POST, &path, Some(body)).await?,
+        ))
+    }
+
+    /// Store an order's strategy by the client id it is about to be sent
+    /// with.
+    pub async fn set_client_id(
+        &self,
+        account: &crate::store::GalataAccount,
+        client_id: &str,
+        strategy: &str,
+    ) -> Result<(), PaperError> {
+        let path = format!("{}/client-ids/{}", Self::base(account)?, encoded(client_id));
+        let body = json!({"strategy": segment(strategy)?});
+        self.call(reqwest::Method::PUT, &path, Some(body)).await?;
+        Ok(())
+    }
+
+    /// An order's strategy history, oldest first; an opening holding's for
+    /// `opening:<ticker>`.
+    pub async fn label_history(
+        &self,
+        account: &crate::store::GalataAccount,
+        order_id: &str,
+    ) -> Result<Vec<LabelChange>, PaperError> {
+        let path = match order_id.strip_prefix("opening:") {
+            Some(ticker) => format!(
+                "{}/openings/{}/history",
+                Self::base(account)?,
+                encoded(ticker)
+            ),
+            None => format!(
+                "{}/orders/{}/history",
+                Self::base(account)?,
+                segment(order_id)?
+            ),
+        };
+        let answer = self.call(reqwest::Method::GET, &path, None).await?;
+        Ok(answer["changes"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|c| {
+                Some(LabelChange {
+                    strategy: c["strategy"].as_str().map(str::to_string),
+                    from: c["from"].as_str()?.to_string(),
+                    by: c["by"].as_str().unwrap_or_default().to_string(),
+                    at_micros: c["at"].as_i64().unwrap_or_default(),
+                })
+            })
+            .collect())
     }
 
     /// Place an order.
@@ -1290,6 +1667,7 @@ mod tests {
             reduce_only: false,
             take_profit: None,
             stop_loss: None,
+            client_id: crate::trade::ClientId::fresh(),
         }
     }
 

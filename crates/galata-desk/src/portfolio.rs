@@ -29,7 +29,7 @@ use gpui_kit::{
 
 mod orders;
 mod positions;
-mod strategies;
+pub mod strategies;
 mod ticket;
 
 #[cfg(test)]
@@ -103,10 +103,9 @@ pub struct PaperShown {
     /// The strategies this desk has placed the account's orders with, most
     /// recent first: offered first by the ticket, before the account's own.
     pub used: Vec<String>,
-    /// The account's alias, and galata-markets, for its strategies' reads.
+    /// The account's alias, and galata-markets, for its strategies.
     alias: String,
     client: galata_desk_core::paper::Client,
-    ids: galata_desk_core::paper::PaperIds,
 }
 
 pub struct Portfolio {
@@ -132,6 +131,13 @@ pub struct Portfolio {
     actions: orders::Actions,
     /// What is drilled into on the Strategies tab.
     drill: strategies::Drill,
+    /// A real account's strategies: galata-markets and the wallet's link
+    /// (`strategy-account-link`). `None` without galata-markets.
+    real: Option<strategies::Real>,
+    /// The last real order's strategy, stored under its client id before it
+    /// was sent, and whether that worked.
+    ticket_store: Option<ticket::Stored>,
+    drill_store_task: Option<Task<()>>,
 }
 
 impl EventEmitter<PortfolioEvent> for Portfolio {}
@@ -199,7 +205,6 @@ impl Portfolio {
             used: Vec::new(),
             alias: account.alias.clone(),
             client,
-            ids: feed.ids(),
         };
         Self::build(
             address,
@@ -328,6 +333,9 @@ impl Portfolio {
             copied: false,
             actions,
             drill: strategies::Drill::default(),
+            real: None,
+            ticket_store: None,
+            drill_store_task: None,
         };
         #[cfg(feature = "shot")]
         this.preselect();
@@ -1115,9 +1123,9 @@ impl Portfolio {
                 "Open orders",
             ),
         ];
-        // A paper account's strategies (`strategy-desk-view`).
-        let paper = self.paper.is_some();
-        if paper {
+        // A paper account's strategies, or a linked wallet's
+        // (`strategy-desk-view`, `strategy-account-link`).
+        if self.offers_strategies() {
             labels.push(count(self.strategies().map(|s| s.rows.len()), "Strategies"));
         }
         let tabs = TabBar::new("holdings")

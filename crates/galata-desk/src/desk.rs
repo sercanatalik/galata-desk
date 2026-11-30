@@ -122,6 +122,7 @@ impl Desk {
             SettingsEvent::QuickSizes(list) => this.set_quick_sizes(list.clone(), cx),
             SettingsEvent::Watcher(url) => this.set_watcher(url.clone(), window, cx),
             SettingsEvent::Markets(url) => this.set_markets(url.clone(), cx),
+            SettingsEvent::Link => this.relink(cx),
             SettingsEvent::Done => this.close_settings(cx),
         });
         let link = self.watcher.clone();
@@ -283,6 +284,55 @@ impl Desk {
         Some(paper::Client::new(core.markets_url.clone()?, token))
     }
 
+    /// **Give a real portfolio its strategies' source**: galata-markets, the
+    /// wallet's link, and the real accounts galata-markets serves the desk,
+    /// read once.
+    fn link_strategies(
+        view: &Entity<Portfolio>,
+        wallet: &galata_desk_core::connect::Address,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = Self::paper_client(cx) else {
+            return;
+        };
+        let linked = Core::get(cx).store.link(wallet);
+        let real = crate::portfolio::strategies::Real {
+            client: Some(client.clone()),
+            linked,
+            others: Vec::new(),
+            writer: None,
+            storer: None,
+        };
+        view.update(cx, |v, cx| v.set_real(real, cx));
+        if cfg!(test) {
+            return;
+        }
+        let runtime = Core::get(cx).runtime.clone();
+        let view = view.downgrade();
+        cx.spawn(async move |_, cx| {
+            let read = runtime.spawn(async move { client.real_accounts().await });
+            if let Ok(Ok(others)) = read.await {
+                let _ = view.update(cx, |v, cx| v.set_real_accounts(others, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The wallet's link changed: the connected account's portfolio reads
+    /// its strategies under the new one.
+    fn relink(&mut self, cx: &mut Context<Self>) {
+        if self.paper_shown.is_some() {
+            return;
+        }
+        let Some(account) = Core::get(cx).store.account() else {
+            return;
+        };
+        if let Screen::Connected { portfolio, .. } = &self.screen {
+            let portfolio = portfolio.clone();
+            Self::link_strategies(&portfolio, &account.address, cx);
+        }
+    }
+
     /// Read again which paper accounts galata-markets serves this desk.
     fn reload_paper(&mut self, cx: &mut Context<Self>) {
         let Some(client) = Self::paper_client(cx) else {
@@ -341,12 +391,20 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Screen {
         let address = account.address.as_str().to_string();
+        let real = paper.is_none();
+        let wallet = account.address.clone();
         let view = cx.new(|cx| match paper {
             Some((paper, client)) => {
                 Portfolio::new_paper(account.address, paper, client, window, cx)
             }
             None => Portfolio::new(account.address, window, cx),
         });
+        // The connected wallet's strategies, where galata-markets is
+        // connected: by the galata account it is linked to
+        // (`strategy-account-link`).
+        if real {
+            Self::link_strategies(&view, &wallet, cx);
+        }
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             PortfolioEvent::Disconnect => this.disconnect(cx),
             PortfolioEvent::OpenSettings => this.open_settings(window, cx),

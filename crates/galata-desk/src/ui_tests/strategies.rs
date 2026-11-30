@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use galata_desk_core::market::MarketId;
 use galata_desk_core::paper::{
-    InstrumentRow, Instruments, PaperIds, Strategies, StrategyRow, fills_of,
+    InstrumentRow, Instruments, Strategies, StrategyRow, strategy_fills_of,
 };
 use galata_desk_core::rust_decimal::Decimal;
 use gpui_kit::test::TestWindowExt;
@@ -24,7 +24,7 @@ fn d(s: &str) -> Decimal {
 fn strategy(name: &str, total: &str) -> StrategyRow {
     StrategyRow {
         name: name.into(),
-        realised: d("0"),
+        realised: Some(d("0")),
         unrealised: Some(d(total)),
         fees: d("0"),
         funding: d("0"),
@@ -39,6 +39,8 @@ fn listing(rows: Vec<StrategyRow>, computed_at: i64) -> Strategies {
         epoch: 1,
         computed_at,
         rows,
+        total_includes_unrealised: true,
+        ..Strategies::default()
     }
 }
 
@@ -48,8 +50,10 @@ fn instrument(ticker: &str, leg: &str, size: &str) -> InstrumentRow {
         leg: leg.into(),
         size: d(size),
         entry: Some(d("3000")),
+        entry_unknown: false,
+        opening: None,
         mark: Some(d("3000")),
-        realised: d("0"),
+        realised: Some(d("0")),
         unrealised: Some(d("0")),
         fees: d("0"),
         funding: d("0"),
@@ -126,9 +130,7 @@ fn three_strategies_are_listed_with_their_figures_marked_paper(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn a_strategy_is_drilled_into_its_instruments_and_fills_with_no_move_or_rename(
-    cx: &mut TestAppContext,
-) {
+fn a_strategy_is_drilled_into_its_instruments_and_fills(cx: &mut TestAppContext) {
     let (window, view, _dir) = on_strategies(cx);
     give(
         cx,
@@ -169,13 +171,10 @@ fn a_strategy_is_drilled_into_its_instruments_and_fills_with_no_move_or_rename(
     })
     .unwrap();
     redraw(cx, window);
-    let fills = fills_of(
-        &json!({"rows": [
-            {"ticker": "ETH", "order_id": "7", "side": "ask", "size": "3", "price": "3000",
-             "fee": "0.5", "at_micros": 2_000_000, "trade_id": "7-1"}
-        ]}),
-        &PaperIds::default(),
-    );
+    let fills = strategy_fills_of(&json!({"rows": [
+        {"ticker": "ETH", "order_id": "7", "side": "ask", "size": "3", "price": "3000",
+         "fee": "0.5", "at_micros": 2_000_000, "trade_id": "7-1"}
+    ]}));
     cx.update_window(window.into(), |_, _, cx| {
         assert_eq!(view.read(cx).drill().ticker.as_deref(), Some("ETH"));
         view.update(cx, |v, cx| v.set_strategy_fills(Ok(fills), cx));
@@ -187,9 +186,6 @@ fn a_strategy_is_drilled_into_its_instruments_and_fills_with_no_move_or_rename(
             window.try_find("strategy-fill-0").is_some(),
             "its fill, with its order"
         );
-        for control in ["strategy-rename", "strategy-move", "order-move"] {
-            assert!(window.try_find(control).is_none(), "no {control} control");
-        }
     })
     .unwrap();
 }

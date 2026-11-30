@@ -151,6 +151,7 @@ impl Held {
             s: size.to_string(),
             r: true,
             t: kind,
+            c: None,
         }
     }
     fn trigger(&self, at: Decimal, tpsl: Tpsl, size: &str) -> OrderWire {
@@ -550,6 +551,7 @@ async fn open_with_tpsl(probe: &mut Probe, coin: &str) {
                 trigger_px: rules::wire(at),
                 tpsl,
             }),
+            c: None,
         };
         let tp = rules::slippage(mid, true, &asset, 25);
         let sl = rules::slippage(mid, false, &asset, 25);
@@ -566,6 +568,7 @@ async fn open_with_tpsl(probe: &mut Probe, coin: &str) {
                             s: size_text.clone(),
                             r: false,
                             t: OrderKind::limit("Ioc"),
+                            c: None,
                         },
                         trigger(tp, Tpsl::Tp),
                         trigger(sl, Tpsl::Sl),
@@ -592,6 +595,7 @@ async fn open_with_tpsl(probe: &mut Probe, coin: &str) {
                         s: size_text.clone(),
                         r: true,
                         t: OrderKind::limit("Ioc"),
+                        c: None,
                     }],
                     grouping: Grouping::Na,
                 },

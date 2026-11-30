@@ -39,6 +39,7 @@ async fn main() {
                     s: "0.01".into(),
                     r: false,
                     t: OrderKind::limit("Gtc"),
+                    c: None,
                 },
             }],
         },

@@ -17,6 +17,8 @@ use crate::network::Network;
 pub const PROJECT_ID_ENV: &str = "GALATA_DESK_REOWN_PROJECT_ID";
 
 const ACCOUNT_FILE: &str = "account.json";
+/// Which galata account the connected wallet is (`strategy-account-link`).
+const LINK_FILE: &str = "galata-link.json";
 const CONFIG_FILE: &str = "config.toml";
 const WATCHLIST_FILE: &str = "watchlist.json";
 const SETTINGS_FILE: &str = "settings.json";
@@ -118,6 +120,29 @@ impl Account {
             proven_at: OffsetDateTime::now_utc(),
         }
     }
+}
+
+/// **A galata account**, as galata-markets names it: a venue and an alias.
+/// It names no address, and galata-markets is never told one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GalataAccount {
+    pub venue: String,
+    pub alias: String,
+}
+
+impl GalataAccount {
+    /// `venue/alias`, as the desk shows it.
+    pub fn label(&self) -> String {
+        format!("{}/{}", self.venue, self.alias)
+    }
+}
+
+/// The link on disk: the wallet it is for, and the galata account it is.
+/// Kept on this machine alone (`strategy-account-link`).
+#[derive(Serialize, Deserialize)]
+struct LinkRecord {
+    address: String,
+    account: GalataAccount,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -380,9 +405,39 @@ impl Store {
         self.write_whole(ACCOUNT_FILE, &text)
     }
 
-    /// Forget the account. Forgetting what was never remembered is not an error.
+    /// Forget the account, and its link to a galata account. Forgetting what
+    /// was never remembered is not an error.
     pub fn forget(&self) -> std::io::Result<()> {
+        self.unlink()?;
         match std::fs::remove_file(self.dir.join(ACCOUNT_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// The galata account `address` is linked to. A link made for another
+    /// wallet, or a file that cannot be read, is no link.
+    pub fn link(&self, address: &Address) -> Option<GalataAccount> {
+        let text = std::fs::read_to_string(self.dir.join(LINK_FILE)).ok()?;
+        let record: LinkRecord = serde_json::from_str(&text).ok()?;
+        Address::parse(&record.address)
+            .filter(|a| a == address)
+            .map(|_| record.account)
+    }
+
+    /// Link `address` to `account`, in place of any link before.
+    pub fn save_link(&self, address: &Address, account: &GalataAccount) -> std::io::Result<()> {
+        let record = LinkRecord {
+            address: address.as_str().to_string(),
+            account: account.clone(),
+        };
+        let text = serde_json::to_string_pretty(&record).expect("the record serialises");
+        self.write_whole(LINK_FILE, &text)
+    }
+
+    /// Remove the link. Removing none is not an error.
+    pub fn unlink(&self) -> std::io::Result<()> {
+        match std::fs::remove_file(self.dir.join(LINK_FILE)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
@@ -588,6 +643,52 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["address", "proven_at"]);
+    }
+
+    fn main_account() -> GalataAccount {
+        GalataAccount {
+            venue: "hyperliquid".into(),
+            alias: "main".into(),
+        }
+    }
+
+    #[test]
+    fn a_link_is_kept_for_its_wallet_across_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let address = Address::parse(ADDRESS).unwrap();
+        Store::at(dir.path())
+            .save_link(&address, &main_account())
+            .unwrap();
+        // A new store over the same folder: a relaunch.
+        let store = Store::at(dir.path());
+        assert_eq!(store.link(&address), Some(main_account()));
+        // Another wallet is not linked by it.
+        let other = Address::parse("0x00000000000000000000000000000000000000aa").unwrap();
+        assert_eq!(store.link(&other), None);
+        // Changed, and removed.
+        let derive = GalataAccount {
+            venue: "derive-xyz".into(),
+            alias: "main_s1".into(),
+        };
+        store.save_link(&address, &derive).unwrap();
+        assert_eq!(store.link(&address), Some(derive));
+        store.unlink().unwrap();
+        assert_eq!(store.link(&address), None);
+    }
+
+    #[test]
+    fn disconnecting_removes_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        let address = Address::parse(ADDRESS).unwrap();
+        store.remember(&account()).unwrap();
+        store.save_link(&address, &main_account()).unwrap();
+        store.forget().unwrap();
+        assert_eq!(store.link(&address), None);
+        // The account record never holds the link.
+        store.remember(&account()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(ACCOUNT_FILE)).unwrap();
+        assert!(!text.contains("alias"));
     }
 
     #[test]

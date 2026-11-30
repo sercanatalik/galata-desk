@@ -61,6 +61,36 @@ pub struct Standing {
     pub account: Address,
 }
 
+/// **An order's client id**, Hyperliquid's `cloid`: sixteen random bytes,
+/// sent as `0x` and 32 hex digits, so the order can be found by it whatever
+/// the venue answers (`attribute-real-accounts`, `order-actions`). A new one
+/// for every order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClientId([u8; 16]);
+
+impl ClientId {
+    /// A new id, from the operating system's randomness.
+    pub fn fresh() -> Self {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("the operating system provides randomness");
+        Self(bytes)
+    }
+
+    /// An id of these bytes: a test's, to compare orders by.
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// As the venue takes it: `0x` and 32 lower-case hex digits.
+    pub fn hex(&self) -> String {
+        let mut out = String::from("0x");
+        for b in self.0 {
+            out.push_str(&format!("{b:02x}"));
+        }
+        out
+    }
+}
+
 /// An order to act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
@@ -99,6 +129,7 @@ impl Holding {
             s: rules::wire(size),
             r: true,
             t: OrderKind::limit(tif),
+            c: Some(ClientId::fresh().hex()),
         }
     }
 }
@@ -122,6 +153,7 @@ impl Holding {
                 trigger_px: rules::wire(at),
                 tpsl,
             }),
+            c: Some(ClientId::fresh().hex()),
         }
     }
 }
@@ -176,6 +208,9 @@ pub struct NewOrder {
     /// with it in the same request.
     pub take_profit: Option<Decimal>,
     pub stop_loss: Option<Decimal>,
+    /// The entry's client id, chosen before it is sent so its strategy can be
+    /// stored under it first. Its take-profit and stop-loss get their own.
+    pub client_id: ClientId,
 }
 
 impl NewOrder {
@@ -194,6 +229,7 @@ impl NewOrder {
                 trigger_px: rules::wire(at),
                 tpsl,
             }),
+            c: Some(ClientId::fresh().hex()),
         }
     }
 
@@ -211,6 +247,7 @@ impl NewOrder {
             s: rules::wire(self.size),
             r: self.reduce_only,
             t: OrderKind::limit(tif),
+            c: Some(self.client_id.hex()),
         }];
         if let Some(at) = self.take_profit {
             orders.push(self.trigger(at, Tpsl::Tp));
@@ -450,7 +487,12 @@ impl<T: Transport + Clone> Trader<T> {
                     .iter()
                     .map(|(kind, oid, price)| Modify {
                         oid: *oid,
-                        order: position.trigger(*price, *kind),
+                        // Moved in place, by its id: its client id is the
+                        // venue's to keep.
+                        order: OrderWire {
+                            c: None,
+                            ..position.trigger(*price, *kind)
+                        },
                     })
                     .collect(),
             };
@@ -526,9 +568,72 @@ impl<T: Transport + Clone> Trader<T> {
                     s: to.size_text.clone(),
                     r: kept.reduce_only,
                     t: OrderKind::limit(kept.tif.clone()),
+                    // An amend names the order by its id; its client id is
+                    // the venue's to keep.
+                    c: None,
                 },
             }],
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn order(client_id: ClientId) -> NewOrder {
+        NewOrder {
+            asset: Asset {
+                number: 4,
+                sz_decimals: 2,
+                spot: false,
+            },
+            buy: true,
+            size: Decimal::from_str("1.5").unwrap(),
+            pricing: Pricing::Limit {
+                price: Decimal::from_str("66.5").unwrap(),
+            },
+            reduce_only: false,
+            take_profit: Some(Decimal::from_str("70").unwrap()),
+            stop_loss: Some(Decimal::from_str("60").unwrap()),
+            client_id,
+        }
+    }
+
+    fn cloids(action: &Action) -> Vec<String> {
+        match action {
+            Action::Order { orders, .. } => orders.iter().filter_map(|o| o.c.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_order_carries_its_own_client_id_in_the_venues_form() {
+        let (one, two) = (ClientId::fresh(), ClientId::fresh());
+        assert_ne!(one, two);
+        let first = cloids(&order(one).action());
+        let second = cloids(&order(two).action());
+        // The entry carries the id it was given; its TP and SL their own.
+        assert_eq!(first[0], one.hex());
+        assert_eq!(second[0], two.hex());
+        let mut all: Vec<&String> = first.iter().chain(&second).collect();
+        assert_eq!(all.len(), 6);
+        for c in &all {
+            assert!(
+                c.len() == 34
+                    && c.starts_with("0x")
+                    && c[2..].chars().all(|h| h.is_ascii_hexdigit()),
+                "{c}"
+            );
+        }
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 6, "no two alike");
+        assert_eq!(
+            ClientId::from_bytes([0xab; 16]).hex(),
+            "0xabababababababababababababababab"
+        );
     }
 }

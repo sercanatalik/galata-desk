@@ -75,9 +75,8 @@ says which epoch and when galata-markets computed the figures.
   have open is read again with them.
 - **A stale figure says stale.** Where an instrument's mark is older than a
   minute, its unrealised PnL and total are not given, and the row is dimmed.
-- **Read-only.** Nothing on the tab moves an order to another strategy or
-  renames one. galata-markets has the routes for it; the desk will offer them
-  in a later release.
+- **Periods, moves and renames** work as for a real account: see
+  [Strategies](strategies.md).
 
 ## How paper orders fill
 

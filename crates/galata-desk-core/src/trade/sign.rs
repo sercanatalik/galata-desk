@@ -38,6 +38,12 @@ pub struct OrderWire {
     /// Reduce-only.
     pub r: bool,
     pub t: OrderKind,
+    /// The client id, `cloid`: `0x` and 32 hex digits, chosen by the desk so
+    /// the order can be found by it whatever the venue answers
+    /// (`attribute-real-accounts`). Last, and absent when there is none, as
+    /// the venue's SDK encodes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub c: Option<String>,
 }
 
 /// What kind of order: one that rests or crosses at a limit price, or one
@@ -237,6 +243,7 @@ mod tests {
             s: o["s"].as_str().unwrap().into(),
             r: o["r"].as_bool().unwrap(),
             t: kind,
+            c: o["c"].as_str().map(str::to_string),
         }
     }
 
@@ -338,8 +345,9 @@ mod tests {
             assert_eq!(u64::from(signed.v), v["v"].as_u64().unwrap(), "{label}");
             seen += 1;
         }
-        // Ten actions, each on both networks.
-        assert_eq!(seen, 20);
+        // Twelve actions, each on both networks: the last two with a client
+        // id on each order (`attribute-real-accounts`).
+        assert_eq!(seen, 24);
     }
 
     #[test]

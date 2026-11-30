@@ -61,6 +61,9 @@ pub enum SettingsEvent {
     /// Read the book's risk from galata-markets at this address, whose token
     /// is now in the keychain; or, with `None`, from none.
     Markets(Option<WatcherUrl>),
+    /// The connected wallet's link to a galata account changed
+    /// (`strategy-account-link`).
+    Link,
     /// Go back to where the user was.
     Done,
 }
@@ -137,6 +140,11 @@ pub struct Settings {
     markets_token: Entity<InputState>,
     markets_token_saved: bool,
     markets_message: Option<(SharedString, bool)>,
+    /// The real accounts galata-markets serves the desk, to link the
+    /// connected wallet to one; and the one it is linked to.
+    real_accounts: Option<Result<Vec<galata_desk_core::paper::RealAccount>, String>>,
+    linked: Option<galata_desk_core::store::GalataAccount>,
+    _real_read: Option<gpui_kit::Task<()>>,
     /// A connection test is under way.
     testing: bool,
     /// The accounts the watcher lists, asked once it is configured.
@@ -194,6 +202,9 @@ impl Settings {
             markets_token,
             markets_token_saved: false,
             markets_message: None,
+            real_accounts: None,
+            linked: None,
+            _real_read: None,
             saved: Saved::Nothing,
             message: None,
             quick: Vec::new(),
@@ -241,7 +252,139 @@ impl Settings {
         };
         self.watcher_token_saved = matches!(core.secrets.get(WATCHER_TOKEN_NAME), Ok(Some(_)));
         self.markets_token_saved = matches!(core.secrets.get(MARKETS_TOKEN_NAME), Ok(Some(_)));
+        self.read_real_accounts(cx);
         cx.notify();
+    }
+
+    /// Read which real accounts galata-markets serves, and which the wallet
+    /// is linked to.
+    fn read_real_accounts(&mut self, cx: &mut Context<Self>) {
+        let core = Core::get(cx);
+        self.linked = core
+            .store
+            .account()
+            .and_then(|a| core.store.link(&a.address));
+        let client = core.markets_url.clone().and_then(|url| {
+            let token = core.secrets.get(MARKETS_TOKEN_NAME).ok().flatten()?;
+            Some(galata_desk_core::paper::Client::new(url, token))
+        });
+        let Some(client) = client else {
+            self.real_accounts = None;
+            return;
+        };
+        // The headless tests give the page the accounts.
+        if cfg!(test) {
+            return;
+        }
+        let runtime = core.runtime.clone();
+        self._real_read = Some(cx.spawn(async move |this, cx| {
+            let read = runtime.spawn(async move { client.real_accounts().await });
+            let answer = match read.await {
+                Ok(answer) => answer.map_err(|e| e.to_string()),
+                Err(_) => Err("The read was lost.".into()),
+            };
+            let _ = this.update(cx, |this, cx| this.set_real_accounts(answer, cx));
+        }));
+    }
+
+    /// The real accounts galata-markets serves the desk, as read.
+    pub fn set_real_accounts(
+        &mut self,
+        answer: Result<Vec<galata_desk_core::paper::RealAccount>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.real_accounts = Some(answer);
+        cx.notify();
+    }
+
+    /// Link the connected wallet to this galata account, or, with `None`,
+    /// to none. Kept on this machine only.
+    pub fn link_wallet(
+        &mut self,
+        account: Option<galata_desk_core::store::GalataAccount>,
+        cx: &mut Context<Self>,
+    ) {
+        let core = Core::get(cx);
+        let Some(wallet) = core.store.account() else {
+            return;
+        };
+        let saved = match &account {
+            Some(account) => core.store.save_link(&wallet.address, account),
+            None => core.store.unlink(),
+        };
+        match saved {
+            Ok(()) => {
+                self.linked = account;
+                self.markets_message = Some((
+                    match &self.linked {
+                        Some(a) => format!("This wallet is linked to {}.", a.label()),
+                        None => "This wallet is linked to no galata account.".into(),
+                    }
+                    .into(),
+                    false,
+                ));
+                cx.emit(SettingsEvent::Link);
+            }
+            Err(e) => self.markets_message = Some((format!("Not linked: {e}.").into(), true)),
+        }
+        cx.notify();
+    }
+
+    /// The galata account the wallet is linked to, as the page shows it.
+    #[cfg(test)]
+    pub fn linked(&self) -> Option<&galata_desk_core::store::GalataAccount> {
+        self.linked.as_ref()
+    }
+
+    /// Which galata account the connected wallet is: chosen from those
+    /// galata-markets serves the desk.
+    fn link_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Core::get(cx).store.account()?;
+        let mut panel = v_flex()
+            .id("wallet-link")
+            .gap(px(6.))
+            .child(ui::label(
+                "Which galata account is this wallet? Its strategies are read, and its orders' strategies stored, under it. galata-markets is never told the wallet's address.",
+            ));
+        panel = panel.child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .id("wallet-linked")
+                        .child(match &self.linked {
+                            Some(a) => format!("Linked to {}", a.label()),
+                            None => "Not linked".into(),
+                        })
+                        .test_support(),
+                )
+                .when(self.linked.is_some(), |d| {
+                    d.child(
+                        Button::new("unlink-wallet")
+                            .small()
+                            .label("Unlink")
+                            .on_click(cx.listener(|this, _, _, cx| this.link_wallet(None, cx))),
+                    )
+                }),
+        );
+        panel = match &self.real_accounts {
+            None => panel.child(ui::label("Reading galata-markets' accounts\u{2026}")),
+            Some(Err(why)) => panel.child(ui::label(format!("The accounts were not read: {why}"))),
+            Some(Ok(accounts)) => panel.child(h_flex().gap_1().flex_wrap().children(
+                accounts.iter().enumerate().map(|(i, a)| {
+                    let account = a.account.clone();
+                    let chosen = self.linked.as_ref() == Some(&account);
+                    Button::new(("link-wallet", i))
+                        .small()
+                        .when(chosen, |b| b.primary())
+                        .label(a.label())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.link_wallet(Some(account.clone()), cx)
+                        }))
+                }),
+            )),
+        };
+        Some(panel.into_any_element())
     }
 
     /// Use this connection to the watcher, or none. The window calls this
@@ -1130,6 +1273,7 @@ impl Settings {
             .child(Self::heading("GALATA-MARKETS"))
             .child(ui::label(MARKETS_NOTE))
             .child(body)
+            .children(saved.then(|| self.link_panel(cx)).flatten())
             .children(self.markets_message.clone().map(|(text, problem)| {
                 div()
                     .text_size(px(12.5))

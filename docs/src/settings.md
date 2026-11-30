@@ -27,7 +27,9 @@
   watchlist in [Markets](markets.md). The same address
   rule as the watcher's: plain `http://` only for this Mac, a home network or
   Tailscale (a `100.x` address or a `*.ts.net` name). The token is kept in the
-  Keychain and never shown again. **Remove** deletes it.
+  Keychain and never shown again. **Remove** deletes it. Once it is saved,
+  choose which galata account the connected wallet is, for its
+  [Strategies](strategies.md); the link is kept on this computer only.
 
 ## Storage
 
