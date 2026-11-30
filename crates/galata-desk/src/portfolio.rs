@@ -206,7 +206,7 @@ impl Portfolio {
             alias: account.alias.clone(),
             client,
         };
-        Self::build(
+        let mut this = Self::build(
             address,
             Source::Paper(feed),
             snapshots,
@@ -214,7 +214,9 @@ impl Portfolio {
             Some(shown),
             window,
             cx,
-        )
+        );
+        this.poll_paper_risk(cx);
+        this
     }
 
     /// The paper account shown, where this portfolio is one's.

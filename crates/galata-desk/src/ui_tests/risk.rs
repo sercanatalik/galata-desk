@@ -501,3 +501,74 @@ fn a_schema_2_measurement_states_the_option_risk_as_not_measured(cx: &mut TestAp
     })
     .unwrap();
 }
+
+// ---- add-strategy-risk ------------------------------------------------------------
+
+/// An invented book of VaR 1,000: `trend` 1,500 of it, `carry` hedging 500.
+fn with_strategies(unmeasured_strategy: bool) -> BookRisk {
+    let mut book = measured(1);
+    let m = &mut book.measurement;
+    m.var_99_usd = Some(1000.0);
+    let s: serde_json::Value = if unmeasured_strategy {
+        serde_json::json!({"strategies": [], "diversification_usd": null,
+            "strategies_unmeasured": [{"what": "derive-xyz/s1 ETH-20261225-2000-C",
+                                       "why": "its venue states no delta for it"}]})
+    } else {
+        serde_json::json!({"strategies": [
+            {"strategy": "carry", "exposure_usd": {"BTC": -20000.0}, "var_alone_usd": 500.0,
+             "var_share_usd": -500.0, "share_pct": -50.0},
+            {"strategy": "trend", "exposure_usd": {"BTC": 60000.0}, "var_alone_usd": 1500.0,
+             "var_share_usd": 1500.0, "share_pct": 150.0}],
+            "diversification_usd": 1000.0, "strategies_unmeasured": []})
+    };
+    m.strategies = serde_json::from_value(s["strategies"].clone()).unwrap();
+    m.diversification_usd = s["diversification_usd"].as_f64();
+    m.strategies_unmeasured = serde_json::from_value(s["strategies_unmeasured"].clone()).unwrap();
+    book
+}
+
+#[gpui_kit::test]
+fn two_strategies_are_listed_a_hedge_said_as_such(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(with_strategies(false)));
+    cx.update_window(window.into(), |_, window, cx| {
+        assert!(window.try_find("risk-strategies").is_some());
+        let drawn = risk.read(cx).drawn();
+        assert_eq!(
+            drawn.strategies,
+            vec![
+                "trend $1,500 $1,500 150.0%".to_string(),
+                "carry $500 -$500 hedges -50.0%".to_string(),
+            ]
+        );
+        assert_eq!(drawn.diversification, "Diversification $1,000");
+        assert!(drawn.strategy_reasons.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_unmeasured_strategy_is_named_with_no_figures(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(with_strategies(true)));
+    cx.update_window(window.into(), |_, window, cx| {
+        assert!(window.try_find("risk-strategies").is_some());
+        let drawn = risk.read(cx).drawn();
+        assert!(drawn.strategies.is_empty());
+        assert_eq!(
+            drawn.strategy_reasons,
+            vec!["derive-xyz/s1 ETH-20261225-2000-C: its venue states no delta for it".to_string()]
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_measurement_without_strategies_shows_no_table(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    give(cx, window, &risk, answered(measured(1)));
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.try_find("risk-strategies").is_none());
+    })
+    .unwrap();
+}

@@ -16,6 +16,11 @@
 //! once after a change made from the desk. A strategy or instrument drilled
 //! into is read again when the totals change.
 //!
+//! **A paper account's risk** (`add-strategy-risk`): galata-risk measures a
+//! paper account as a book of its own, and the tab shows each strategy's VaR
+//! alone and VaR share in it, and the account's VaR, as galata-markets serves
+//! them, read with the same cadence. The desk computes none of them.
+//!
 //! **Changes** are confirmed first, sent through galata-markets, and never
 //! shown as made until it says so: the tab then reads again.
 
@@ -249,11 +254,29 @@ pub struct Drill {
     pub notice: Option<(String, bool)>,
     /// An order's strategy history: its id, and what was read.
     pub history: Option<(String, HistoryRead)>,
+    /// A paper account's risk, as last read, and why the latest read failed.
+    pub risk: Option<galata_desk_core::risk::Measurement>,
+    pub risk_error: Option<String>,
+    risk_poll: Option<Task<()>>,
     /// The totals the drilled levels were last read against.
     read_at: i64,
     task: Option<Task<()>>,
     poll: Option<Task<()>>,
     write: Option<Task<()>>,
+}
+
+/// Whole dollars, grouped: `$1,500`.
+fn usd(v: f64) -> String {
+    crate::risk::usd(v)
+}
+
+/// A VaR share: negative is a hedge, and said so.
+fn share(v: f64) -> String {
+    if v < 0.0 {
+        format!("{} (hedge)", crate::risk::usd_signed(v))
+    } else {
+        usd(v)
+    }
 }
 
 fn money(value: Decimal) -> String {
@@ -451,6 +474,122 @@ impl Portfolio {
                 cx.background_executor().timer(EVERY).await;
             }
         }));
+    }
+
+    /// **Read a paper account's risk** every few seconds while the tab is
+    /// shown (`add-strategy-risk`).
+    pub fn poll_paper_risk(&mut self, cx: &mut Context<Self>) {
+        self.drill.risk_poll = None;
+        let Some(paper) = &self.paper else { return };
+        if cfg!(test) {
+            return;
+        }
+        let (client, alias) = (paper.client.clone(), paper.alias.clone());
+        let runtime = Core::get(cx).runtime.clone();
+        self.drill.risk_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let shown = this
+                    .update(cx, |this, _| this.tab == Tab::Strategies)
+                    .unwrap_or(false);
+                if shown {
+                    let (client, alias) = (client.clone(), alias.clone());
+                    let read = runtime.spawn(async move { client.risk(&alias).await });
+                    let answer = match read.await {
+                        Ok(answer) => answer,
+                        Err(_) => Err(galata_desk_core::risk::RiskError::Unreachable),
+                    };
+                    if this
+                        .update(cx, |this, cx| this.set_paper_risk(answer, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                cx.background_executor().timer(EVERY).await;
+            }
+        }));
+    }
+
+    /// A paper account's risk, as read.
+    pub fn set_paper_risk(
+        &mut self,
+        answer: Result<galata_desk_core::risk::BookRisk, galata_desk_core::risk::RiskError>,
+        cx: &mut Context<Self>,
+    ) {
+        match answer {
+            Ok(book) => {
+                self.drill.risk = Some(book.measurement);
+                self.drill.risk_error = None;
+            }
+            // Not measured yet: nothing to show, and nothing wrong.
+            Err(galata_desk_core::risk::RiskError::NotMeasured) => {
+                self.drill.risk = None;
+                self.drill.risk_error = None;
+            }
+            // What was read before stays, said not to be current.
+            Err(e) => self.drill.risk_error = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// **The account's VaR, as the heading states it**: with when it was
+    /// measured, or why it cannot be; `None` for a real account, or a paper
+    /// account not measured yet.
+    pub fn account_var_line(&self) -> Option<String> {
+        self.paper.as_ref()?;
+        let m = self.drill.risk.as_ref()?;
+        let when = computed(m.measured_at);
+        let stale = if self.drill.risk_error.is_some() {
+            ", not read since"
+        } else {
+            ""
+        };
+        Some(match m.var_99_usd {
+            Some(var) if m.unmeasured.is_empty() => {
+                format!("Account VaR 99% {}, measured {when}{stale}", usd(var))
+            }
+            _ => {
+                let why: Vec<String> = m
+                    .unmeasured
+                    .iter()
+                    .map(|u| format!("{}: {}", u.what, u.why))
+                    .collect();
+                format!(
+                    "Account VaR not measured ({}), measured {when}{stale}",
+                    why.join("; ")
+                )
+            }
+        })
+    }
+
+    /// **A strategy's VaR alone and VaR share in a paper account**, as
+    /// shown; dashes while the account's risk is not measured, and a hedge's
+    /// share said as such.
+    pub fn strategy_var(&self, name: &str) -> Option<(String, String)> {
+        self.paper.as_ref()?;
+        let m = self.drill.risk.as_ref();
+        let row = m.and_then(|m| m.strategies.iter().find(|r| r.strategy == name));
+        Some(match row {
+            Some(r) => (usd(r.var_alone_usd), share(r.var_share_usd)),
+            None => ("\u{2014}".into(), "\u{2014}".into()),
+        })
+    }
+
+    /// Why no strategy's VaR is stated, where galata-risk names a reason.
+    pub fn strategies_risk_reasons(&self) -> Vec<String> {
+        if self.paper.is_none() {
+            return Vec::new();
+        }
+        self.drill
+            .risk
+            .as_ref()
+            .map(|m| {
+                m.strategies_unmeasured
+                    .iter()
+                    .map(|u| format!("{}: {}", u.what, u.why))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn strategies_client(&self) -> Option<Client> {
@@ -943,7 +1082,8 @@ impl Portfolio {
                 .into_any_element();
         }
         let all = strategies.total_includes_unrealised;
-        body = body.child(header(&[
+        let paper = self.paper.is_some();
+        let mut columns = vec![
             "Strategy",
             if all { "Total" } else { "Realised total" },
             "Realised",
@@ -951,35 +1091,48 @@ impl Portfolio {
             "Fees",
             "Funding",
             "Net exposure",
-        ]));
+        ];
+        if paper {
+            columns.extend(["VaR alone", "VaR share"]);
+        }
+        body = body.child(header(&columns));
+        for (i, why) in self.strategies_risk_reasons().into_iter().enumerate() {
+            body = body.child(
+                div()
+                    .id(SharedString::from(format!("strategies-risk-reason-{i}")))
+                    .px_2()
+                    .text_size(px(12.))
+                    .text_color(Palette::muted())
+                    .child(format!("No strategy's VaR is stated. {why}"))
+                    .test_support(),
+            );
+        }
         let editing = self.drill.editing.is_some() || self.drill.sending;
         for row in &strategies.rows {
             let name = row.name.clone();
             let chosen = self.drill.chosen.as_deref() == Some(name.as_str());
             let renamed = name.clone();
+            let mut values = vec![
+                format!("{} {}", if chosen { "▾" } else { "▸" }, row.name),
+                maybe(row.total, "–"),
+                maybe(row.realised, "unknown"),
+                maybe(row.unrealised, "stale"),
+                money(row.fees),
+                money(row.funding),
+                money(row.net_exposure),
+            ];
+            if let Some((alone, share)) = self.strategy_var(&row.name) {
+                values.extend([alone, share]);
+            }
             body = body.child(
                 h_flex()
                     .child(
-                        cells(
-                            format!("strategy-{name}").into(),
-                            vec![
-                                format!("{} {}", if chosen { "▾" } else { "▸" }, row.name),
-                                maybe(row.total, "–"),
-                                maybe(row.realised, "unknown"),
-                                maybe(row.unrealised, "stale"),
-                                money(row.fees),
-                                money(row.funding),
-                                money(row.net_exposure),
-                            ],
-                            row.stale,
-                        )
-                        .cursor_pointer()
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        cells(format!("strategy-{name}").into(), values, row.stale)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.choose_strategy(name.clone(), cx)
-                            }),
-                        )
-                        .test_support(),
+                            }))
+                            .test_support(),
                     )
                     .when(row.name != galata_desk_core::paper::PAPER, |d| {
                         d.child(
@@ -1096,6 +1249,9 @@ impl Portfolio {
                     ))
                     .test_support(),
             );
+        }
+        if let Some(var) = self.account_var_line() {
+            heading = heading.child(div().id("strategies-account-var").child(var).test_support());
         }
         if self.drill.period != StrategyPeriod::All {
             heading = heading.child(

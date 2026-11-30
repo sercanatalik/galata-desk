@@ -11,6 +11,10 @@
 //! beneath), the options' gamma and vega losses beside the VaR, and the
 //! stablecoins held. A schema 1 measurement states those as not measured.
 //!
+//! Each strategy's risk (`add-strategy-risk`): its VaR alone, its share of
+//! the book's VaR (a hedge's negative, and said so), what no strategy
+//! accounts for, and the diversification; or why none is stated.
+//!
 //! galata-markets' address is saved in Settings and its token in the
 //! keychain. The section reads it every 30 seconds while an account is
 //! connected; [`Risk::reconnect`] starts again after Settings change it.
@@ -78,6 +82,12 @@ pub struct Drawn {
     /// Why the options' non-linear figures are absent, for a schema 1 or 2
     /// measurement; empty otherwise.
     pub option_risk_not_measured: String,
+    /// Each strategy: `name alone share share%`, `unattributed` last.
+    pub strategies: Vec<String>,
+    /// The diversification, as stated.
+    pub diversification: String,
+    /// Why no strategy's figures are stated, as `what: why`.
+    pub strategy_reasons: Vec<String>,
 }
 
 pub struct Risk {
@@ -346,6 +356,7 @@ impl Risk {
             );
         }
         page = page.child(ui::panel().id("risk-factors").test_support().child(factors));
+        page = strategies_table(m, page, drawn);
         page = self.basis_and_options(m, page, drawn);
         page = self.option_risk(m, page, drawn);
 
@@ -664,6 +675,90 @@ impl Risk {
 }
 
 /// A shock as a column heading: `-20%`, `0`, `+5%`.
+/// **The book's strategies** (`add-strategy-risk`), as galata-risk states
+/// them; nothing when the measurement carries none.
+fn strategies_table(m: &Measurement, page: gpui_kit::Div, drawn: &mut Drawn) -> gpui_kit::Div {
+    if m.strategies.is_empty() && m.unattributed.is_none() && m.strategies_unmeasured.is_empty() {
+        return page;
+    }
+    let mut table = v_flex()
+        .px_5()
+        .py_4()
+        .gap(px(2.))
+        .child(heading("Strategies"))
+        .child(
+            h_flex()
+                .child(ui::label("Strategy").w(px(160.)))
+                .child(ui::label("VaR alone").w(px(140.)))
+                .child(ui::label("VaR share").w(px(180.)))
+                .child(ui::label("Share of VaR")),
+        );
+    for u in &m.strategies_unmeasured {
+        drawn
+            .strategy_reasons
+            .push(format!("{}: {}", u.what, u.why));
+        table = table.child(
+            h_flex()
+                .gap_2()
+                .child(ui::figure(u.what.clone(), px(13.)))
+                .child(ui::label(u.why.clone())),
+        );
+    }
+    let mut rows: Vec<_> = m.strategies.iter().collect();
+    rows.sort_by(|a, b| {
+        b.var_share_usd
+            .partial_cmp(&a.var_share_usd)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    rows.extend(m.unattributed.iter());
+    for r in rows {
+        let hedge = r.var_share_usd < 0.0;
+        let share = if hedge {
+            format!("{} hedges", usd_signed(r.var_share_usd))
+        } else {
+            usd(r.var_share_usd)
+        };
+        let pct = format!("{:.1}%", r.share_pct);
+        drawn.strategies.push(format!(
+            "{} {} {} {}",
+            r.strategy,
+            usd(r.var_alone_usd),
+            share,
+            pct
+        ));
+        let name = if r.strategy == "unattributed" {
+            "unattributed (no strategy)".to_string()
+        } else {
+            r.strategy.clone()
+        };
+        table = table.child(
+            h_flex()
+                .h(px(28.))
+                .child(ui::figure(name, px(13.)).w(px(160.)))
+                .child(ui::figure(usd(r.var_alone_usd), px(13.)).w(px(140.)))
+                .child(ui::figure(share, px(13.)).w(px(180.)).text_color(if hedge {
+                    Palette::gain()
+                } else {
+                    Palette::text()
+                }))
+                .child(ui::figure(pct, px(13.))),
+        );
+    }
+    if let Some(d) = m.diversification_usd {
+        drawn.diversification = format!("Diversification {}", usd(d));
+        table = table.child(ui::row(
+            "Diversification".to_string(),
+            ui::figure(usd(d), px(13.)),
+        ));
+    }
+    page.child(
+        ui::panel()
+            .id("risk-strategies")
+            .test_support()
+            .child(table),
+    )
+}
+
 fn shock_label(s: f64) -> String {
     let pct = s * 100.0;
     if pct == 0.0 {

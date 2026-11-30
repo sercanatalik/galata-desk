@@ -221,6 +221,19 @@ pub struct OptionRisk {
     pub awaiting_settlement: Vec<Settling>,
 }
 
+/// One strategy's risk in a measurement (`add-strategy-risk`): its exposure
+/// by factor, its VaR as if it were the whole book, and its share of the
+/// book's, negative for a hedge. The shares sum to the book's VaR.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StrategyRisk {
+    pub strategy: String,
+    #[serde(default)]
+    pub exposure_usd: BTreeMap<String, f64>,
+    pub var_alone_usd: f64,
+    pub var_share_usd: f64,
+    pub share_pct: f64,
+}
+
 /// One measurement of the book, as galata-risk published it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Measurement {
@@ -255,6 +268,22 @@ pub struct Measurement {
     /// The options' non-linear figures; `None` under schemas 1 and 2.
     #[serde(default)]
     pub option_risk: Option<OptionRisk>,
+    /// Each strategy's risk (`add-strategy-risk`); empty when absent, or
+    /// while a strategy cannot be measured.
+    #[serde(default)]
+    pub strategies: Vec<StrategyRisk>,
+    /// What no strategy accounts for, where anything is.
+    #[serde(default)]
+    pub unattributed: Option<StrategyRisk>,
+    /// Σ VaR alone less the book's VaR.
+    #[serde(default)]
+    pub diversification_usd: Option<f64>,
+    /// Why no strategy's figures are stated.
+    #[serde(default)]
+    pub strategies_unmeasured: Vec<Unmeasured>,
+    /// `paper/<alias>` for a paper account's measurement; `None` for the book.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 fn schema_1() -> u32 {
@@ -311,9 +340,20 @@ impl Client {
 
     /// `GET /v1/risk`: the newest measurement.
     pub async fn book(&self) -> Result<BookRisk, RiskError> {
+        self.read("/v1/risk").await
+    }
+
+    /// `GET /v1/risk/paper/{alias}`: a paper account's newest measurement
+    /// (`add-strategy-risk`). An account not measured, or not held, is
+    /// [`RiskError::NotMeasured`].
+    pub async fn paper(&self, alias: &str) -> Result<BookRisk, RiskError> {
+        self.read(&format!("/v1/risk/paper/{alias}")).await
+    }
+
+    async fn read(&self, path: &str) -> Result<BookRisk, RiskError> {
         let r = self
             .http
-            .get(format!("{}/v1/risk", self.url.as_str()))
+            .get(format!("{}{path}", self.url.as_str()))
             .header(AUTHORIZATION, format!("Bearer {}", self.token))
             .send()
             .await
@@ -525,5 +565,71 @@ mod tests {
         let url = MarketsUrl::parse("http://127.0.0.1:8780").unwrap();
         let text = format!("{:?}", Client::new(url, "secret-token"));
         assert!(!text.contains("secret-token"), "{text}");
+    }
+
+    // ---- add-strategy-risk ----------------------------------------------------
+
+    /// A measurement galata-risk published (its golden recording; synthetic).
+    fn recorded() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/risk_measurement_strategies.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_measurement_reads_its_strategies() {
+        let mut m = recorded();
+        m["strategies"] = serde_json::json!([
+            {"strategy": "trend", "exposure_usd": {"BTC": 60000.0}, "var_alone_usd": 1500.0,
+             "var_share_usd": 1500.0, "share_pct": 150.0},
+            {"strategy": "carry", "exposure_usd": {"BTC": -20000.0}, "var_alone_usd": 500.0,
+             "var_share_usd": -500.0, "share_pct": -50.0}]);
+        m["diversification_usd"] = serde_json::json!(1000.0);
+        let m: Measurement = serde_json::from_value(m).unwrap();
+        assert_eq!(m.strategies.len(), 2);
+        assert_eq!(m.strategies[1].var_share_usd, -500.0);
+        assert_eq!(m.diversification_usd, Some(1000.0));
+        assert_eq!(m.account, None);
+    }
+
+    #[test]
+    fn a_recorded_measurement_reads_with_and_without_the_section() {
+        let with = recorded();
+        let m: Measurement = serde_json::from_value(with.clone()).unwrap();
+        let rest = m
+            .unattributed
+            .clone()
+            .expect("the recording's unattributed row");
+        assert_eq!(rest.strategy, "unattributed");
+        assert!(m.strategies.is_empty() && m.strategies_unmeasured.is_empty());
+        assert_eq!(
+            m.diversification_usd,
+            Some(0.0),
+            "one row: nothing to diversify"
+        );
+        let mut without = with;
+        for key in [
+            "strategies",
+            "unattributed",
+            "diversification_usd",
+            "strategies_unmeasured",
+        ] {
+            without.as_object_mut().unwrap().remove(key);
+        }
+        let older: Measurement = serde_json::from_value(without).unwrap();
+        assert!(older.strategies.is_empty() && older.unattributed.is_none());
+        assert_eq!((older.var_99_usd, older.factors), (m.var_99_usd, m.factors));
+    }
+
+    #[test]
+    fn a_paper_accounts_measurement_names_its_account() {
+        let text = r#"{"position": 3, "measurement": {"schema": 3, "measured_at": 1,
+            "account": "paper/algo-mm", "var_99_usd": 300.0, "limits": {},
+            "strategies": [{"strategy": "mm", "exposure_usd": {"ETH": 6000.0},
+                "var_alone_usd": 300.0, "var_share_usd": 300.0, "share_pct": 100.0}]}}"#;
+        let m = serde_json::from_str::<BookRisk>(text).unwrap().measurement;
+        assert_eq!(m.account.as_deref(), Some("paper/algo-mm"));
+        assert_eq!(m.strategies[0].var_alone_usd, 300.0);
     }
 }

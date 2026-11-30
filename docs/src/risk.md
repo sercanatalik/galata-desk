@@ -19,6 +19,16 @@ and the desk's token. Until then the section says where to do it.
 - **Factors**: every position on one underlying, netted across venues, with
   its exposure, its component of the VaR and its share. A Derive option
   counts by its stated delta, which Derive states per contract.
+- **Strategies**: each strategy across the book's accounts, summed by its
+  name, with its VaR alone (as if it were the whole book) and its share of
+  the book's VaR, in USD and as a percentage. A strategy that hedges the book
+  has a negative share, and the table says it hedges. The shares add up to
+  the book's VaR: what no strategy accounts for, such as a fill between two
+  reads, is listed as unattributed. Beneath them, the diversification: how
+  much less the book's VaR is than the strategies' VaRs alone added up. While
+  any strategy cannot be measured, no strategy's figures are shown, and the
+  table names each one and why. galata-risk states every one of these; the
+  desk computes none.
 - **Spot, perpetual and options**: each factor's exposure in USD by how it
   is held (spot balances and collateral, perpetuals, options' delta) and
   their net, with each holding by venue and account beneath it. The net is

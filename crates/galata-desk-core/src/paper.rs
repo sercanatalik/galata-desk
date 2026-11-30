@@ -713,6 +713,14 @@ impl Client {
         }
     }
 
+    /// A paper account's risk as galata-risk measured it, read from the same
+    /// galata-markets with the same token (`add-strategy-risk`).
+    pub async fn risk(&self, alias: &str) -> Result<crate::risk::BookRisk, crate::risk::RiskError> {
+        crate::risk::Client::new(self.url.clone(), self.token.clone())
+            .paper(alias)
+            .await
+    }
+
     async fn call(
         &self,
         method: reqwest::Method,

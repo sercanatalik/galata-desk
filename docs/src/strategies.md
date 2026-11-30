@@ -46,6 +46,13 @@ known entry realises an unknown PnL, and no total including it is given.
   and funding over the period, by the whole history's average cost. Positions,
   unrealised PnL and exposure are always as of now, and the tab says so.
   Over a period the total is the realised PnL less fees plus funding.
+- **A paper account's risk**: galata-risk measures each paper account as a
+  book of its own, never part of the real book's [Risk](risk.md). Its
+  Strategies tab adds each strategy's VaR alone and VaR share within the
+  account, and the line above states the account's 1-day VaR at 99% and when
+  it was measured. A share is negative for a strategy that hedges the rest,
+  and marked as a hedge. Before the first measurement the columns show a dash;
+  an account or strategy that cannot be measured says why.
 - Click a strategy for its instruments, and an instrument for that strategy's
   fills in it, newest first.
 - The figures are read every few seconds while the tab is shown, and at once

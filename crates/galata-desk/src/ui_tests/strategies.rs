@@ -250,3 +250,87 @@ fn the_ticket_offers_every_strategy_the_account_has_used(cx: &mut TestAppContext
     })
     .unwrap();
 }
+
+// ---- add-strategy-risk ------------------------------------------------------------
+
+fn paper_risk(text: &str) -> galata_desk_core::risk::BookRisk {
+    serde_json::from_str(text).unwrap()
+}
+
+#[gpui_kit::test]
+fn an_algos_account_shows_its_strategys_var(cx: &mut TestAppContext) {
+    let (window, view, _dir) = on_strategies(cx);
+    give(cx, window, &view, listing(vec![strategy("mm", "4")], 1));
+    cx.update_window(window.into(), |_, _, cx| {
+        assert_eq!(
+            view.read(cx).strategy_var("mm"),
+            Some(("\u{2014}".to_string(), "\u{2014}".to_string())),
+            "not measured yet: dashes"
+        );
+        view.update(cx, |v, cx| {
+            v.set_paper_risk(
+                Ok(paper_risk(
+                    r#"{"position": 3, "measurement": {"schema": 3, "measured_at": 1795981706000000,
+                    "account": "paper/algo-mm", "var_99_usd": 300.0, "unmeasured": [], "limits": {},
+                    "strategies": [{"strategy": "mm", "exposure_usd": {"ETH": 6000.0},
+                        "var_alone_usd": 300.0, "var_share_usd": 300.0, "share_pct": 100.0}],
+                    "diversification_usd": 0.0, "strategies_unmeasured": []}}"#,
+                )),
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    redraw(cx, window);
+    cx.update_window(window.into(), |_, window, cx| {
+        let v = view.read(cx);
+        assert_eq!(
+            v.strategy_var("mm"),
+            Some(("$300".to_string(), "$300".to_string()))
+        );
+        let line = v.account_var_line().unwrap();
+        assert!(
+            line.starts_with("Account VaR 99% $300, measured "),
+            "{line}"
+        );
+        assert!(window.try_find("strategies-account-var").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_unmeasured_paper_account_says_so(cx: &mut TestAppContext) {
+    let (window, view, _dir) = on_strategies(cx);
+    give(cx, window, &view, listing(vec![strategy("mm", "4")], 1));
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |v, cx| {
+            v.set_paper_risk(
+                Ok(paper_risk(
+                    r#"{"position": 4, "measurement": {"schema": 3, "measured_at": 1795981706000000,
+                    "account": "paper/algo-mm", "var_99_usd": null,
+                    "unmeasured": [{"what": "PURR", "why": "no daily history for this factor"}],
+                    "limits": {}, "strategies": [],
+                    "strategies_unmeasured": [{"what": "PURR", "why": "no daily history for this factor"}]}}"#,
+                )),
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    redraw(cx, window);
+    cx.update_window(window.into(), |_, window, cx| {
+        let v = view.read(cx);
+        let line = v.account_var_line().unwrap();
+        assert!(
+            line.contains("not measured (PURR: no daily history for this factor)"),
+            "{line}"
+        );
+        assert_eq!(v.strategy_var("mm").unwrap().0, "\u{2014}");
+        assert_eq!(
+            v.strategies_risk_reasons(),
+            vec!["PURR: no daily history for this factor".to_string()]
+        );
+        assert!(window.try_find("strategies-risk-reason-0").is_some());
+    })
+    .unwrap();
+}
