@@ -69,6 +69,11 @@ GALATA_DESK_SHOT_STATE=section=markets,select=xyz:NVDA ./target/debug/galata-des
 A `shot` build keeps no keys and uses a stand-in for the exchange, so it can
 send nothing.
 
+`GALATA_DESK_SHOT_MARKETS_TOKEN` gives a screenshot run a galata-markets
+token, held in memory for that run, so it can show Derive options. A shot
+build never reads Derive accounts or lists paper accounts, so a published
+picture shows no positions, trades or account names of the owner's.
+
 ## A packaged app
 
 ```sh

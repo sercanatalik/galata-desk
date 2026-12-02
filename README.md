@@ -23,10 +23,12 @@ Live trading is on Hyperliquid only; everything from other venues is read only.
 > Documentation: [the book, in `docs/`](docs/src/SUMMARY.md), also at
 > [sercanatalik.github.io/galata-desk](https://sercanatalik.github.io/galata-desk/).
 
-![Markets in fullscreen: a workspace of linked panels](assets/screenshots/workspace.png)
+![Markets in fullscreen: Hyperliquid and Derive in one workspace](assets/screenshots/workspace.png)
 
-Markets in fullscreen: a workspace you arrange, linked by channel. The account
-shown is one of Hyperliquid's own public vaults.
+Markets in fullscreen: the watchlist with Derive options beside Hyperliquid
+perpetuals, an option's detail and its mark candles with implied volatility,
+and a Hyperliquid position and chart. The account shown is one of
+Hyperliquid's own public vaults.
 
 ## Quick start
 
