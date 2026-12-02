@@ -141,7 +141,7 @@ fn a_7d_option_chart_draws_mark_candles_and_its_volatility_on_its_own_axis(
             "on its own axis"
         );
         assert!(window.try_find("chart-price-axis").is_some());
-        assert_eq!(chart.read(cx).drawn_chart().1, 0, "no fills of an option");
+        assert_eq!(chart.read(cx).drawn_chart().1, 0, "no fills read");
         let title = chart.read(cx).title_text(cx);
         assert!(title.contains(PUT) && title.contains("7D"), "{title}");
         assert!(
@@ -150,6 +150,58 @@ fn a_7d_option_chart_draws_mark_candles_and_its_volatility_on_its_own_axis(
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_option_chart_marks_the_derive_fills_on_their_candles(cx: &mut TestAppContext) {
+    use galata_desk_core::market::option_positions::{DeriveBook, Trade};
+    let (window, markets, chart, _dir) = option_chart(cx, PUT, MarketPeriod::Week, true);
+    let model = cx.update(|cx| markets.read(cx).model());
+    assert!(
+        cx.update(|cx| model.read(cx).derive_read()),
+        "a chart alone reads the subaccounts for its trades"
+    );
+    let week = key(PUT, MarketPeriod::Week);
+    let now = now_ms();
+    answer(&markets, &week, Some(answered(84, 2 * HOUR, now)), cx);
+    let trade = |alias: &str, bought, size, at_ms| Trade {
+        alias: alias.into(),
+        bought,
+        size: d(size),
+        price: d("120"),
+        realised: None,
+        at_ms,
+    };
+    let book = DeriveBook {
+        aliases: vec!["alpha_s1".into(), "beta_s3".into()],
+        fills: Some(
+            [(
+                PUT.to_string(),
+                vec![
+                    trade("alpha_s1", false, "5", now - 5 * HOUR),
+                    trade("beta_s3", false, "10", now - 30 * HOUR),
+                    trade("alpha_s1", true, "2", now - 60 * HOUR),
+                    // Before the chart begins: not marked.
+                    trade("alpha_s1", true, "1", now - 20 * 24 * HOUR),
+                ],
+            )]
+            .into(),
+        ),
+        ..DeriveBook::default()
+    };
+    cx.update(|cx| model.update(cx, |m, cx| m.set_derive_for_test(Some(book), cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let (state, bought, sold, _) = chart.read(cx).drawn_chart();
+        assert_eq!((state, bought, sold), ("chart", 1, 2));
+    })
+    .unwrap();
+    cx.update(|cx| chart.update(cx, |c, cx| c.set_market(Some(MarketId::new("BTC")), cx)));
+    assert!(
+        !cx.update(|cx| model.read(cx).derive_read()),
+        "no option shown: not read"
+    );
 }
 
 #[gpui_kit::test]
@@ -715,7 +767,10 @@ fn a_short_put_held_in_two_subaccounts_is_summed_read_only(cx: &mut TestAppConte
         );
         assert_eq!(label(window, "option-break-even"), "1,443.50");
         let delta = label(window, "Delta");
-        assert!(delta.contains("+1.9"), "{delta}");
+        assert!(
+            delta.contains("+37.9%") && delta.contains("+$3,156.79"),
+            "{delta}"
+        );
         assert!(
             window.try_find("option-margin").is_some(),
             "a short's margin"

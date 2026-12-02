@@ -160,6 +160,36 @@ pub fn group(
     candles: &[Candle],
     interval_ms: u64,
 ) -> Vec<CandleFills> {
+    let coin = market.coin();
+    group_by(
+        fills.iter().filter(|f| f.coin == coin).map(|f| Placed {
+            side: f.side,
+            size: f.size,
+            price: f.price,
+            realised: f.realised,
+            time_ms: f.time_ms,
+        }),
+        candles,
+        interval_ms,
+    )
+}
+
+/// One fill as the chart places it, from whichever account it came.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    pub side: FillSide,
+    pub size: Decimal,
+    pub price: Decimal,
+    pub realised: Decimal,
+    pub time_ms: u64,
+}
+
+/// Fills of one market, grouped by candle and side as [`group`] does.
+pub fn group_by(
+    fills: impl IntoIterator<Item = Placed>,
+    candles: &[Candle],
+    interval_ms: u64,
+) -> Vec<CandleFills> {
     #[derive(Default, Clone)]
     struct Sum {
         size: Decimal,
@@ -168,8 +198,7 @@ pub fn group(
         realised: Decimal,
     }
     let mut sums = vec![(Sum::default(), Sum::default()); candles.len()];
-    let coin = market.coin();
-    for fill in fills.iter().filter(|f| f.coin == coin) {
+    for fill in fills {
         // The last candle that opened at or before the fill.
         let Some(at) = candles
             .partition_point(|c| c.open_ms <= fill.time_ms)

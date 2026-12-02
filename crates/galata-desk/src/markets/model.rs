@@ -11,7 +11,7 @@ use galata_desk_core::market::feed::{
     Chart, ChartKey, ChartView, Connection, MarketFeed, MarketSnapshot, Tile,
 };
 use galata_desk_core::market::option_chart;
-use galata_desk_core::market::option_positions::DeriveBook;
+use galata_desk_core::market::option_positions::{DeriveBook, Trade};
 use galata_desk_core::market::pnl::{self, MarketPnl};
 use galata_desk_core::market::shared::{
     self, Add, Added, Client as SharedClient, SharedFeed, SharedState,
@@ -880,7 +880,9 @@ impl MarketsModel {
     pub(super) fn acquire(&mut self, key: ChartKey, cx: &mut Context<Self>) {
         if self.holds.acquire(key.clone()) {
             if key.market.is_option() {
+                let before = self.derive_wanted();
                 self.start_option_chart(key, cx);
+                self.sync_derive(before, cx);
             } else {
                 self.feed.set_charts(self.holds.keys());
             }
@@ -893,6 +895,9 @@ impl MarketsModel {
         if self.holds.release(key) {
             if key.market.is_option() {
                 self.option_charts.remove(key);
+                if !self.derive_wanted() {
+                    self.stop_derive();
+                }
             } else {
                 self.feed.set_charts(self.holds.keys());
             }
@@ -984,7 +989,8 @@ impl MarketsModel {
     }
 
     /// A position panel starts or stops showing a market: the Derive
-    /// subaccounts are read while any shows an option, and not otherwise.
+    /// subaccounts are read while any shows an option, or a chart does (its
+    /// trades are marked on it), and not otherwise.
     pub(super) fn show_position(
         &mut self,
         was: Option<&MarketId>,
@@ -994,7 +1000,7 @@ impl MarketsModel {
         if was == now {
             return;
         }
-        let before = self.position_shown.is_empty();
+        let before = self.derive_wanted();
         if let Some(market) = now.filter(|m| m.is_option()) {
             *self.position_shown.entry(market.clone()).or_default() += 1;
         }
@@ -1006,13 +1012,38 @@ impl MarketsModel {
                 self.position_shown.remove(market);
             }
         }
-        match (before, self.position_shown.is_empty()) {
-            (true, false) => self.start_derive(cx),
-            (false, true) => {
-                self._derive_task = None;
-                self.derive = DeriveState::Idle;
-            }
+        self.sync_derive(before, cx);
+    }
+
+    /// Whether anything shown needs the Derive subaccounts: a position panel
+    /// on an option, or an option's chart.
+    fn derive_wanted(&self) -> bool {
+        !self.position_shown.is_empty() || !self.option_charts.is_empty()
+    }
+
+    /// Start or stop reading the Derive subaccounts as what is shown needs
+    /// them, `before` being whether it did.
+    fn sync_derive(&mut self, before: bool, cx: &mut Context<Self>) {
+        match (before, self.derive_wanted()) {
+            (false, true) => self.start_derive(cx),
+            (true, false) => self.stop_derive(),
             _ => {}
+        }
+    }
+
+    fn stop_derive(&mut self) {
+        self._derive_task = None;
+        self.derive = DeriveState::Idle;
+    }
+
+    /// An option's fills in every Derive subaccount, newest first, once read.
+    pub(super) fn option_trades(&self, market: &MarketId) -> Option<&[Trade]> {
+        match &self.derive {
+            DeriveState::Ready { book, .. } => book
+                .fills
+                .as_ref()
+                .map(|f| f.get(market.venue_name()).map_or(&[][..], Vec::as_slice)),
+            _ => None,
         }
     }
 
@@ -1102,7 +1133,7 @@ impl MarketsModel {
 
     /// Start every option chart again: galata-markets' settings changed.
     fn restart_option_charts(&mut self, cx: &mut Context<Self>) {
-        if !self.position_shown.is_empty() {
+        if self.derive_wanted() {
             self.start_derive(cx);
         }
         let keys: Vec<ChartKey> = self

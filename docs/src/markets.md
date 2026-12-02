@@ -167,7 +167,9 @@ watched here, never traded:
 - **Chart** draws the option's **mark as candles**, with its **implied
   volatility as a line** on its own axis beside the prices, at the panel's
   period. Pointing at a candle shows its mark and the volatility at its close.
-  The newest candle follows the live mark. The chart says when the option
+  Your trades in it over the last 31 days, from every Derive subaccount the
+  desk can read, are marked **B** and **S** on their candles, as on a
+  perpetual's chart. The newest candle follows the live mark. The chart says when the option
   expired, or where its record begins if that is inside the period. Without
   galata-markets in [Settings](settings.md) it says so instead of loading.
   Option charts need a galata-markets that serves `series=mark` and
@@ -178,8 +180,9 @@ watched here, never traded:
     premium (short) or the cost (long);
   - average entry, mark, break-even at expiry, index and moneyness, and
     expiry;
-  - the whole position's delta (also in USD), gamma, vega per volatility
-    point and theta per day, and the margin for a short;
+  - the position's delta as a percent of the underlying its contracts
+    cover (a short put reads long), with the USD it moves like at the
+    index; its gamma, vega per volatility point and theta per day, and the margin for a short;
   - each subaccount's size, entry and PNL when more than one holds it;
   - the five most recent trades of the last 31 days, with what each closing
     trade realised, and the resting orders.

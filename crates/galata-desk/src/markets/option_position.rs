@@ -482,18 +482,13 @@ pub(crate) fn option_position(
                     .test_support()
             };
             let dash = || "\u{2014}".to_string();
-            let delta_usd = t.delta.zip(index).map(|(d, s)| f::usd(d * s));
+            // Delta as a percent of the underlying the contracts cover, and
+            // the USD it moves like: the position's delta at the index.
+            let delta_usd = t.delta.zip(index).map(|(d, s)| f::usd_signed(d * s));
             let greeks = [
                 cell(
                     "Delta",
-                    t.delta.map_or_else(dash, |d| {
-                        let g = greek_text(d.round_dp(2));
-                        if d > Decimal::ZERO {
-                            format!("+{g}")
-                        } else {
-                            g
-                        }
-                    }),
+                    delta_percent(t.delta, t.amount).map_or_else(dash, |p| f::pct_signed(p, 1)),
                     delta_usd.unwrap_or_default(),
                     Palette::text(),
                 ),
@@ -713,4 +708,27 @@ pub(crate) fn option_position(
         )
         .test_support()
         .into_any_element()
+}
+
+/// The position's delta per unit of underlying its contracts cover, as a
+/// fraction: a short of 5 puts at -0.379 each is long 37.9%.
+fn delta_percent(delta: Option<Decimal>, amount: Decimal) -> Option<Decimal> {
+    let delta = delta?;
+    (!amount.is_zero()).then(|| delta / amount.abs())
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn delta_is_stated_per_contract_held_and_signed_by_the_position() {
+        let d = |s: &str| Decimal::from_str(s).unwrap();
+        // Short 5 puts at -0.379 each: the position is long.
+        let p = delta_percent(Some(d("1.895")), d("-5")).unwrap();
+        assert_eq!(f::pct_signed(p, 1), "+37.9%");
+        assert_eq!(delta_percent(Some(d("1")), Decimal::ZERO), None);
+        assert_eq!(delta_percent(None, d("3")), None);
+    }
 }
