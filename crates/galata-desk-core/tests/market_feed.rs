@@ -1035,6 +1035,28 @@ async fn a_chart_of_an_unwatched_market_is_streamed_loaded_once_and_stopped() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_options_chart_never_reaches_the_venue() {
+    // An option's candles come from galata-markets: naming its chart here
+    // neither subscribes nor loads anything, and leaves no chart waiting.
+    let mut r = rig(&["BTC"]);
+    r.settle().await;
+    r.subs.take();
+    let put = ChartKey {
+        market: MarketId::option("BTC-20261225-60000-P"),
+        period: MarketPeriod::Week,
+    };
+    r.feed.set_charts([put.clone()]);
+    let snapshot = r.settle().await;
+    assert!(r.subs.take().is_empty(), "no subscription for an option");
+    assert_eq!(
+        r.venue
+            .count("candleSnapshot derive-xyz/BTC-20261225-60000-P 2h"),
+        0
+    );
+    assert!(!snapshot.charts.contains_key(&put), "no chart left loading");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_year_chart_keeps_a_year_of_three_day_candles() {
     let mut r = rig(&["BTC"]);
     r.settle().await;

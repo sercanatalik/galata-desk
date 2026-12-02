@@ -154,6 +154,43 @@ so once.
 **Lock layout** stops panels being dragged, resized, closed or added. What is
 in them works as usual.
 
+### Options in the workspace
+
+A Derive option shown in a workspace panel is galata-markets', and is
+watched here, never traded:
+
+- **Market detail** shows the option's detail, as the fixed layout does:
+  terms, mid, mark, bid and ask, implied volatilities, greeks, the
+  underlying's index, open interest and expiry. Its figures show as
+  placeholders until galata-markets first answers. There is no **Buy / Long**
+  or **Sell / Short**.
+- **Chart** draws the option's **mark as candles**, with its **implied
+  volatility as a line** on its own axis beside the prices, at the panel's
+  period. Pointing at a candle shows its mark and the volatility at its close.
+  The newest candle follows the live mark. The chart says when the option
+  expired, or where its record begins if that is inside the period. Without
+  galata-markets in [Settings](settings.md) it says so instead of loading.
+  Option charts need a galata-markets that serves `series=mark` and
+  `series=iv` candles.
+- **Position** shows your position in it, **read only**, summed over every
+  Derive subaccount galata-markets lets the desk read:
+  - the side and size, the mark value and unrealised PNL as a share of the
+    premium (short) or the cost (long);
+  - average entry, mark, break-even at expiry, index and moneyness, and
+    expiry;
+  - the whole position's delta (also in USD), gamma, vega per volatility
+    point and theta per day, and the margin for a short;
+  - each subaccount's size, entry and PNL when more than one holds it;
+  - the five most recent trades of the last 31 days, with what each closing
+    trade realised, and the resting orders.
+
+  An option no subaccount holds reads **Flat**, and an expired one awaiting
+  settlement **Settling**, with what it would settle at the index now. The
+  panel has no alerts and no close or cancel. It needs a galata-markets token
+  with account access; without one it says so and offers **Open Settings**.
+- **The order ticket** never takes an option from a link: it keeps its
+  market.
+
 ### Link channels
 
 Panels share what you do through three channels: **A** (amber square),

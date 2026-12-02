@@ -89,6 +89,9 @@ pub enum ChartView {
     /// The last attempt to load its history failed. It is tried again.
     Failed,
     Ready(Chart),
+    /// It cannot be loaded at all, and why: an option's chart with no
+    /// galata-markets configured. Never left waiting.
+    Unavailable(&'static str),
 }
 
 /// Whether the stream is up.
@@ -299,10 +302,17 @@ impl MarketFeed {
     /// charted here is streamed and loaded whether or not it is watched; two
     /// charts at one interval of one market share the candles. A chart left
     /// out of the next call is stopped.
+    ///
+    /// **An option's chart is refused here**, as [`MarketFeed::watch`]
+    /// refuses the option: its candles come from galata-markets, and a key
+    /// the venue does not list would wait here for ever.
     pub fn set_charts(&self, charts: impl IntoIterator<Item = ChartKey>) {
-        let _ = self
-            .commands
-            .send(Command::SetCharts(charts.into_iter().collect()));
+        let _ = self.commands.send(Command::SetCharts(
+            charts
+                .into_iter()
+                .filter(|key| !key.market.is_option())
+                .collect(),
+        ));
     }
 
     /// Reload the list of markets if it failed or has grown old.

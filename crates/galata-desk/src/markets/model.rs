@@ -6,7 +6,12 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
-use galata_desk_core::market::feed::{ChartKey, Connection, MarketFeed, MarketSnapshot, Tile};
+use galata_desk_core::market::candles::Candle;
+use galata_desk_core::market::feed::{
+    Chart, ChartKey, ChartView, Connection, MarketFeed, MarketSnapshot, Tile,
+};
+use galata_desk_core::market::option_chart;
+use galata_desk_core::market::option_positions::DeriveBook;
 use galata_desk_core::market::pnl::{self, MarketPnl};
 use galata_desk_core::market::shared::{
     self, Add, Added, Client as SharedClient, SharedFeed, SharedState,
@@ -157,10 +162,70 @@ pub struct MarketsModel {
     pub(super) perpetuals: Fetch<Vec<shared::Perpetual>>,
     /// Each watched option's figures now, from galata-markets.
     pub(super) option_quotes: HashMap<MarketId, shared::OptionQuote>,
+    /// Each option chart some panel shows, from galata-markets
+    /// (`markets-workspace`): options never reach the feed.
+    pub(super) option_charts: HashMap<ChartKey, OptionChart>,
+    /// The options a workspace panel other than a chart shows, by how many:
+    /// their figures are read whether or not they are watched.
+    pub(super) shown: HashMap<MarketId, usize>,
+    /// The options a position panel shows, by how many: the Derive
+    /// subaccounts are read while any is shown.
+    pub(super) position_shown: HashMap<MarketId, usize>,
+    /// The Derive subaccounts as last read, for the option position panel.
+    pub(super) derive: DeriveState,
+    _derive_task: Option<Task<()>>,
     _watcher_changes: Option<Subscription>,
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// **An option's chart**, as galata-markets last answered: its mark candles
+/// and its volatility, each bar's close the line's point.
+#[derive(Default)]
+pub(super) struct OptionChart {
+    pub(super) mark: Vec<Candle>,
+    pub(super) iv: Vec<Candle>,
+    /// History has arrived once.
+    pub(super) loaded: bool,
+    /// The last attempt failed. It is tried again.
+    pub(super) failed: bool,
+    /// Why it cannot be loaded at all.
+    pub(super) unavailable: Option<&'static str>,
+    /// Loading it and keeping it current; dropped with it.
+    _task: Option<Task<()>>,
+}
+
+/// **The owner's Derive book**, as the option position panel shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) enum DeriveState {
+    /// Not read: no position panel shows an option.
+    #[default]
+    Idle,
+    /// Asked, not yet answered.
+    Loading,
+    /// The first read failed. It is tried again.
+    #[cfg_attr(test, allow(dead_code, reason = "the headless tests read nothing"))]
+    Failed,
+    /// It cannot be read at all, and why.
+    Unavailable(&'static str),
+    /// As read at `read_ms`.
+    Ready { book: DeriveBook, read_ms: u64 },
+}
+
+/// Why the option position panel has nothing to read.
+pub(super) const POSITIONS_NEED_MARKETS: &str =
+    "Option positions need galata-markets. Add its address and token in Settings.";
+/// Why galata-markets will not show the Derive subaccounts.
+pub(super) const POSITIONS_NEED_ACCESS: &str =
+    "Option positions need a galata-markets token with account access. Use one in Settings.";
+
+/// How often the Derive subaccounts are read while shown.
+#[cfg(not(test))]
+const DERIVE_EVERY: Duration = Duration::from_secs(2);
+
+/// Why an option chart has nothing to load from.
+pub(super) const NEEDS_MARKETS: &str =
+    "Option charts need galata-markets. Add its address and token in Settings.";
 
 /// Something asked of galata-markets for the add action.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -305,6 +370,11 @@ impl MarketsModel {
             asked_adds: Vec::new(),
             options: OptionsPick::default(),
             option_quotes: HashMap::new(),
+            option_charts: HashMap::new(),
+            shown: HashMap::new(),
+            position_shown: HashMap::new(),
+            derive: DeriveState::Idle,
+            _derive_task: None,
             perpetuals: Fetch::Idle,
             _watcher_changes: None,
             _watch: watch,
@@ -327,6 +397,7 @@ impl MarketsModel {
             .flatten();
         let (Some(url), Some(token)) = (core.markets_url.clone(), token) else {
             self.shared = None;
+            self.restart_option_charts(cx);
             return;
         };
         let client = SharedClient::new(url, token);
@@ -362,6 +433,7 @@ impl MarketsModel {
             _feed: feed,
             _watch: watch,
         });
+        self.restart_option_charts(cx);
     }
 
     /// Read the watched options' figures from galata-markets every two
@@ -372,16 +444,10 @@ impl MarketsModel {
         cx.spawn(async move |this, cx| {
             loop {
                 let Ok(names) = this.update(cx, |this: &mut Self, _| {
-                    this.watchlist
-                        .as_ref()
-                        .map(|w| {
-                            w.markets()
-                                .iter()
-                                .filter(|m| m.is_option() && !w.is_expired(m))
-                                .map(|m| m.ticker().to_string())
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
+                    this.quoted_options()
+                        .iter()
+                        .map(|m| m.ticker().to_string())
+                        .collect::<Vec<_>>()
                 }) else {
                     break;
                 };
@@ -418,8 +484,47 @@ impl MarketsModel {
                 _feed: None,
                 _watch: Task::ready(()),
             });
+            self.restart_option_charts(cx);
         }
         self.take_shared(state, cx);
+    }
+
+    /// The option charts being loaded or kept current, in the headless tests.
+    #[cfg(test)]
+    pub fn option_chart_keys(&self) -> Vec<ChartKey> {
+        let mut keys: Vec<ChartKey> = self.option_charts.keys().cloned().collect();
+        keys.sort_by_key(|k| format!("{k:?}"));
+        keys
+    }
+
+    /// The candles an option chart draws, in the headless tests.
+    #[cfg(test)]
+    pub fn chart_view_for_test(&self, key: &ChartKey) -> Vec<Candle> {
+        match self.chart_view(key) {
+            Some(ChartView::Ready(chart)) => chart.candles,
+            _ => Vec::new(),
+        }
+    }
+
+    /// An option chart's volatility points, in the headless tests.
+    #[cfg(test)]
+    pub fn option_iv_for_test(&self, key: &ChartKey) -> Vec<Candle> {
+        self.option_iv(key)
+    }
+
+    /// The charts the feed was last reported holding, in the headless tests.
+    #[cfg(test)]
+    pub fn snapshot_chart_keys(&self) -> Vec<ChartKey> {
+        self.snapshot.charts.keys().cloned().collect()
+    }
+
+    /// The options whose figures are read, in the headless tests.
+    #[cfg(test)]
+    pub fn quoted_option_names(&self) -> Vec<String> {
+        self.quoted_options()
+            .iter()
+            .map(|m| m.ticker().to_string())
+            .collect()
     }
 
     /// Whether the list can be changed now. With the shared watchlist, only
@@ -770,18 +875,385 @@ impl MarketsModel {
     }
 
     /// A panel starts showing `key`: the feed streams and loads it unless
-    /// another panel already shows it.
-    pub(super) fn acquire(&mut self, key: ChartKey) {
-        if self.holds.acquire(key) {
-            self.feed.set_charts(self.holds.keys());
+    /// another panel already shows it. **An option's chart is galata-markets'**:
+    /// it is loaded here, never by the feed.
+    pub(super) fn acquire(&mut self, key: ChartKey, cx: &mut Context<Self>) {
+        if self.holds.acquire(key.clone()) {
+            if key.market.is_option() {
+                self.start_option_chart(key, cx);
+            } else {
+                self.feed.set_charts(self.holds.keys());
+            }
         }
     }
 
-    /// A panel stops showing `key`: the feed stops it once no panel does.
+    /// A panel stops showing `key`: the feed stops it once no panel does,
+    /// and an option's chart stops being asked for.
     pub(super) fn release(&mut self, key: &ChartKey) {
         if self.holds.release(key) {
-            self.feed.set_charts(self.holds.keys());
+            if key.market.is_option() {
+                self.option_charts.remove(key);
+            } else {
+                self.feed.set_charts(self.holds.keys());
+            }
         }
+    }
+
+    /// What a chart panel showing `key` can draw: the feed's for a perpetual;
+    /// for an option, galata-markets' mark candles, the newest one moved by
+    /// the option's live mark.
+    pub(super) fn chart_view(&self, key: &ChartKey) -> Option<ChartView> {
+        if !key.market.is_option() {
+            return self.snapshot.charts.get(key).cloned();
+        }
+        let chart = self.option_charts.get(key)?;
+        Some(if let Some(why) = chart.unavailable {
+            ChartView::Unavailable(why)
+        } else if !chart.loaded && chart.failed {
+            ChartView::Failed
+        } else if !chart.loaded {
+            ChartView::Loading
+        } else {
+            ChartView::Ready(Chart {
+                market: key.market.clone(),
+                interval: key.period.interval(),
+                candles: self.live_tail(key, &chart.mark, |q| q.mark),
+            })
+        })
+    }
+
+    /// An option chart's volatility, a point per candle, the newest moved by
+    /// the live quote. Empty where the venue printed none.
+    pub(super) fn option_iv(&self, key: &ChartKey) -> Vec<Candle> {
+        self.option_charts
+            .get(key)
+            .filter(|c| c.loaded)
+            .map(|c| self.live_tail(key, &c.iv, |q| q.iv))
+            .unwrap_or_default()
+    }
+
+    fn live_tail(
+        &self,
+        key: &ChartKey,
+        held: &[Candle],
+        value: fn(&shared::OptionQuote) -> Option<galata_desk_core::rust_decimal::Decimal>,
+    ) -> Vec<Candle> {
+        let live = self
+            .option_quotes
+            .get(&key.market)
+            .and_then(value)
+            .filter(|_| !self.option_expired(&key.market) && !held.is_empty());
+        match live {
+            Some(v) => option_chart::with_live(held, key.period.interval(), now_ms(), v),
+            None => held.to_vec(),
+        }
+    }
+
+    /// When an option expires, in milliseconds: its terms where
+    /// galata-markets stated them, else the end of the day its name gives.
+    pub(super) fn option_expiry_ms(&self, market: &MarketId) -> Option<u64> {
+        self.watchlist
+            .as_ref()
+            .and_then(|w| w.terms(market))
+            .and_then(|t| u64::try_from(t.expiry_micros / 1_000).ok())
+            .or_else(|| option_chart::expiry_bound_of_name(market.venue_name()))
+    }
+
+    /// Whether an option is past its expiry.
+    pub(super) fn option_expired(&self, market: &MarketId) -> bool {
+        self.watchlist
+            .as_ref()
+            .is_some_and(|w| w.is_expired(market))
+            || self.option_expiry_ms(market).is_some_and(|e| now_ms() >= e)
+    }
+
+    /// Start loading an option's chart from galata-markets, or say it cannot.
+    fn start_option_chart(&mut self, key: ChartKey, cx: &mut Context<Self>) {
+        let mut chart = OptionChart::default();
+        match self.shared.as_ref().map(|l| l.client.clone()) {
+            None => chart.unavailable = Some(NEEDS_MARKETS),
+            #[cfg(not(test))]
+            Some(client) => chart._task = Some(self.load_option_chart(key.clone(), client, cx)),
+            // The headless tests give the model its answers directly.
+            #[cfg(test)]
+            Some(_) => {
+                let _ = cx;
+            }
+        }
+        self.option_charts.insert(key, chart);
+    }
+
+    /// A position panel starts or stops showing a market: the Derive
+    /// subaccounts are read while any shows an option, and not otherwise.
+    pub(super) fn show_position(
+        &mut self,
+        was: Option<&MarketId>,
+        now: Option<&MarketId>,
+        cx: &mut Context<Self>,
+    ) {
+        if was == now {
+            return;
+        }
+        let before = self.position_shown.is_empty();
+        if let Some(market) = now.filter(|m| m.is_option()) {
+            *self.position_shown.entry(market.clone()).or_default() += 1;
+        }
+        if let Some(market) = was.filter(|m| m.is_option())
+            && let Some(count) = self.position_shown.get_mut(market)
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.position_shown.remove(market);
+            }
+        }
+        match (before, self.position_shown.is_empty()) {
+            (true, false) => self.start_derive(cx),
+            (false, true) => {
+                self._derive_task = None;
+                self.derive = DeriveState::Idle;
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the Derive subaccounts are being read.
+    #[cfg(test)]
+    pub fn derive_read(&self) -> bool {
+        !matches!(self.derive, DeriveState::Idle)
+    }
+
+    /// Start reading the Derive subaccounts, or say they cannot be read.
+    fn start_derive(&mut self, cx: &mut Context<Self>) {
+        self._derive_task = None;
+        match self.shared.as_ref().map(|l| l.client.clone()) {
+            None => self.derive = DeriveState::Unavailable(POSITIONS_NEED_MARKETS),
+            #[cfg(not(test))]
+            Some(client) => {
+                self.derive = DeriveState::Loading;
+                self._derive_task = Some(self.read_derive(client, cx));
+            }
+            // The headless tests give the model its answers directly.
+            #[cfg(test)]
+            Some(_) => {
+                let _ = cx;
+                self.derive = DeriveState::Loading;
+            }
+        }
+        cx.notify();
+    }
+
+    /// **Read the Derive subaccounts while shown**: their holdings and orders
+    /// every two seconds, their fills every thirty and at once when a
+    /// holding's amount changes, since a fill changes it.
+    #[cfg(not(test))]
+    fn read_derive(&self, client: SharedClient, cx: &mut Context<Self>) -> Task<()> {
+        let runtime = Core::get(cx).runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let mut schedule = galata_desk_core::market::option_positions::FillsSchedule::default();
+            loop {
+                let now = now_ms();
+                let want_fills = schedule.want(now);
+                let reader = client.clone();
+                let answer = runtime
+                    .spawn(async move { reader.derive_book(want_fills.then_some(now)).await })
+                    .await;
+                let Ok(()) = this.update(cx, |m: &mut Self, cx| {
+                    match answer {
+                        Ok(Ok(mut book)) => {
+                            let got = want_fills && book.fills.is_some();
+                            schedule.took(now, got, &book);
+                            // Fills not asked this time are the last ones.
+                            if !got && let DeriveState::Ready { book: last, .. } = &m.derive {
+                                book.fills = book.fills.take().or_else(|| last.fills.clone());
+                            }
+                            m.derive = DeriveState::Ready { book, read_ms: now };
+                        }
+                        Ok(Err(
+                            shared::SharedError::NotGranted | shared::SharedError::TokenRefused,
+                        )) => m.derive = DeriveState::Unavailable(POSITIONS_NEED_ACCESS),
+                        // Kept as last read; a first failure is said.
+                        _ => {
+                            if !matches!(m.derive, DeriveState::Ready { .. }) {
+                                m.derive = DeriveState::Failed;
+                            }
+                        }
+                    }
+                    cx.notify();
+                }) else {
+                    break;
+                };
+                cx.background_executor().timer(DERIVE_EVERY).await;
+            }
+        })
+    }
+
+    /// Give the Derive book its answer, in the headless tests.
+    #[cfg(test)]
+    pub fn set_derive_for_test(&mut self, book: Option<DeriveBook>, cx: &mut Context<Self>) {
+        self.derive = match book {
+            Some(book) => DeriveState::Ready {
+                book,
+                read_ms: now_ms(),
+            },
+            None => DeriveState::Unavailable(POSITIONS_NEED_ACCESS),
+        };
+        cx.notify();
+    }
+
+    /// Start every option chart again: galata-markets' settings changed.
+    fn restart_option_charts(&mut self, cx: &mut Context<Self>) {
+        if !self.position_shown.is_empty() {
+            self.start_derive(cx);
+        }
+        let keys: Vec<ChartKey> = self
+            .holds
+            .keys()
+            .into_iter()
+            .filter(|k| k.market.is_option())
+            .collect();
+        for key in keys {
+            self.start_option_chart(key, cx);
+        }
+    }
+
+    /// **Load an option's chart and keep it current**: its whole window once,
+    /// then its last two bars every few seconds while it trades. A failure
+    /// is said and tried again.
+    #[cfg(not(test))]
+    fn load_option_chart(
+        &self,
+        key: ChartKey,
+        client: SharedClient,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        use galata_desk_core::market::shared::Sampled;
+        let runtime = Core::get(cx).runtime.clone();
+        let expiry_ms = self.option_expiry_ms(&key.market);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let window = option_chart::window(key.period, now_ms(), expiry_ms);
+                let Ok(held) = this.read_with(cx, |m: &Self, _| {
+                    m.option_charts
+                        .get(&key)
+                        .filter(|c| c.loaded)
+                        .map(|c| option_chart::tail_from(&c.mark, window))
+                }) else {
+                    break;
+                };
+                let from = held.unwrap_or(window.from_ms);
+                let (client, market, interval) =
+                    (client.clone(), key.market.clone(), key.period.interval());
+                let answer = runtime
+                    .spawn(async move {
+                        let mark = client
+                            .candles(&market, Sampled::Mark, interval, from, window.to_ms)
+                            .await?;
+                        // No volatility is no line, never a failed chart.
+                        let iv = client
+                            .candles(&market, Sampled::Iv, interval, from, window.to_ms)
+                            .await
+                            .unwrap_or_default();
+                        Ok::<_, shared::SharedError>((mark, iv))
+                    })
+                    .await;
+                let Ok(loaded) = this.update(cx, |m: &mut Self, cx| {
+                    let Some(chart) = m.option_charts.get_mut(&key) else {
+                        return false;
+                    };
+                    match answer {
+                        Ok(Ok((mark, iv))) => {
+                            if chart.loaded {
+                                option_chart::merge(&mut chart.mark, mark, window.from_ms);
+                                option_chart::merge(&mut chart.iv, iv, window.from_ms);
+                            } else {
+                                (chart.mark, chart.iv) = (mark, iv);
+                            }
+                            chart.loaded = true;
+                            chart.failed = false;
+                        }
+                        _ => chart.failed = true,
+                    }
+                    cx.notify();
+                    chart.loaded
+                }) else {
+                    break;
+                };
+                if loaded && !window.live {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(option_chart::TAIL_EVERY_MS))
+                    .await;
+            }
+        })
+    }
+
+    /// A panel other than a chart starts or stops showing a market: an
+    /// option's figures are read while any panel shows it.
+    pub(super) fn show(&mut self, was: Option<&MarketId>, now: Option<&MarketId>) {
+        if was == now {
+            return;
+        }
+        if let Some(market) = now.filter(|m| m.is_option()) {
+            *self.shown.entry(market.clone()).or_default() += 1;
+        }
+        if let Some(market) = was.filter(|m| m.is_option())
+            && let Some(count) = self.shown.get_mut(market)
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.shown.remove(market);
+            }
+        }
+    }
+
+    /// Every option whose figures are read: the watched ones that trade, and
+    /// any a panel shows.
+    pub(super) fn quoted_options(&self) -> Vec<MarketId> {
+        let mut names: Vec<MarketId> = self
+            .watchlist
+            .as_ref()
+            .map(|w| {
+                w.markets()
+                    .iter()
+                    .filter(|m| m.is_option() && !w.is_expired(m))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let shown = self
+            .shown
+            .keys()
+            .cloned()
+            .chain(self.holds.keys().into_iter().map(|k| k.market))
+            .filter(|m| m.is_option());
+        for market in shown {
+            if !names.contains(&market) {
+                names.push(market);
+            }
+        }
+        names
+    }
+
+    /// Give an option chart its answer, in the headless tests.
+    #[cfg(test)]
+    pub fn set_option_chart(
+        &mut self,
+        key: &ChartKey,
+        answer: Option<(Vec<Candle>, Vec<Candle>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chart) = self.option_charts.get_mut(key) {
+            match answer {
+                Some((mark, iv)) => {
+                    (chart.mark, chart.iv) = (mark, iv);
+                    chart.loaded = true;
+                    chart.failed = false;
+                }
+                None => chart.failed = true,
+            }
+        }
+        cx.notify();
     }
 
     /// Use this connection to the watcher, or none.

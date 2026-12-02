@@ -32,6 +32,9 @@ pub struct ChartPanel {
     /// What the chart area last drew, for tests: its state, how many buy and
     /// sell marks, and the "shown since" time.
     drawn_chart: std::cell::Cell<(&'static str, usize, usize, Option<u64>)>,
+    /// The note an option's chart last drew: when it expired, or where its
+    /// record begins.
+    drawn_note: std::cell::RefCell<Option<String>>,
     /// Where the pointer is over the chart, for "Alert at <price>".
     plot: PlotPointer,
     /// Why the last call level added from the chart was not saved.
@@ -124,6 +127,7 @@ impl ChartPanel {
             model,
             source,
             drawn_chart: std::cell::Cell::new(("none", 0, 0, None)),
+            drawn_note: std::cell::RefCell::new(None),
             plot: PlotPointer::default(),
             call_problem: None,
             sent_cursor: None,
@@ -239,9 +243,9 @@ impl ChartPanel {
             return;
         }
         let old = std::mem::replace(&mut self.held, want.clone());
-        self.model.update(cx, |m, _| {
+        self.model.update(cx, |m, cx| {
             if let Some(key) = want {
-                m.acquire(key);
+                m.acquire(key, cx);
             }
             if let Some(key) = old {
                 m.release(&key);
@@ -250,15 +254,20 @@ impl ChartPanel {
     }
 
     /// What the chart has to draw: its period, its candles once loaded,
-    /// and whether loading them failed.
-    fn view(&self, market: &MarketId, cx: &gpui_kit::App) -> (MarketPeriod, Option<Chart>, bool) {
+    /// whether loading them failed, and why it cannot load at all.
+    fn view(
+        &self,
+        market: &MarketId,
+        cx: &gpui_kit::App,
+    ) -> (MarketPeriod, Option<Chart>, bool, Option<&'static str>) {
         let period = self.period(cx);
         let m = self.model.read(cx);
         match &self.held {
-            Some(key) => match m.snapshot.charts.get(key) {
-                Some(ChartView::Ready(chart)) => (period, Some(chart.clone()), false),
-                Some(ChartView::Failed) => (period, None, true),
-                _ => (period, None, false),
+            Some(key) => match m.chart_view(key) {
+                Some(ChartView::Ready(chart)) => (period, Some(chart), false, None),
+                Some(ChartView::Failed) => (period, None, true, None),
+                Some(ChartView::Unavailable(why)) => (period, None, false, Some(why)),
+                _ => (period, None, false, None),
             },
             // The windowed chart is the selected market's. It belongs to the
             // panel only while it is this market's: just after a new
@@ -268,7 +277,7 @@ impl ChartPanel {
                     m.snapshot.chart.clone().filter(|chart| {
                         &chart.market == market && chart.interval == period.interval()
                     });
-                (period, chart, m.snapshot.chart_failed)
+                (period, chart, m.snapshot.chart_failed, None)
             }
         }
     }
@@ -292,6 +301,12 @@ impl ChartPanel {
     #[cfg(test)]
     pub fn drawn_chart(&self) -> (&'static str, usize, usize, Option<u64>) {
         self.drawn_chart.get()
+    }
+
+    /// The note an option's chart last drew, if any.
+    #[cfg(test)]
+    pub fn drawn_note(&self) -> Option<String> {
+        self.drawn_note.borrow().clone()
     }
 
     /// The price range the chart was last drawn over: low and high.
@@ -341,15 +356,30 @@ impl ChartPanel {
         since: Option<u64>,
         // The system asks for reduced motion: placeholders hold still.
         still: bool,
+        option: Option<OptionDraw>,
     ) -> AnyElement {
         let interval = period.interval();
         // A period under an hour is too few candles to read, so the chart
         // shows the hour it ends; the heading says so.
-        let shown = if period.chart_millis() > period.millis() {
-            format!("{}, last hour", interval_words(interval))
+        let words = if option.is_some() {
+            format!("{} mark candles", interval_words(interval))
         } else {
             interval_words(interval).to_string()
         };
+        let shown = if period.chart_millis() > period.millis() {
+            format!("{words}, last hour")
+        } else {
+            words
+        };
+        // An option's chart says when it expired, and where its record
+        // begins when that is inside the window.
+        let option_note = option.as_ref().and_then(|o| match (o.expired, o.begins) {
+            (Some(at), _) => Some(format!("Expired {}", super::expiry_time(at as i64 * 1_000))),
+            (None, Some(at)) => Some(format!("Recorded since {}", time_label(at, 24 * 3_600_000))),
+            _ => None,
+        });
+        let unavailable = option.as_ref().and_then(|o| o.unavailable);
+        self.drawn_note.replace(option_note.clone());
         // The venue returns only the latest fills: say so when they do not
         // reach back to the chart's first candle.
         let span_ms = candles
@@ -393,7 +423,13 @@ impl ChartPanel {
             .child(div().flex_1())
             .children(
                 since_note.map(|note| squeeze(div()).id("trades-since").child(note).test_support()),
-            );
+            )
+            .children(option_note.map(|note| {
+                squeeze(div())
+                    .id("option-chart-note")
+                    .child(note)
+                    .test_support()
+            }));
 
         let message = |text: &'static str| {
             h_flex()
@@ -405,6 +441,18 @@ impl ChartPanel {
         };
         let marks = |side: fn(&CandleFills) -> bool| grouped.iter().filter(|c| side(c)).count();
         let (state, body): (&'static str, AnyElement) = match candles {
+            // An option's chart with nothing to load from: said, not waited on.
+            None if unavailable.is_some() => (
+                "unavailable",
+                h_flex()
+                    .id("chart-unavailable")
+                    .size_full()
+                    .justify_center()
+                    .text_color(Palette::muted())
+                    .child(unavailable.unwrap_or_default())
+                    .test_support()
+                    .into_any_element(),
+            ),
             // The last attempt to load the candles failed. It is tried again.
             None if chart_failed => (
                 "failed",
@@ -446,6 +494,10 @@ impl ChartPanel {
                     .test_support()
                     .into_any_element(),
             ),
+            Some([]) if option.is_some() => (
+                "short",
+                message("galata-markets holds no recorded history for this period"),
+            ),
             Some(candles) if candles.len() < 2 => {
                 ("short", message("Not enough history for this period yet"))
             }
@@ -453,12 +505,15 @@ impl ChartPanel {
                 "chart",
                 candle_chart(
                     candles,
-                    tile.live.as_ref().map(|l| l.last),
+                    option
+                        .as_ref()
+                        .map_or(tile.live.as_ref().map(|l| l.last), |o| o.last),
                     grouped,
                     levels,
                     calls,
                     entry,
                     &self.plot,
+                    option.as_ref().map_or(&[][..], |o| o.iv.as_slice()),
                 ),
             ),
         };
@@ -499,6 +554,98 @@ impl ChartPanel {
     }
 }
 
+/// What an option's chart draws beyond its candles.
+struct OptionDraw {
+    /// Its volatility, a point per candle.
+    iv: Vec<Candle>,
+    /// When it expired, in milliseconds, once it has.
+    expired: Option<u64>,
+    /// Where its record begins, when that is inside the window.
+    begins: Option<u64>,
+    /// Why it cannot be loaded at all.
+    unavailable: Option<&'static str>,
+    /// Its live mark, drawn across the plot as a perpetual's last price is.
+    last: Option<Decimal>,
+}
+
+impl ChartPanel {
+    /// **An option's chart** (`markets-workspace`): its mark as candles and
+    /// its volatility as a line, from galata-markets. No fills, orders,
+    /// entry or alert levels: options are not traded here.
+    fn option_chart(
+        &self,
+        market: &MarketId,
+        period: MarketPeriod,
+        chart_failed: bool,
+        unavailable: Option<&'static str>,
+        tile: &Tile,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let (chart, iv, last, expiry_ms, expired) = {
+            let m = self.model.read(cx);
+            let key = self.held.clone();
+            let chart = key.as_ref().and_then(|k| match m.chart_view(k) {
+                Some(ChartView::Ready(chart)) => Some(chart),
+                _ => None,
+            });
+            let iv = key.as_ref().map(|k| m.option_iv(k)).unwrap_or_default();
+            let last = m.option_quotes.get(market).and_then(|q| q.mark);
+            (
+                chart,
+                iv,
+                last,
+                m.option_expiry_ms(market),
+                m.option_expired(market),
+            )
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let window = galata_desk_core::market::option_chart::window(period, now, expiry_ms);
+        let candles = chart.as_ref().map(|c| c.candles.as_slice());
+        let begins = candles
+            .and_then(|c| c.first())
+            .map(|c| c.open_ms)
+            .filter(|&first| first > window.from_ms + period.interval().millis());
+        let draw = OptionDraw {
+            iv,
+            expired: expired.then_some(window.to_ms),
+            begins,
+            unavailable,
+            last: last.filter(|_| !expired),
+        };
+        let chart = self.chart(
+            period,
+            chart_failed,
+            tile,
+            candles,
+            &[],
+            &[],
+            Calls {
+                levels: Vec::new(),
+                menu: None,
+            },
+            None,
+            None,
+            cx.reduce_motion(),
+            Some(draw),
+        );
+        div()
+            .id("chart-panel")
+            .size_full()
+            .on_mouse_move(cx.listener(|this, e: &gpui_kit::MouseMoveEvent, _, cx| {
+                this.pointer_moved(Some(e.position), cx)
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.pointer_moved(None, cx)
+                }
+            }))
+            .child(chart)
+            .into_any_element()
+    }
+}
+
 impl Render for ChartPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(market) = self.market(cx) else {
@@ -510,8 +657,11 @@ impl Render for ChartPanel {
             (m.tile_of(&market), m.portfolio.clone())
         };
         let tile = &tile;
-        let (period, chart, chart_failed) = self.view(&market, cx);
+        let (period, chart, chart_failed, unavailable) = self.view(&market, cx);
         let candles = chart.as_ref().map(|chart| chart.candles.as_slice());
+        if market.is_option() {
+            return self.option_chart(&market, period, chart_failed, unavailable, tile, cx);
+        }
         // The account's fills in this market, grouped into these candles.
         let (grouped, since) = match (portfolio.read(cx).fills(), candles) {
             (Some(all), Some(candles)) if !candles.is_empty() => (
@@ -582,6 +732,7 @@ impl Render for ChartPanel {
             entry,
             since,
             cx.reduce_motion(),
+            None,
         );
         // The pointer over the candles moves the time cursor here and on the
         // linked charts.

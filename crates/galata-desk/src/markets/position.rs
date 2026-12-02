@@ -46,8 +46,14 @@ pub struct PositionPanel {
     alert_message: Option<(SharedString, bool)>,
     /// Its key and links in the workspace.
     dock: DockMeta,
+    /// How wide the panel was last drawn: an option's greeks stack two by
+    /// two when it is narrow.
+    width: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Below this width an option's four greeks stack two by two.
+const NARROW_OPTION: f32 = 340.;
 
 dock_panel!(PositionPanel, PanelKind::Position);
 
@@ -62,7 +68,23 @@ impl PositionPanel {
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe(&portfolio, |_, _, cx| cx.notify()),
+            // A closed panel no longer shows its option.
+            cx.on_release(|this: &mut Self, cx| {
+                if let MarketSource::Own(Some(market)) = &this.source {
+                    let market = market.clone();
+                    this.model.update(cx, |m, cx| {
+                        m.show(Some(&market), None);
+                        m.show_position(Some(&market), None, cx);
+                    });
+                }
+            }),
         ];
+        if let MarketSource::Own(Some(market)) = &source {
+            model.update(cx, |m, cx| {
+                m.show(None, Some(market));
+                m.show_position(None, Some(market), cx);
+            });
+        }
         Self {
             model,
             portfolio,
@@ -77,6 +99,7 @@ impl PositionPanel {
             alert_near_liq: cx.new(|cx| InputState::new(window, cx).placeholder("15")),
             alert_message: None,
             dock: DockMeta::fresh(cx),
+            width: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -123,8 +146,13 @@ impl PositionPanel {
     /// last market's, so it closes.
     #[allow(dead_code, reason = "the workspace's position panels use it")]
     pub fn set_market(&mut self, market: Option<MarketId>, cx: &mut Context<Self>) {
-        if self.source.set(market) {
+        let was = self.market(cx);
+        if self.source.set(market.clone()) {
             self.alerts_open = false;
+            self.model.update(cx, |m, cx| {
+                m.show(was.as_ref(), market.as_ref());
+                m.show_position(was.as_ref(), market.as_ref(), cx);
+            });
             cx.notify();
         }
     }
@@ -1125,6 +1153,40 @@ impl Render for PositionPanel {
         let Some(market) = self.market(cx) else {
             return div().into_any_element();
         };
+        // An option's position is galata-markets', read only.
+        if market.is_option() {
+            let narrow = self
+                .width
+                .get()
+                .is_some_and(|w| f32::from(w) < NARROW_OPTION);
+            let width = self.width.clone();
+            let body = super::option_position::option_position(
+                self.model.read(cx),
+                &market,
+                &self.portfolio,
+                narrow,
+                cx,
+            );
+            return div()
+                .relative()
+                .size_full()
+                .child(
+                    gpui_kit::canvas(
+                        move |bounds, window, _| {
+                            if width.replace(Some(bounds.size.width)) != Some(bounds.size.width) {
+                                window.refresh();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .child(body)
+                .into_any_element();
+        }
         let last = self
             .model
             .read(cx)
