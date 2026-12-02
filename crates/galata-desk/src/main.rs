@@ -121,7 +121,16 @@ fn secrets() -> Arc<dyn Secrets> {
     }
     #[cfg(not(all(target_os = "macos", not(feature = "shot"))))]
     {
-        Arc::new(galata_desk_core::secrets::MemorySecrets::default())
+        #[allow(unused_mut)]
+        let mut secrets = galata_desk_core::secrets::MemorySecrets::default();
+        // A screenshot of what galata-markets serves is given its token for
+        // the one run: `GALATA_DESK_SHOT_MARKETS_TOKEN`.
+        #[cfg(feature = "shot")]
+        if let Ok(token) = std::env::var("GALATA_DESK_SHOT_MARKETS_TOKEN") {
+            use galata_desk_core::secrets::Secrets as _;
+            let _ = secrets.set(galata_desk_core::risk::MARKETS_TOKEN_NAME, &token);
+        }
+        Arc::new(secrets)
     }
 }
 

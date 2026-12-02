@@ -1056,6 +1056,13 @@ impl MarketsModel {
     /// Start reading the Derive subaccounts, or say they cannot be read.
     fn start_derive(&mut self, cx: &mut Context<Self>) {
         self._derive_task = None;
+        // A screenshot never shows the owner's Derive positions or trades:
+        // the pictures are published.
+        if cfg!(feature = "shot") {
+            self.derive = DeriveState::Unavailable(POSITIONS_NEED_ACCESS);
+            cx.notify();
+            return;
+        }
         match self.shared.as_ref().map(|l| l.client.clone()) {
             None => self.derive = DeriveState::Unavailable(POSITIONS_NEED_MARKETS),
             #[cfg(not(test))]

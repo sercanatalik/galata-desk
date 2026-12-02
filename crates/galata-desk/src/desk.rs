@@ -340,8 +340,9 @@ impl Desk {
             cx.notify();
             return;
         };
-        // The headless tests set the accounts directly.
-        if cfg!(test) {
+        // The headless tests set the accounts directly, and a screenshot
+        // names no paper account: the pictures are published.
+        if cfg!(test) || cfg!(feature = "shot") {
             return;
         }
         let runtime = Core::get(cx).runtime.clone();
