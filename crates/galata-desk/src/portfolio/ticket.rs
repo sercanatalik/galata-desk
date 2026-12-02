@@ -245,7 +245,8 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.actions.ticket_docked || self.actions.pending.is_some() {
+        // An option is watched here, not traded: the ticket keeps its market.
+        if market.is_option() || !self.actions.ticket_docked || self.actions.pending.is_some() {
             return;
         }
         match &self.actions.ticket {
@@ -266,7 +267,8 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.actions.ticket_docked {
+        // A price picked on an option's chart fills no ticket.
+        if market.is_option() || !self.actions.ticket_docked {
             return;
         }
         self.show_ticket_market(market, window, cx);

@@ -352,10 +352,64 @@ impl PriceRow {
     }
 }
 
+/// **A sampled series** galata-markets builds bars of, for an option the
+/// venue gives no candles for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sampled {
+    /// The venue's mark.
+    Mark,
+    /// The venue's implied volatility at the mark, a fraction a year.
+    Iv,
+}
+
+impl Sampled {
+    /// As galata-markets names it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Sampled::Mark => "mark",
+            Sampled::Iv => "iv",
+        }
+    }
+}
+
+/// One bar of `/v1/candles`, decimals as exact strings.
+#[derive(Debug, Deserialize)]
+struct SampledBar {
+    start_micros: i64,
+    open: String,
+    high: String,
+    low: String,
+    close: String,
+}
+
+/// Fold bars into wider ones of `width_ms`, each aligned to the epoch: the
+/// first open, the highest high, the lowest low and the last close.
+fn fold_candles(
+    candles: Vec<super::candles::Candle>,
+    width_ms: u64,
+) -> Vec<super::candles::Candle> {
+    let mut out: Vec<super::candles::Candle> = Vec::new();
+    for c in candles {
+        let start = c.open_ms - c.open_ms % width_ms;
+        match out.last_mut() {
+            Some(last) if last.open_ms == start => {
+                last.high = last.high.max(c.high);
+                last.low = last.low.min(c.low);
+                last.close = c.close;
+            }
+            _ => out.push(super::candles::Candle {
+                open_ms: start,
+                ..c
+            }),
+        }
+    }
+    out
+}
+
 /// galata-markets, for the shared watchlist.
 #[derive(Clone)]
 pub struct Client {
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     url: MarketsUrl,
     token: String,
 }
@@ -385,11 +439,11 @@ impl Client {
         }
     }
 
-    fn at(&self, path: &str) -> String {
+    pub(super) fn at(&self, path: &str) -> String {
         format!("{}{path}", self.url.as_str())
     }
 
-    async fn answer(
+    pub(super) async fn answer(
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<serde_json::Value, SharedError> {
@@ -419,7 +473,9 @@ impl Client {
         }
     }
 
-    fn parsed<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, SharedError> {
+    pub(super) fn parsed<T: serde::de::DeserializeOwned>(
+        value: serde_json::Value,
+    ) -> Result<T, SharedError> {
         serde_json::from_value(value).map_err(|_| SharedError::Unexpected { status: 200 })
     }
 
@@ -491,6 +547,54 @@ impl Client {
             .into_iter()
             .map(|(name, row)| (name, row.quote()))
             .collect())
+    }
+
+    /// **An option's bars of a sampled series** (`market-periods`): its mark
+    /// as candles, or its implied volatility, at `interval` over
+    /// `[from_ms, to_ms)`, oldest first, from `GET /v1/candles`. galata-markets
+    /// offers no three-day bars, so those are folded here from daily ones.
+    pub async fn candles(
+        &self,
+        market: &MarketId,
+        series: Sampled,
+        interval: super::Interval,
+        from_ms: u64,
+        to_ms: u64,
+    ) -> Result<Vec<super::candles::Candle>, SharedError> {
+        let (period, fold) = match interval {
+            super::Interval::D3 => ("1d", 3),
+            other => (other.as_str(), 1),
+        };
+        // Venue names are letters, digits, `-` and `_`: nothing to escape.
+        let path = format!(
+            "/v1/candles?venue={}&ticker={}&period={period}&series={}&from={}&to={}&format=json",
+            market.venue(),
+            market.venue_name(),
+            series.as_str(),
+            from_ms.saturating_mul(1_000),
+            to_ms.saturating_mul(1_000),
+        );
+        let body = self.answer(self.http.get(self.at(&path))).await?;
+        let bars: Vec<SampledBar> = Self::parsed(body["bars"].clone())?;
+        let mut candles = Vec::with_capacity(bars.len());
+        for bar in bars {
+            let price = |s: &str| {
+                s.parse::<rust_decimal::Decimal>()
+                    .map_err(|_| SharedError::Unexpected { status: 200 })
+            };
+            candles.push(super::candles::Candle {
+                open_ms: (bar.start_micros / 1_000) as u64,
+                open: price(&bar.open)?,
+                high: price(&bar.high)?,
+                low: price(&bar.low)?,
+                close: price(&bar.close)?,
+            });
+        }
+        Ok(if fold > 1 {
+            fold_candles(candles, interval.millis())
+        } else {
+            candles
+        })
     }
 
     /// Derive's underlyings with options.

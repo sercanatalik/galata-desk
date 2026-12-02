@@ -30,7 +30,19 @@ dock_panel!(DetailPanel, PanelKind::Detail);
 impl DetailPanel {
     pub fn new(model: Entity<MarketsModel>, source: MarketSource, cx: &mut Context<Self>) -> Self {
         let portfolio = model.read(cx).portfolio.clone();
-        let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify())];
+        let subscriptions = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            // A closed panel no longer shows its option.
+            cx.on_release(|this: &mut Self, cx| {
+                if let MarketSource::Own(Some(market)) = &this.source {
+                    let market = market.clone();
+                    this.model.update(cx, |m, _| m.show(Some(&market), None));
+                }
+            }),
+        ];
+        if let MarketSource::Own(Some(market)) = &source {
+            model.update(cx, |m, _| m.show(None, Some(market)));
+        }
         Self {
             model,
             portfolio,
@@ -81,7 +93,10 @@ impl DetailPanel {
     /// Show `market`, for a panel that keeps its own.
     #[allow(dead_code, reason = "the workspace's detail panels use it")]
     pub fn set_market(&mut self, market: Option<MarketId>, cx: &mut Context<Self>) {
-        if self.source.set(market) {
+        let was = self.market(cx);
+        if self.source.set(market.clone()) {
+            self.model
+                .update(cx, |m, _| m.show(was.as_ref(), market.as_ref()));
             cx.notify();
         }
     }
@@ -292,6 +307,10 @@ impl Render for DetailPanel {
         let Some(market) = self.market(cx) else {
             return div().into_any_element();
         };
+        // An option's detail is galata-markets', and offers no order.
+        if market.is_option() {
+            return super::option_detail::option_detail(self.model.read(cx), &market);
+        }
         let tile = self.model.read(cx).tile_of(&market);
         let trade = (!tile.unavailable).then(|| self.trade_buttons(&market, cx));
         self.detail(&tile, trade, cx)

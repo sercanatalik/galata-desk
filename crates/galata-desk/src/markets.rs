@@ -57,6 +57,8 @@ const DETAIL_WIDTH: f32 = 280.;
 /// The chart's plot, and the column of price labels beside it.
 const PLOT_HEIGHT: f32 = 266.;
 const PRICE_AXIS_WIDTH: f32 = 74.;
+/// The width of an option chart's volatility axis, beside its price axis.
+const IV_AXIS_WIDTH: f32 = 46.;
 /// The room one time label takes on the time axis, gap included.
 const TIME_LABEL_WIDTH: f32 = 100.;
 /// A chart narrower than this has no room for the price axis beside a plot
@@ -72,6 +74,8 @@ mod detail;
 pub mod dock;
 pub mod links;
 mod model;
+mod option_detail;
+mod option_position;
 mod position;
 mod ticket;
 mod tiles;
@@ -1347,101 +1351,7 @@ impl Markets {
     /// figures from galata-markets and its expiry. No chart, no position and
     /// no order control: options are watched here, not traded.
     fn option_panel(&self, market: &MarketId, cx: &mut Context<Self>) -> AnyElement {
-        let m = self.model.read(cx);
-        let list = m.watchlist.as_ref();
-        let terms = list.and_then(|w| w.terms(market)).cloned();
-        let expired = list.is_some_and(|w| w.is_expired(market));
-        let quote = m.option_quotes.get(market).cloned().unwrap_or_default();
-        let row = |label: &'static str, value: String| {
-            h_flex()
-                .gap_4()
-                .child(div().w(px(150.)).text_color(Palette::muted()).child(label))
-                .child(div().font_family(MONO).child(value))
-        };
-        let dash = || DASH.to_string();
-        let side = |px: Option<Decimal>, size: Option<Decimal>| match (px, size) {
-            (Some(px), Some(size)) => format!(
-                "{} \u{d7} {}",
-                galata_desk_core::format::price(px),
-                size.normalize()
-            ),
-            (Some(px), None) => galata_desk_core::format::price(px),
-            _ => DASH.to_string(),
-        };
-        v_flex()
-            .id("option-panel")
-            .size_full()
-            .p_4()
-            .gap_2()
-            .child(
-                div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(
-                    terms
-                        .as_ref()
-                        .map_or_else(|| market.ticker().to_string(), |t| t.label()),
-                ),
-            )
-            .child(row("Venue name", market.ticker().to_string()))
-            .child(row(
-                "Price",
-                quote
-                    .price
-                    .map_or_else(dash, galata_desk_core::format::price),
-            ))
-            .child(row(
-                "Mark",
-                quote
-                    .mark
-                    .map_or_else(dash, galata_desk_core::format::price),
-            ))
-            .child(row("Bid", side(quote.bid, quote.bid_size)))
-            .child(row("Ask", side(quote.ask, quote.ask_size)))
-            .child(row(
-                "Implied volatility",
-                quote.iv.map_or_else(dash, vol_text),
-            ))
-            .child(row(
-                "Bid / ask volatility",
-                format!(
-                    "{} / {}",
-                    quote.bid_iv.map_or_else(dash, vol_text),
-                    quote.ask_iv.map_or_else(dash, vol_text)
-                ),
-            ))
-            .child(row("Delta", quote.delta.map_or_else(dash, greek_text)))
-            .child(row(
-                "Gamma",
-                quote.gamma.map_or_else(dash, |g| g.normalize().to_string()),
-            ))
-            .child(row("Vega", quote.vega.map_or_else(dash, greek_text)))
-            .child(row("Theta", quote.theta.map_or_else(dash, greek_text)))
-            .child(row(
-                "Index",
-                quote
-                    .index
-                    .map_or_else(dash, galata_desk_core::format::price),
-            ))
-            .child(row(
-                "Open interest",
-                quote
-                    .open_interest
-                    .map_or_else(dash, |o| o.normalize().to_string()),
-            ))
-            .children(terms.as_ref().map(|t| {
-                row(
-                    if expired { "Expired" } else { "Expires" },
-                    format!(
-                        "{}{}",
-                        expiry_time(t.expiry_micros),
-                        if expired {
-                            String::new()
-                        } else {
-                            format!(" (in {})", time_left(t.expiry_micros))
-                        }
-                    ),
-                )
-            }))
-            .test_support()
-            .into_any_element()
+        option_detail::option_detail(self.model.read(cx), market)
     }
 
     /// The market panel: the selected market's detail on the left, its chart
@@ -1856,6 +1766,9 @@ struct Bar {
     close: Decimal,
     /// What the account bought and sold in this candle.
     fills: CandleFills,
+    /// An option's implied volatility at this candle's close, where the
+    /// venue printed one.
+    iv: Option<Decimal>,
 }
 
 /// The component kit's candlestick chart lays its candles out with these
@@ -2303,8 +2216,17 @@ fn plot_y(value: f64, low: f64, high: f64) -> f32 {
     PLOT_HEIGHT - ratio * (PLOT_HEIGHT - PLOT_TOP_INSET)
 }
 
+/// An option's volatility at the close of the candle opened at `open_ms`,
+/// for the pointer's readout: the point galata-markets gave for that bar.
+fn iv_at(iv: &[Candle], open_ms: u64) -> Option<Decimal> {
+    iv.iter().find(|v| v.open_ms == open_ms).map(|v| v.close)
+}
+
 /// The candlestick chart with what the kit does not draw: a price axis, a
 /// time axis, and a line at the last price.
+/// `iv` is an option's implied volatility, a point per candle at its close,
+/// drawn as a line on its own scale and axis; empty for a perpetual.
+#[allow(clippy::too_many_arguments)]
 fn candle_chart(
     candles: &[Candle],
     last: Option<Decimal>,
@@ -2313,6 +2235,7 @@ fn candle_chart(
     calls: Calls,
     entry: Option<Entry>,
     plot: &PlotPointer,
+    iv: &[Candle],
 ) -> AnyElement {
     let measured = &plot.width;
     plot.times
@@ -2338,11 +2261,16 @@ fn candle_chart(
     // last drawn at; a change draws it again.
     let width = measured.get().map(f32::from);
     let compact = width.is_some_and(|w| w < COMPACT_CHART_WIDTH);
+    let iv_axis = if iv.is_empty() {
+        0.
+    } else {
+        IV_AXIS_WIDTH + 8.
+    };
     let plot_width = width.map(|w| {
         if compact {
             w
         } else {
-            w - PRICE_AXIS_WIDTH - 8.
+            w - PRICE_AXIS_WIDTH - 8. - iv_axis
         }
     });
     let time_labels = plot_width
@@ -2366,6 +2294,7 @@ fn candle_chart(
             low: c.low,
             close: c.close,
             fills: grouped.get(i).cloned().unwrap_or_default(),
+            iv: iv_at(iv, c.open_ms),
         })
         .collect();
     // Where each candle sits across the plot, as a share of its width: the
@@ -2376,6 +2305,11 @@ fn candle_chart(
         .padding_outer(BAND_PADDING_OUTER);
     let half_band = bands.band_width() / 2.;
     let centre = |key: &SharedString| bands.tick(key).map(|start| start + half_band);
+    // An option's volatility at each candle's centre.
+    let iv_points: Vec<(f32, f64)> = bars
+        .iter()
+        .filter_map(|b| Some((centre(&b.key)?, b.iv?.to_f64()?)))
+        .collect();
     let f64_of = |d: Decimal| d.to_f64().unwrap_or_default();
     let low = candles.iter().map(|c| c.low).min().unwrap_or_default();
     let high = candles.iter().map(|c| c.high).max().unwrap_or_default();
@@ -2413,6 +2347,18 @@ fn candle_chart(
                 .child(line("High", b.high))
                 .child(line("Low", b.low))
                 .child(line("Close", b.close))
+                .children(b.iv.map(|v| {
+                    h_flex()
+                        .gap_4()
+                        .justify_between()
+                        .child(div().text_color(Palette::muted()).child("IV"))
+                        .child(
+                            div()
+                                .font_family(MONO)
+                                .text_color(Palette::amber_text())
+                                .child(vol_text(v)),
+                        )
+                }))
                 .children(
                     b.fills
                         .bought
@@ -2637,6 +2583,73 @@ fn candle_chart(
             })
     });
 
+    // An option's volatility: a line across the candles' centres on its own
+    // scale, with that scale's axis beside the prices.
+    let iv_low = iv_points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let iv_high = iv_points
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let iv_line = (iv_points.len() >= 2).then(|| {
+        let points: Vec<(f32, f32)> = iv_points
+            .iter()
+            .map(|&(x, v)| (x, plot_y(v, iv_low, iv_high)))
+            .collect();
+        div()
+            .id("iv-line")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(
+                gpui_kit::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let at = |x: f32, y: f32| {
+                            gpui_kit::point(
+                                bounds.origin.x + bounds.size.width * x,
+                                bounds.origin.y + px(y),
+                            )
+                        };
+                        let mut path = gpui_kit::PathBuilder::stroke(px(1.5));
+                        let mut points = points.iter();
+                        let Some(&(x, y)) = points.next() else {
+                            return;
+                        };
+                        path.move_to(at(x, y));
+                        for &(x, y) in points {
+                            path.line_to(at(x, y));
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, Palette::amber_text().opacity(0.85));
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .aria_label("Implied volatility")
+            .test_support()
+    });
+    let iv_labels: Vec<AnyElement> = if iv_line.is_some() {
+        (0..3)
+            .map(|i| {
+                let value = iv_high - (iv_high - iv_low) * i as f64 / 2.;
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(plot_y(value, iv_low, iv_high) - 7.))
+                    .font_family(MONO)
+                    .text_size(px(11.))
+                    .text_color(Palette::amber_text())
+                    .child(vol_text(Decimal::try_from(value).unwrap_or_default()))
+                    .into_any_element()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let has_iv = iv_line.is_some();
+
     let measure = {
         let measured = measured.clone();
         gpui_kit::canvas(
@@ -2684,6 +2697,8 @@ fn candle_chart(
                         // it bought, an S above the candle where it sold.
                         .children(marks)
                         .children(cursor)
+                        // An option's volatility, over its candles.
+                        .children(iv_line)
                         // The last price, across the plot.
                         .children(last.map(|last| {
                             div()
@@ -2709,6 +2724,18 @@ fn candle_chart(
                             .children(order_tags)
                             .test_support(),
                     )
+                })
+                .when(!compact && has_iv, |row| {
+                    row.child(
+                        div()
+                            .id("chart-iv-axis")
+                            .relative()
+                            .w(px(IV_AXIS_WIDTH))
+                            .h(px(PLOT_HEIGHT))
+                            .flex_shrink_0()
+                            .children(iv_labels)
+                            .test_support(),
+                    )
                 }),
         )
         .child(
@@ -2717,7 +2744,9 @@ fn candle_chart(
                 .min_w_0()
                 .overflow_hidden()
                 .justify_between()
-                .when(!compact, |axis| axis.pr(px(PRICE_AXIS_WIDTH + 8.)))
+                .when(!compact, |axis| {
+                    axis.pr(px(PRICE_AXIS_WIDTH + 8. + iv_axis))
+                })
                 .children(times.map(|t| t.test_support()))
                 .test_support(),
         )
@@ -3015,6 +3044,30 @@ pub(crate) fn time_left(expiry_micros: i64) -> String {
         format!("{h}h {m}m")
     } else {
         format!("{m}m")
+    }
+}
+
+#[cfg(test)]
+mod iv_readout_tests {
+    use super::*;
+
+    #[test]
+    fn the_readout_takes_the_volatility_of_the_candle_under_the_pointer() {
+        let point = |open_ms: u64, close: &str| Candle {
+            open_ms,
+            open: Decimal::ZERO,
+            high: Decimal::ZERO,
+            low: Decimal::ZERO,
+            close: close.parse().unwrap(),
+        };
+        let iv = [point(1_000, "0.52"), point(2_000, "0.55")];
+        assert_eq!(iv_at(&iv, 2_000), Some("0.55".parse().unwrap()));
+        assert_eq!(iv_at(&iv, 3_000), None, "a candle with no point has none");
+        assert_eq!(
+            vol_text("0.55".parse().unwrap()),
+            "55.0%",
+            "shown as a percentage"
+        );
     }
 }
 
