@@ -114,7 +114,10 @@ jobs:
 
       - name: The app runs on both architectures
         run: |
-          lipo -verify_arch arm64 x86_64 "target/bundle/Galata Desk.app/Contents/MacOS/galata-desk"
+          # One architecture per check: lipo takes a second as a file name.
+          for arch in arm64 x86_64; do
+            lipo "target/bundle/Galata Desk.app/Contents/MacOS/galata-desk" -verify_arch "$arch"
+          done
           codesign --verify --deep --strict "target/bundle/Galata Desk.app"
 
       - name: Publish
