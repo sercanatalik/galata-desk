@@ -7,6 +7,7 @@ use galata_desk_core::format as f;
 use galata_desk_core::market::candles::Candle;
 use galata_desk_core::market::feed::{Chart, ChartKey, ChartView, Tile};
 use galata_desk_core::market::fills::{self, CandleFills};
+use galata_desk_core::market::option_positions;
 use galata_desk_core::market::{MarketId, MarketPeriod};
 use galata_desk_core::rust_decimal::Decimal;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -603,6 +604,13 @@ impl ChartPanel {
             .map_or(0, |d| d.as_millis() as u64);
         let window = galata_desk_core::market::option_chart::window(period, now, expiry_ms);
         let candles = chart.as_ref().map(|c| c.candles.as_slice());
+        // The owner's fills in every Derive subaccount, on their candles.
+        let grouped = match (self.model.read(cx).option_trades(market), candles) {
+            (Some(trades), Some(candles)) if !candles.is_empty() => {
+                option_positions::chart_fills(trades, candles, period.interval().millis())
+            }
+            _ => Vec::new(),
+        };
         let begins = candles
             .and_then(|c| c.first())
             .map(|c| c.open_ms)
@@ -619,7 +627,7 @@ impl ChartPanel {
             chart_failed,
             tile,
             candles,
-            &[],
+            &grouped,
             &[],
             Calls {
                 levels: Vec::new(),

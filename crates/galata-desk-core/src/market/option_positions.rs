@@ -256,6 +256,31 @@ pub fn take_fills(fills: &mut BTreeMap<String, Vec<Trade>>, alias: &str, answer:
     }
 }
 
+/// An instrument's fills in every subaccount, grouped into the chart's
+/// candles: what was bought and sold in each.
+pub fn chart_fills(
+    trades: &[Trade],
+    candles: &[super::candles::Candle],
+    interval_ms: u64,
+) -> Vec<super::fills::CandleFills> {
+    use super::fills::{FillSide, Placed, group_by};
+    group_by(
+        trades.iter().map(|t| Placed {
+            side: if t.bought {
+                FillSide::Bought
+            } else {
+                FillSide::Sold
+            },
+            size: t.size,
+            price: t.price,
+            realised: t.realised.unwrap_or_default(),
+            time_ms: t.at_ms,
+        }),
+        candles,
+        interval_ms,
+    )
+}
+
 /// Order every instrument's fills newest first.
 pub fn sort_fills(fills: &mut BTreeMap<String, Vec<Trade>>) {
     for trades in fills.values_mut() {
@@ -494,5 +519,40 @@ mod tests {
             .map(|t| (t.alias.as_str(), t.at_ms))
             .collect();
         assert_eq!(order, [("a", 5), ("b", 3), ("a", 1)]);
+    }
+
+    #[test]
+    fn every_subaccounts_fills_land_on_their_candles() {
+        use super::super::candles::Candle;
+        const H: u64 = 3_600_000;
+        let candle = |open_ms| Candle {
+            open_ms,
+            open: d("1"),
+            high: d("1"),
+            low: d("1"),
+            close: d("1"),
+        };
+        let candles = [candle(0), candle(H), candle(2 * H)];
+        let trade = |alias: &str, bought, size, price, at_ms| Trade {
+            alias: alias.into(),
+            bought,
+            size: d(size),
+            price: d(price),
+            realised: None,
+            at_ms,
+        };
+        let trades = [
+            trade("a", false, "3", "140", H + 10),
+            trade("b", false, "4", "110", H + 20),
+            trade("a", true, "2", "100", 3 * H),
+        ];
+        let grouped = chart_fills(&trades, &candles, H);
+        assert!(grouped[0].is_empty());
+        let sold = grouped[1].sold.as_ref().unwrap();
+        assert_eq!((sold.size, sold.count), (d("7"), 2));
+        assert_eq!(sold.average.round_dp(2), d("122.86"));
+        assert!(grouped[1].bought.is_none());
+        // The forming candle takes everything from its open on.
+        assert_eq!(grouped[2].bought.as_ref().unwrap().size, d("2"));
     }
 }
