@@ -21,7 +21,15 @@ shown is one of Hyperliquid's own public vaults.
 
 ## Quick start
 
-You need macOS and Rust (`rust-toolchain.toml` pins the version).
+Install the latest release (macOS 12 or later, Apple silicon or Intel):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sercanatalik/galata-desk/main/scripts/install.sh | sh
+```
+
+or download the `.dmg` from
+[Releases](https://github.com/sercanatalik/galata-desk/releases). To build
+from source instead, you need Rust (`rust-toolchain.toml` pins the version):
 
 ```sh
 git clone https://github.com/sercanatalik/galata-desk

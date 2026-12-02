@@ -77,7 +77,28 @@ open "target/bundle/Galata Desk.app"
 ```
 
 The bundle is signed ad hoc, which is enough to run it on the machine that
-built it.
+built it. `--universal` builds it for Apple silicon and Intel, and
+`--package` also writes the release's `.zip`, `.dmg` and `SHA256SUMS`.
+
+## A release
+
+Set the version in the root `Cargo.toml`, merge it, then tag that commit:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The **Release** workflow builds the universal app on macOS and attaches the
+`.dmg`, the `.zip` and `SHA256SUMS` to the tag's GitHub release, creating the
+release with notes from the merged pull requests. A tag that does not match
+the version is refused. To build an existing tag again, run the workflow by
+hand with that tag.
+
+With a Developer ID certificate and an Apple ID in the repository's secrets
+(listed at the top of `.github/workflows/release.yml`), the app is signed and
+notarised, and opens without a Gatekeeper prompt. Without them it is signed
+ad hoc: `scripts/install.sh` installs it without a prompt, and a browser
+download needs **Open Anyway** once.
 
 ## This site
 
