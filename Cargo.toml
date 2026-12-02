@@ -6,7 +6,7 @@ members = ["crates/galata-desk-core", "crates/galata-desk"]
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/sercanatalik/galata-desk"
-version = "0.1.0"
+version = "0.2.0"
 
 [workspace.dependencies]
 galata-desk-core = { path = "crates/galata-desk-core" }
