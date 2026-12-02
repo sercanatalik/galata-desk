@@ -7,12 +7,15 @@
 
 [![MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE-MIT)
 [![macOS](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](#quick-start)
+[![Release](https://img.shields.io/github/v/release/sercanatalik/galata-desk)](https://github.com/sercanatalik/galata-desk/releases/latest)
 
 **A native macOS desktop for one Hyperliquid account: portfolio, markets,
 funding and history, with orders and positions you can manage from the same
 window.**
 
-> **Status: 0.x, macOS only.** Documentation: [the book, in `docs/`](docs/src/SUMMARY.md).
+> **Status: 0.x, macOS only** (macOS 12 or later, Apple silicon and Intel).
+> Documentation: [the book, in `docs/`](docs/src/SUMMARY.md), also at
+> [sercanatalik.github.io/galata-desk](https://sercanatalik.github.io/galata-desk/).
 
 ![Markets in fullscreen: a workspace of linked panels](assets/screenshots/workspace.png)
 
@@ -27,8 +30,9 @@ Install the latest release (macOS 12 or later, Apple silicon or Intel):
 curl -fsSL https://raw.githubusercontent.com/sercanatalik/galata-desk/main/scripts/install.sh | sh
 ```
 
-or download the `.dmg` from
-[Releases](https://github.com/sercanatalik/galata-desk/releases). To build
+Run it again to update. Or download the `.dmg` from the
+[latest release](https://github.com/sercanatalik/galata-desk/releases/latest),
+open it and drag **Galata Desk** to Applications. To build
 from source instead, you need Rust (`rust-toolchain.toml` pins the version):
 
 ```sh
