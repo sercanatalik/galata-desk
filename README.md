@@ -9,9 +9,15 @@
 [![macOS](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](#quick-start)
 [![Release](https://img.shields.io/github/v/release/sercanatalik/galata-desk)](https://github.com/sercanatalik/galata-desk/releases/latest)
 
-**A native macOS desktop for one Hyperliquid account: portfolio, markets,
-funding and history, with orders and positions you can manage from the same
-window.**
+**A native macOS multi-venue aggregator: your Hyperliquid account and your
+Derive options in one desk, with the whole book's risk across venues.**
+
+Portfolio, markets, funding and history for Hyperliquid, with orders and
+positions you manage from the same window. Derive options watched alongside,
+with their charts, greeks and your positions summed over every subaccount.
+Risk for the whole book, every venue, as
+[galata-markets](https://github.com/sercanatalik/galata-datawatch) serves it.
+Live trading is on Hyperliquid only; everything from other venues is read only.
 
 > **Status: 0.x, macOS only** (macOS 12 or later, Apple silicon and Intel).
 > Documentation: [the book, in `docs/`](docs/src/SUMMARY.md), also at
@@ -43,6 +49,31 @@ cargo run -p galata-desk
 
 Press **Connect wallet**, pick a wallet in the page that opens and sign the
 message. It is not a transaction and grants no permission to trade.
+
+## Derive options
+
+With [galata-markets](https://github.com/sercanatalik/galata-datawatch) set in
+**Settings**, the watchlist also follows options on
+[Derive](https://derive.xyz). They are watched here, never traded: no panel
+offers an order control for an option, and the order ticket never takes one.
+
+- **Add one** from **+ Add market**: an underlying, an expiry, then a strike's
+  call or put. Its tile shows the price, mark, implied volatility, delta and
+  time left; an expired one stays, greyed, until you remove it.
+- **Detail**: bid and ask with sizes, implied volatilities, the greeks as
+  Derive prints them, the underlying's index, open interest and expiry.
+- **Chart**: the mark as candles with the implied volatility as a line on its
+  own axis, at 3m, 7D or 30D, the newest candle following the live mark. Your
+  trades from the last 31 days are marked **B** and **S** on their candles.
+  History begins where galata-markets started recording the option.
+- **Position**, read only, summed over every Derive subaccount the
+  galata-markets token can read: size, unrealised PNL as a share of premium
+  or cost, average entry, break-even at expiry, moneyness, delta in percent
+  and in USD, gamma, vega and theta, margin for a short, the split by
+  subaccount, recent trades and resting orders. It needs a token with account
+  access, and says so without one.
+
+More in [Markets › Options in the workspace](docs/src/markets.md#options-in-the-workspace).
 
 ## Trading safeguards
 
