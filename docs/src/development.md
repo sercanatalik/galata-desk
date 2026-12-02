@@ -105,5 +105,5 @@ download needs **Open Anyway** once.
 The docs are an [mdBook](https://rust-lang.github.io/mdBook/) in `docs/`,
 built with the landing page into `site/_build` by `site/build.sh`; pass
 `--serve` to preview the book. Every push to `main` builds the site in
-GitHub Actions. It is not published: GitHub Pages is off for the repository,
-and `site/README.md` says how to turn it on.
+GitHub Actions; running the Pages workflow by hand publishes it at
+<https://sercanatalik.github.io/galata-desk/>.

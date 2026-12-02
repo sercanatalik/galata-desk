@@ -1,7 +1,8 @@
 # The site
 
-A landing page, with the book under it at `/docs/`. It is built and checked
-on every push but not published: GitHub Pages is off for the repository.
+A landing page, with the book under it at `/docs/`, published at
+<https://sercanatalik.github.io/galata-desk/>. It is built and checked on
+every push; it is published when the Pages workflow is run by hand.
 
 | File | What it is |
 |---|---|

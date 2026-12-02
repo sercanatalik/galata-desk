@@ -54,6 +54,8 @@ h3 { font-weight: 600; font-size: 19px; letter-spacing: -0.01em; margin: 0 0 8px
 /* A grid column shrinks below its content, so one long line cannot widen the page. */
 .hero-top > *, .row > *, .safeguards > *, .cards > * { min-width: 0; }
 .terminal small { display: block; margin-top: 8px; color: var(--muted); font-family: var(--sans); font-size: 13px; }
+.terminal small a { color: var(--brand); }
+.terminal small code { font-family: var(--mono); }
 .shot { display: block; margin-top: 40px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
 .caption { color: var(--muted); font-size: 14px; margin: 10px 0 0; }
 
@@ -128,15 +130,13 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
           <h1>A native macOS desktop for one Hyperliquid account.</h1>
           <p class="lead">Portfolio, markets, funding and history, with orders and positions you can manage from the same window.</p>
           <div class="buttons">
-            <a class="button primary" href="docs/getting-started.html">Get started</a>
-            <a class="button secondary" href="https://github.com/sercanatalik/galata-desk">Source on GitHub</a>
+            <a class="button primary" href="https://github.com/sercanatalik/galata-desk/releases/latest">Download for macOS</a>
+            <a class="button secondary" href="docs/getting-started.html">Get started</a>
           </div>
         </div>
-        <div class="terminal" aria-label="Quick start">
-          <div><span class="prompt">$ </span>git clone https://github.com/sercanatalik/galata-desk</div>
-          <div><span class="prompt">$ </span>cd galata-desk</div>
-          <div><span class="prompt">$ </span>cargo run -p galata-desk</div>
-          <small>You need macOS and Rust.</small>
+        <div class="terminal" aria-label="Install">
+          <div><span class="prompt">$ </span>curl -fsSL https://raw.githubusercontent.com/sercanatalik/galata-desk/main/scripts/install.sh | sh</div>
+          <small>Installs the latest release in Applications, checked against its checksums. Run it again to update. Or download the <code>.dmg</code> from <a href="https://github.com/sercanatalik/galata-desk/releases/latest">the latest release</a>, or <a href="docs/getting-started.html#build-and-run-from-source">build from source</a>.</small>
         </div>
       </div>
       <a class="shot" href="assets/screenshots/workspace.png"><img src="assets/screenshots/workspace.png" width="2960" height="1920" alt="Markets in fullscreen: a workspace of linked panels: watchlist, market detail, position, charts at three periods and a blotter"></a>
@@ -145,7 +145,7 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
   </div>
 
   <div class="notice">
-    <div class="wrap"><p><strong>Status: 0.x, macOS only.</strong> It runs from source, built with Cargo as above.</p></div>
+    <div class="wrap"><p><strong>Status: 0.x, macOS only.</strong> macOS 12 or later, on Apple silicon and Intel Macs.</p></div>
   </div>
 
   <section id="sections">
@@ -166,6 +166,7 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
         <div>
           <h3>Markets</h3>
           <p>A heatmap of up to 40 watched markets. Selecting one shows its details, a candlestick chart with your fills and entry price, and a position panel with PNL, last trade, open orders and alerts.</p>
+          <p>With galata-markets, Derive options are watched too: their mark as candles with an implied-volatility line, your trades marked on them, and your position, read only.</p>
           <a class="more" href="docs/markets.html">Markets in the docs →</a>
         </div>
       </div>
