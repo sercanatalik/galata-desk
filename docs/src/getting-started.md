@@ -1,6 +1,26 @@
 # Getting started
 
-## Build and run
+## Install
+
+Galata Desk runs on macOS 12 or later, on Apple silicon and Intel Macs. Each
+[release](https://github.com/sercanatalik/galata-desk/releases) carries the
+app. Install the latest with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sercanatalik/galata-desk/main/scripts/install.sh | sh
+```
+
+It checks the download against the release's checksums and puts
+**Galata Desk** in Applications. Run it again to update; your settings and
+keys are kept. `GALATA_DESK_VERSION=0.2.0` before `sh` installs that version
+instead.
+
+Or download the `.dmg` from the release, open it and drag **Galata Desk** to
+Applications. Unless the release is notarised, macOS stops the first launch
+of a downloaded app: open **System Settings › Privacy & Security** and choose
+**Open Anyway**. The install script's copy is not stopped.
+
+## Build and run from source
 
 You need macOS and Rust. `rust-toolchain.toml` pins the version, and `rustup`
 installs it for you.

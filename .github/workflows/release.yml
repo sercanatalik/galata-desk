@@ -1,0 +1,129 @@
+# A release: the macOS app, built for Apple silicon and Intel in one bundle,
+# attached to the tag's GitHub release.
+#
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# The tag must match the workspace version in Cargo.toml. The release gets:
+#
+#   galata-desk-<version>-macos.dmg   open, drag to Applications
+#   galata-desk-<version>-macos.zip   what scripts/install.sh installs
+#   SHA256SUMS
+#
+# Signing: with the secrets below set, the app is signed with a Developer ID
+# and notarised, so it opens without a Gatekeeper prompt. Without them it is
+# signed ad hoc; scripts/install.sh installs it without a prompt, and a
+# browser download needs approving once in System Settings > Privacy &
+# Security.
+#
+#   MACOS_CERTIFICATE           base64 of a Developer ID Application .p12
+#   MACOS_CERTIFICATE_PASSWORD  its password
+#   MACOS_SIGN_IDENTITY         "Developer ID Application: Name (TEAMID)"
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarytool
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag to build and release, such as v0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  # Secrets cannot be read in a step's condition; whether they are set can.
+  HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
+  HAS_NOTARY: ${{ secrets.APPLE_ID != '' }}
+
+jobs:
+  macos:
+    name: Build and publish the macOS app
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: The tag matches the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match Cargo.toml version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        if: env.HAS_CERTIFICATE == 'true'
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 16)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          echo "GALATA_SIGN_IDENTITY=$MACOS_SIGN_IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Build the app
+        run: ./scripts/bundle-macos.sh --universal --package
+
+      - name: Notarise
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        if: env.HAS_CERTIFICATE == 'true' && env.HAS_NOTARY == 'true'
+        run: |
+          dmg="target/bundle/galata-desk-$VERSION-macos.dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler staple "target/bundle/Galata Desk.app"
+          # The zip again, from the stapled app, and the sums of both.
+          zip="target/bundle/galata-desk-$VERSION-macos.zip"
+          rm -f "$zip"
+          ditto -c -k --sequesterRsrc --keepParent "target/bundle/Galata Desk.app" "$zip"
+          (cd target/bundle && shasum -a 256 "$(basename "$zip")" "$(basename "$dmg")" > SHA256SUMS)
+
+      - name: The app runs on both architectures
+        run: |
+          lipo -verify_arch arm64 x86_64 "target/bundle/Galata Desk.app/Contents/MacOS/galata-desk"
+          codesign --verify --deep --strict "target/bundle/Galata Desk.app"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files="target/bundle/galata-desk-$VERSION-macos.dmg target/bundle/galata-desk-$VERSION-macos.zip target/bundle/SHA256SUMS"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" $files --title "galata-desk $VERSION" --generate-notes
+          fi
