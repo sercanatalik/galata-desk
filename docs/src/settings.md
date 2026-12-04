@@ -18,8 +18,8 @@
   be `https://`. The token is kept in the Keychain and never shown again.
   **Test connection** says whether the watcher answers and which accounts it
   watches. **Watched accounts** lists the accounts galata-markets serves the
-  watcher, by venue and alias, such as `hyperliquid main` and `derive-xyz
-  owner_s3`: choose **Every account**, which includes one added later, or
+  watcher, by venue and alias, such as `hyperliquid example` and `derive-xyz
+  example_s1`: choose **Every account**, which includes one added later, or
   some of them, and **Save accounts**. The desk never sends the watcher an
   address.
 - **galata-markets**: its address and the desk's token (galata-markets'

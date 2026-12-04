@@ -30,6 +30,23 @@ perpetuals, an option's detail and its mark candles with implied volatility,
 and a Hyperliquid position and chart. The account shown is one of
 Hyperliquid's own public vaults.
 
+## What it does
+
+Each section reads one source. The desk works on its own for a Hyperliquid
+account, and does more once it is connected to the rest of Galata.
+
+| Section | Shows | Reads |
+|---|---|---|
+| [Portfolio](docs/src/portfolio.md) | account value, breakdown, PNL chart, positions | Hyperliquid |
+| [Markets](docs/src/markets.md) | the watchlist, market detail, charts, the order ticket; Derive options beside perpetuals | Hyperliquid; Derive options and the shared watchlist from galata-markets |
+| [Funding](docs/src/funding.md) | the funding the account pays and earns | Hyperliquid |
+| [History](docs/src/history.md) | fills, orders, funding, transfers | Hyperliquid |
+| [Trading](docs/src/trading.md) | place, amend, cancel, close; take-profit and stop-loss | Hyperliquid, signed with your API wallet key |
+| [Risk](docs/src/risk.md) | the whole book's VaR, gross, factors and limits, across every venue | galata-markets (galata-risk) |
+| [Paper trading](docs/src/paper.md) | a paper account in the same panels, marked PAPER | galata-markets (galata-paper) |
+| [Strategies](docs/src/strategies.md) | an account's PnL, positions and exposure, grouped by strategy | galata-markets |
+| [Watcher](docs/src/watcher.md) | what galata-watcher alerts on: call levels, stop alerts, near liquidation | galata-watcher's API |
+
 ## Quick start
 
 Install the latest release (macOS 12 or later, Apple silicon or Intel):
@@ -86,18 +103,45 @@ More in [Markets › Options in the workspace](docs/src/markets.md#options-in-th
   network, the key and that the key is an approved API wallet of the account.
 - Position closes are reduce-only. The app never retries an order on its own.
 
+## Part of Galata
+
+galata-desk is the trading screen of
+[Galata](https://github.com/sercanatalik/galata-datawatch#galata-at-a-glance),
+a Rust framework for algorithmic trading. It trades Hyperliquid directly, and
+reads everything else from the two Galata services it can connect to:
+
+```text
+                      +------------------+
+   Hyperliquid <----- |   galata-desk    | -----> galata-watcher's API
+   (read; orders      +------------------+        (what it alerts on)
+    you confirm)               |
+                               v
+                         galata-markets    <-- galata-datawatch: the record,
+                         (a token in            risk, paper accounts,
+                          Settings)             strategies, the watchlist
+```
+
+- **galata-markets** ([galata-datawatch](https://github.com/sercanatalik/galata-datawatch))
+  is optional. It adds Derive options, the shared watchlist, the book's risk,
+  paper accounts and strategies, using the desk's own token. The desk never
+  connects to the bus or to a venue other than Hyperliquid.
+- **[galata-watcher](https://github.com/sercanatalik/galata-watcher)** is
+  optional too. The desk edits what it alerts on, and never sends an alert
+  itself.
+- **[galata-controlroom](https://github.com/sercanatalik/galata-controlroom)**
+  is the other screen: it runs the algos. The desk doesn't control them.
+
+Every Galata repository is listed in
+[galata-datawatch's README](https://github.com/sercanatalik/galata-datawatch#the-repositories).
+
 ## In the book
 
-[Portfolio](docs/src/portfolio.md) · [Markets](docs/src/markets.md) · [Funding](docs/src/funding.md) ·
+[Getting started](docs/src/getting-started.md) · [Portfolio](docs/src/portfolio.md) ·
+[Markets](docs/src/markets.md) · [Funding](docs/src/funding.md) ·
 [History](docs/src/history.md) · [Risk](docs/src/risk.md) · [Watcher](docs/src/watcher.md) ·
-[Trading](docs/src/trading.md) · [Settings and storage](docs/src/settings.md) ·
+[Trading](docs/src/trading.md) · [Paper trading](docs/src/paper.md) ·
+[Strategies](docs/src/strategies.md) · [Settings and storage](docs/src/settings.md) ·
 [Development](docs/src/development.md) · [Not built yet](docs/src/roadmap.md)
-
-Part of the Galata trading framework, alongside
-[galata-datawatch](https://github.com/sercanatalik/galata-datawatch),
-[galata-tower](https://github.com/sercanatalik/galata-tower),
-[galata-vault](https://github.com/sercanatalik/galata-vault) and
-[galata-watcher](https://github.com/sercanatalik/galata-watcher). It depends on none of them.
 
 ## Licence
 
