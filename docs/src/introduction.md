@@ -2,9 +2,14 @@
 
 <img src="images/logo.svg" alt="" width="72" align="right">
 
-**A native macOS desktop for one Hyperliquid account: its portfolio, the
-markets it trades and the funding it pays, with orders and positions you can
-manage from the same window.**
+**A native macOS multi-venue desk: your Hyperliquid account and your Derive
+options in one window, with the whole book's risk across venues.**
+
+Portfolio, markets, funding and history for Hyperliquid, with orders and
+positions you manage from the same window. With galata-markets connected,
+Derive options are watched alongside, and the book's risk, paper accounts and
+strategies have sections of their own. Live trading is on Hyperliquid only;
+everything from other venues is read only.
 
 You prove you own an address by signing a message in your browser wallet.
 From then on the app reads public data. It signs nothing unless you save an
@@ -26,13 +31,22 @@ cancel them, close positions, and set their take-profit and stop-loss.
 
 ## Part of Galata
 
-Galata is a Rust trading framework. Its siblings record market data
-([galata-datawatch](https://github.com/sercanatalik/galata-datawatch)), watch
-that record ([galata-tower](https://github.com/sercanatalik/galata-tower)),
-keep its secrets ([galata-vault](https://github.com/sercanatalik/galata-vault))
-and send alerts while the desk is closed
-([galata-watcher](https://github.com/sercanatalik/galata-watcher)).
-galata-desk depends on none of them.
+Galata is a Rust framework for algorithmic trading. The desk trades
+Hyperliquid directly, and reads the rest of Galata from two services, both
+optional:
+
+- **galata-markets**, in
+  [galata-datawatch](https://github.com/sercanatalik/galata-datawatch): Derive
+  options, the shared watchlist, the book's [risk](risk.md),
+  [paper accounts](paper.md) and [strategies](strategies.md);
+- **[galata-watcher](https://github.com/sercanatalik/galata-watcher)**: the
+  Telegram alerts sent while the desk is closed, edited in
+  [Watcher](watcher.md).
+
+The algos are run from another screen,
+[galata-controlroom](https://github.com/sercanatalik/galata-controlroom).
+Every Galata repository is listed in
+[galata-datawatch's README](https://github.com/sercanatalik/galata-datawatch#the-repositories).
 
 The source is on [GitHub](https://github.com/sercanatalik/galata-desk), under
 the MIT licence.
