@@ -36,7 +36,7 @@ fn account(venue: &str, alias: &str) -> GalataAccount {
 }
 
 fn main_account() -> GalataAccount {
-    account("hyperliquid", "main")
+    account("hyperliquid", "acct")
 }
 
 /// What the stand-ins were asked, and what they answer.
@@ -59,7 +59,7 @@ fn real(asked: &Rc<Asked>, linked: Option<GalataAccount>) -> Real {
                 name: None,
             },
             RealAccount {
-                account: account("derive-xyz", "main_s1"),
+                account: account("derive-xyz", "acct_s1"),
                 name: Some("Options".into()),
             },
         ],
@@ -202,7 +202,7 @@ fn a_derive_subaccount_is_shown_in_the_tab_only(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(window.into(), |_, _, cx| {
         let v = view.read(cx);
-        assert_eq!(v.strategy_account(), Some(account("derive-xyz", "main_s1")));
+        assert_eq!(v.strategy_account(), Some(account("derive-xyz", "acct_s1")));
         // Read again for it: nothing of the linked account's is kept.
         assert!(v.strategies().is_none());
         // The ticket's strategies stay the linked account's.
@@ -674,7 +674,7 @@ fn the_wallet_is_linked_in_settings_and_its_strategies_follow(cx: &mut TestAppCo
                         name: None,
                     },
                     RealAccount {
-                        account: account("derive-xyz", "main_s1"),
+                        account: account("derive-xyz", "acct_s1"),
                         name: Some("Options".into()),
                     },
                 ]),

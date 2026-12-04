@@ -648,7 +648,7 @@ mod tests {
     fn main_account() -> GalataAccount {
         GalataAccount {
             venue: "hyperliquid".into(),
-            alias: "main".into(),
+            alias: "acct".into(),
         }
     }
 
@@ -668,7 +668,7 @@ mod tests {
         // Changed, and removed.
         let derive = GalataAccount {
             venue: "derive-xyz".into(),
-            alias: "main_s1".into(),
+            alias: "acct_s1".into(),
         };
         store.save_link(&address, &derive).unwrap();
         assert_eq!(store.link(&address), Some(derive));

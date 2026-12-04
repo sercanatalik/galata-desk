@@ -34,7 +34,7 @@ pub const URL: &str = "http://127.0.0.1:8790";
 pub const TOKEN: &str = "watcher-token-SECRET-42";
 
 /// The configuration recorded from the real watcher: one fired and one
-/// armed level, stop alerts off, watching `hyperliquid main`.
+/// armed level, stop alerts off, watching `hyperliquid acct`.
 pub fn recorded_config() -> WatcherConfig {
     let mut config: WatcherConfig = serde_json::from_str(include_str!(
         "../../../galata-desk-core/tests/fixtures/watcher/config.json"
@@ -326,7 +326,7 @@ fn test_connection_reports_each_outcome(cx: &mut TestAppContext) {
     let cases: Vec<(crate::watcher_link::TestAnswer, &str, bool)> = vec![
         (
             Ok((health(Some(now - 40_000)), Ok(recorded_config()), None)),
-            "Connected. Watching hyperliquid main on mainnet, configuration version 1, last checked 40 s ago.",
+            "Connected. Watching hyperliquid acct on mainnet, configuration version 1, last checked 40 s ago.",
             false,
         ),
         (
@@ -335,7 +335,7 @@ fn test_connection_reports_each_outcome(cx: &mut TestAppContext) {
                 Ok(every.clone()),
                 Some(listing()),
             )),
-            "Connected. Watching every account (derive-xyz owner_s3, hyperliquid main) on mainnet, configuration version 1, last checked 40 s ago.",
+            "Connected. Watching every account (derive-xyz purse_s3, hyperliquid acct) on mainnet, configuration version 1, last checked 40 s ago.",
             false,
         ),
         (
@@ -390,8 +390,8 @@ fn listing() -> Accounts {
     };
     Accounts {
         accounts: vec![
-            listed("derive-xyz", "owner_s3", false),
-            listed("hyperliquid", "main", true),
+            listed("derive-xyz", "purse_s3", false),
+            listed("hyperliquid", "acct", true),
         ],
     }
 }
@@ -444,15 +444,15 @@ fn the_accounts_listed_are_chosen_by_venue_and_alias_and_no_address_is_sent(
             (
                 false,
                 vec![
-                    ("derive-xyz owner_s3".into(), false),
-                    ("hyperliquid main".into(), true)
+                    ("derive-xyz purse_s3".into(), false),
+                    ("hyperliquid acct".into(), true)
                 ]
             ),
             "the recorded configuration watches main"
         );
     });
 
-    // Choose owner_s3 as well, and save.
+    // Choose purse_s3 as well, and save.
     click(cx, window, ("watch-account", 0usize));
     click(cx, window, "save-accounts");
     cx.update(|cx| {
@@ -461,8 +461,8 @@ fn the_accounts_listed_are_chosen_by_venue_and_alias_and_no_address_is_sent(
         assert_eq!(
             saved[0].accounts,
             Some(vec![
-                WatchedAccount::new("derive-xyz", "owner_s3"),
-                WatchedAccount::new("hyperliquid", "main")
+                WatchedAccount::new("derive-xyz", "purse_s3"),
+                WatchedAccount::new("hyperliquid", "acct")
             ])
         );
         let sent = serde_json::to_string(&saved[0]).unwrap();
@@ -478,7 +478,7 @@ fn the_accounts_listed_are_chosen_by_venue_and_alias_and_no_address_is_sent(
         assert_eq!(
             settings.read(cx).watcher_message(),
             Some((
-                "Saved. The watcher watches derive-xyz owner_s3, hyperliquid main.".into(),
+                "Saved. The watcher watches derive-xyz purse_s3, hyperliquid acct.".into(),
                 false
             ))
         );
@@ -519,8 +519,8 @@ fn an_unchanged_or_empty_choice_cannot_be_saved(cx: &mut TestAppContext) {
         assert_eq!(
             settings.read(cx).accounts_shown(cx).1,
             vec![
-                ("derive-xyz owner_s3".into(), false),
-                ("hyperliquid main".into(), false)
+                ("derive-xyz purse_s3".into(), false),
+                ("hyperliquid acct".into(), false)
             ]
         )
     });

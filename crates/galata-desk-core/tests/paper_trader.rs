@@ -298,13 +298,13 @@ async fn the_paper_feed_reads_the_strategies_with_the_account() {
 fn main_account() -> galata_desk_core::store::GalataAccount {
     galata_desk_core::store::GalataAccount {
         venue: "hyperliquid".into(),
-        alias: "main".into(),
+        alias: "acct".into(),
     }
 }
 
 /// galata-markets' answer for a real account over 7D, as its live test reads
 /// one: synthetic figures.
-const REAL: &str = r#"{"venue":"hyperliquid","alias":"main","epoch":null,
+const REAL: &str = r#"{"venue":"hyperliquid","alias":"acct","epoch":null,
   "history_from":1793000000000000,"period":"7d","total_includes_unrealised":false,
   "computed_at":1795000000000000,"position":12,"openings_unknown":["HYPE/USDC"],
   "unresolved_pairs":["@200"],"strategies":[
@@ -316,32 +316,32 @@ const REAL: &str = r#"{"venue":"hyperliquid","alias":"main","epoch":null,
 #[tokio::test]
 async fn a_real_accounts_strategies_are_read_moved_and_renamed() {
     let (url, seen) = markets(|method, path| match (method, path) {
-        ("GET", "/v1/strategies/hyperliquid/main?period=7d") => (200, REAL.into()),
-        ("GET", "/v1/strategies/hyperliquid/main/opening?period=all") => (
+        ("GET", "/v1/strategies/hyperliquid/acct?period=7d") => (200, REAL.into()),
+        ("GET", "/v1/strategies/hyperliquid/acct/opening?period=all") => (
             200,
             r#"{"strategy":"opening","computed_at":1,"instruments":[{"ticker":"xyz:TSLA",
               "leg":"perp","size":"2","entry":null,"entry_unknown":true,"opening":"2",
               "realised":null,"fees":"0","funding":"0","stale":false,"exposure":{},"unvalued":[]}]}"#
                 .into(),
         ),
-        ("GET", "/v1/strategies/hyperliquid/main/opening/fills?ticker=xyz%3ATSLA") => (
+        ("GET", "/v1/strategies/hyperliquid/acct/opening/fills?ticker=xyz%3ATSLA") => (
             200,
             r#"{"rows":[{"order_id":"opening:xyz:TSLA","ticker":"xyz:TSLA","side":"bid",
               "size":"2","price":null,"fee":"0","at_micros":1}]}"#
                 .into(),
         ),
-        ("POST", "/v1/strategies/hyperliquid/main/move") => {
+        ("POST", "/v1/strategies/hyperliquid/acct/move") => {
             (200, r#"{"strategy":"trend","moved":["501","502"],"not_moved":[]}"#.into())
         }
-        ("PUT", "/v1/strategies/hyperliquid/main/openings/xyz%3ATSLA") => {
+        ("PUT", "/v1/strategies/hyperliquid/acct/openings/xyz%3ATSLA") => {
             (200, r#"{"ticker":"xyz:TSLA","strategy":"equities","from":"opening"}"#.into())
         }
-        ("POST", "/v1/strategies/hyperliquid/main/rename") => (
+        ("POST", "/v1/strategies/hyperliquid/acct/rename") => (
             409,
             r#"{"strategy":"trend","moved":["501"],"not_moved":[{"order_id":"502","why":"changed"}]}"#
                 .into(),
         ),
-        ("GET", "/v1/strategies/hyperliquid/main/orders/501/history") => (
+        ("GET", "/v1/strategies/hyperliquid/acct/orders/501/history") => (
             200,
             r#"{"order_id":"501","changes":[{"strategy":"trend","from":"hyperliquid","by":"controlboard","at":5}]}"#
                 .into(),
@@ -408,7 +408,7 @@ async fn a_real_accounts_strategies_are_read_moved_and_renamed() {
     assert!(
         seen.lock()
             .unwrap()
-            .contains(&"PUT /v1/strategies/hyperliquid/main/openings/xyz%3ATSLA".to_string())
+            .contains(&"PUT /v1/strategies/hyperliquid/acct/openings/xyz%3ATSLA".to_string())
     );
 }
 
@@ -467,8 +467,8 @@ async fn linking_and_storing_a_strategy_never_send_the_wallets_address() {
         if path == "/v1/accounts" {
             (
                 200,
-                r#"{"accounts":[{"venue":"hyperliquid","alias":"main","name":null},
-                  {"venue":"derive-xyz","alias":"main_s1","name":"Options"},
+                r#"{"accounts":[{"venue":"hyperliquid","alias":"acct","name":null},
+                  {"venue":"derive-xyz","alias":"acct_s1","name":"Options"},
                   {"venue":"paper","alias":"alpha","paper":true}]}"#
                     .into(),
             )
@@ -484,7 +484,7 @@ async fn linking_and_storing_a_strategy_never_send_the_wallets_address() {
     let accounts = client.real_accounts().await.unwrap();
     assert_eq!(
         accounts.iter().map(|a| a.label()).collect::<Vec<_>>(),
-        ["hyperliquid/main", "Options (derive-xyz/main_s1)"]
+        ["hyperliquid/acct", "Options (derive-xyz/acct_s1)"]
     );
     let cid = galata_desk_core::trade::ClientId::fresh().hex();
     client

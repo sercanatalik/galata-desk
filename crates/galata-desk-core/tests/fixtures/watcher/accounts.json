@@ -2,7 +2,7 @@
   "accounts": [
     {
       "venue": "derive-xyz",
-      "alias": "owner_s3",
+      "alias": "purse_s3",
       "kinds": {
         "margin_state": 1795130940000000
       },
@@ -10,7 +10,7 @@
     },
     {
       "venue": "hyperliquid",
-      "alias": "main",
+      "alias": "acct",
       "kinds": {
         "fills": 1795130940000000,
         "positions": 1795130940000000

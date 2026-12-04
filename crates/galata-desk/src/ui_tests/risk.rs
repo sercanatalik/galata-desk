@@ -59,8 +59,8 @@ fn schema_2() -> BookRisk {
             "legs": [{{"venue": "derive-xyz", "account": "s1", "instrument": "ETH-PERP", "leg": "perp", "units": 1.0, "usd": 2000.0}},
                      {{"venue": "derive-xyz", "account": "s1", "instrument": "ETH-20261225-2000-C", "leg": "option", "units": -0.8, "usd": -1600.0}}]}},
           {{"factor": "HYPE", "spot_usd": 4000.0, "perp_usd": 2000.0, "options_usd": 0.0, "net_usd": 6000.0,
-            "legs": [{{"venue": "hyperliquid", "account": "main", "instrument": "HYPE", "leg": "spot", "units": 100.0, "usd": 4000.0}},
-                     {{"venue": "hyperliquid", "account": "main", "instrument": "HYPE", "leg": "perp", "units": 50.0, "usd": 2000.0}}]}}],
+            "legs": [{{"venue": "hyperliquid", "account": "acct", "instrument": "HYPE", "leg": "spot", "units": 100.0, "usd": 4000.0}},
+                     {{"venue": "hyperliquid", "account": "acct", "instrument": "HYPE", "leg": "perp", "units": 50.0, "usd": 2000.0}}]}}],
         "options": {{"gamma_loss_99_usd": 195.0, "vega_loss_usd": 300.0, "vega_shock_points": 5.0,
           "underlyings": [{{"factor": "ETH", "gamma": -0.02, "vega": -60.0, "gamma_loss_99_usd": 195.0, "vega_loss_usd": 300.0}}],
           "unmeasured": []}},
@@ -326,13 +326,13 @@ fn spot_and_perpetual_on_one_ticker_show_each_leg_and_the_net(cx: &mut TestAppCo
         );
         assert!(
             d.legs
-                .contains(&"HYPE hyperliquid/main HYPE spot +$4,000".to_string()),
+                .contains(&"HYPE hyperliquid/acct HYPE spot +$4,000".to_string()),
             "{:?}",
             d.legs
         );
         assert!(
             d.legs
-                .contains(&"HYPE hyperliquid/main HYPE perp +$2,000".to_string())
+                .contains(&"HYPE hyperliquid/acct HYPE perp +$2,000".to_string())
         );
         assert_eq!(d.stablecoins, vec!["derive-xyz/s1 USDC 5,000"]);
         assert!(d.not_measured.is_empty());
