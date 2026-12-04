@@ -85,7 +85,7 @@ impl std::fmt::Display for WatchedAccount {
 
 impl WatcherConfig {
     /// What the watcher watches, as a person reads it: `every account`, or
-    /// `hyperliquid main, derive-xyz owner_s3`.
+    /// `hyperliquid acct, derive-xyz purse_s3`.
     pub fn watched(&self) -> String {
         match &self.accounts {
             None => "every account".into(),

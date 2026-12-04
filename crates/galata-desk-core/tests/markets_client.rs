@@ -228,7 +228,7 @@ fn put_now(alias: &str, amount: &str, entry: &str, value: &str, upnl: &str) -> S
 }
 
 const ACCOUNTS: &str = r#"{"stream_reached":true,"accounts":[
-    {"venue":"hyperliquid","alias":"main","name":null,"paper":false,"kinds":{}},
+    {"venue":"hyperliquid","alias":"acct","name":null,"paper":false,"kinds":{}},
     {"venue":"derive-xyz","alias":"alpha_s1","name":null,"paper":false,"kinds":{}},
     {"venue":"derive-xyz","alias":"beta_s3","name":null,"paper":false,"kinds":{}},
     {"venue":"derive-xyz","alias":"gamma_s2","name":null,"paper":false,"kinds":{}}]}"#;

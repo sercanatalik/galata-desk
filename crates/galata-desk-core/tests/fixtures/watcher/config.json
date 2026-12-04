@@ -2,7 +2,7 @@
   "accounts": [
     {
       "venue": "hyperliquid",
-      "alias": "main"
+      "alias": "acct"
     }
   ],
   "digest": {

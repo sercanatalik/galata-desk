@@ -190,8 +190,8 @@ async fn the_accounts_are_listed_by_venue_and_alias_with_whether_each_is_watched
     assert_eq!(
         names,
         [
-            ("derive-xyz owner_s3".to_string(), false),
-            ("hyperliquid main".to_string(), true)
+            ("derive-xyz purse_s3".to_string(), false),
+            ("hyperliquid acct".to_string(), true)
         ]
     );
     let asked = fake
@@ -213,7 +213,7 @@ async fn the_accounts_are_listed_by_venue_and_alias_with_whether_each_is_watched
 async fn the_recorded_configuration_names_accounts_and_never_an_address() {
     let config: galata_desk_core::watcher::WatcherConfig =
         serde_json::from_value(watcher_fake::fixture("config.json")).unwrap();
-    assert_eq!(config.watched(), "hyperliquid main");
+    assert_eq!(config.watched(), "hyperliquid acct");
     let all = galata_desk_core::watcher::WatcherConfig {
         accounts: None,
         ..config.clone()
