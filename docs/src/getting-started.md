@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/sercanatalik/galata-desk/main/scrip
 
 It checks the download against the release's checksums and puts
 **Galata Desk** in Applications. Run it again to update; your settings and
-keys are kept. `GALATA_DESK_VERSION=0.2.0` before `sh` installs that version
+keys are kept. `GALATA_DESK_VERSION=1.0.0` before `sh` installs that version
 instead.
 
 Or download the `.dmg` from the release, open it and drag **Galata Desk** to
