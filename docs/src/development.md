@@ -90,7 +90,7 @@ built it. `--universal` builds it for Apple silicon and Intel, and
 Set the version in the root `Cargo.toml`, merge it, then tag that commit:
 
 ```sh
-git tag v0.2.0 && git push origin v0.2.0
+git tag v1.0.0 && git push origin v1.0.0
 ```
 
 The **Release** workflow builds the universal app on macOS and attaches the
