@@ -148,7 +148,8 @@ from an explore session with the owner.
 
 Needs: S1, S2. Change name: `admit-desk-by-tailnet-login`.
 
-- [ ] **A1. Propose the change.**
+- [x] **A1. Propose the change.**
+  - 2026-12-11: proposed as `admit-desk-by-tailnet-login` (proposal, design, tasks, four spec deltas); it validates. New capability `tailnet-admission`; `host-service-addressing`, `market-data-access` and `shared-account-orders` modified. It needs `add-exec-shared-accounts` archived first. Decisions added for review: the host's own account is the boundary and a deploy check holds that a container cannot reach the listener; `desk` may halt and not resume; galata-markets forwards the desk's watcher and voice requests; the token port's health answer is unchanged.
   - Capabilities touched: `market-data-access`, `host-service-addressing`, `account-data-access`, `service-health`; a new capability for tailnet admission.
   - Requirements to write:
     - A Tailscale-admitted address beside the token port; token clients (algos, watcher, risk, mcp) are unchanged.
