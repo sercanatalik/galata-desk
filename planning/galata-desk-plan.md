@@ -161,7 +161,8 @@ Needs: S1, S2. Change name: `admit-desk-by-tailnet-login`.
 
 Independent of A. Change name: `add-exec-protective-orders`.
 
-- [ ] **B1. Propose the change.**
+- [x] **B1. Propose the change.**
+  - 2026-12-11: proposed as `add-exec-protective-orders` (proposal, design, tasks, three spec deltas); it validates. New capability `protective-orders`; `shared-account-orders` and `execution-gateway` modified. It needs `add-exec-shared-accounts` archived first (its tasks are all done). Decision added for review: an order whose kind the venue's listing does not state is cancelled, not left.
   - Capabilities touched: `execution-gateway`, the shared-account orders capability from `add-exec-shared-accounts`, `algo-pretrade-checks` if it shares the handler.
   - Requirements to write:
     - `POST .../orders` admits trigger kinds (take-profit, stop-loss) from a granted person client on a shared account; an algo client is still refused.
