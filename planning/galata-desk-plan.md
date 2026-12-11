@@ -160,11 +160,14 @@ Needs: S1, S2. Change name: `admit-desk-by-tailnet-login`.
     - A route that tells an admitted client where this environment's watcher and voice service answer, or that proxies them.
     - The S2 outcome: how a same-host caller is treated.
   - Read first: `crates/galata-markets/src/access.rs`, `exec_client.rs`, galata-mcp's `src/admit.rs` and `tests/admission.rs`.
-- [ ] **A2. OWNER: review the proposal.**
-- [ ] **A3. Apply: admission and the `desk` client** (needs A2).
+- [x] **A2. OWNER: review the proposal.** Approved 2026-12-11.
+- [x] **A3. Apply: admission and the `desk` client** (needs A2).
+  - 2026-12-11: done on branch `admit-desk-by-tailnet-login` of galata-datawatch, with the read of accounts, halt state and limits. Deployed to the development host and tested live through Tailscale Serve; the deploy check passes there. Not pushed.
   - Tests: admitted login, refused login, no identity header, tagged node, header spoofed on the token port.
   - A test holds the grant list and the wire's order-client list the same.
 - [ ] **A4. Apply: `/health` environment statement and the watcher/voice lookup.**
+  - 2026-12-11: the environment statement is done and live on development. The watcher and voice forwarding is not started: it waits on the owner's choice between forwarding and a Serve entry per service.
+  - Seen on development: it states that it trades real accounts, because its configuration still declares execution accounts though no execution service runs there. The owner decides whether that declaration stays.
 - [ ] **A5. Configuration and docs:** `config/datawatch.toml` comments, deploy notes, the launcher guard that checks the tailnet is up.
 - [ ] **A6. OWNER: deploy to development, then production, markets and exec together.**
 
