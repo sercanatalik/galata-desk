@@ -172,6 +172,7 @@ Needs: S1, S2. Change name: `admit-desk-by-tailnet-login`.
 
 Independent of A. Change name: `add-exec-protective-orders`.
 
+- 2026-12-11: `add-exec-shared-accounts` is archived at the owner's word, so `shared-account-orders` is in the main specs and changes A and B modify what is there. One of its rewrites (the reconciliation rule) was older than the main spec and was refreshed from it before archiving, keeping only its scoping to algo accounts.
 - [x] **B1. Propose the change.**
   - 2026-12-11: proposed as `add-exec-protective-orders` (proposal, design, tasks, three spec deltas); it validates. New capability `protective-orders`; `shared-account-orders` and `execution-gateway` modified. It needs `add-exec-shared-accounts` archived first (its tasks are all done). Decision added for review: an order whose kind the venue's listing does not state is cancelled, not left.
   - Capabilities touched: `execution-gateway`, the shared-account orders capability from `add-exec-shared-accounts`, `algo-pretrade-checks` if it shares the handler.
