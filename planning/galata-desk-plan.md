@@ -106,9 +106,22 @@ from an explore session with the owner.
   - Question: does a request from an algo runner container to the host's tailnet name reach Serve as the owner's login?
   - Why it matters: if yes, an algo runner would gain the desk's real-order rights.
   - Finding needed: yes or no, on the development host. Record the header names seen, not their values.
-- [ ] **S3. Reading Tailscale state from a macOS app.**
+- [x] **S3. Reading Tailscale state from a macOS app.**
   - Question: how does the desk learn "signed in or not, as whom, which peers are online"? Local API, the CLI inside the app bundle, or another way; App Store build versus standalone build.
   - Finding needed: one method that works on both hosts, and its failure modes (stopped, signed out).
+  - 2026-12-11, finding (development host, read-only):
+    - **Method: run the CLI inside the Tailscale app bundle** (`/Applications/Tailscale.app/Contents/MacOS/Tailscale status --json`), falling back to a `tailscale` on the path. It answered in about 20 ms here. The desk is not sandboxed, so it may run it.
+    - **One call gives everything the Connect screen needs:**
+      - `BackendState`: `Running`, or a state that means stopped or needs login;
+      - `Self.UserID` looked up in `User` gives the login name;
+      - each `Peer` has its DNS name, `Online`, owner `UserID` and OS;
+      - `MagicDNSSuffix` gives the tailnet's name suffix, so no name is configured in the desk;
+      - `Health` lists Tailscale's own warnings.
+    - **Discovery:** for each online peer, and this host itself, ask `/health` at the agreed port and keep the ones that answer as galata-markets. Peers owned by another user can be skipped before asking.
+    - **Failure modes to word separately:** no Tailscale app found; the command fails or times out; `BackendState` not `Running` (stopped); needs login (signed out); running with no peer answering.
+    - **Why not the local API directly:** the installed build here is the standalone one. Its local API needs a port and a proof file under `/Library/Tailscale`; the file is readable by root and the admin group only, and the App Store build keeps its equivalents elsewhere. The CLI hides that difference.
+    - **Not checked:** the production host's Tailscale build. If it is the App Store build, the same bundle path and command should apply; confirm with S1b.
+    - **Poll, do not stream:** call it when the Connect screen opens and every few seconds while it is shown; once an environment is chosen, galata-markets' own answers say whether the connection lives.
 - [ ] **S4. Latency through galata-markets.**
   - Question: how old are prices and order acknowledgements at the desk compared with the venue's own stream?
   - Finding needed: measured ages on development, and whether the ticket's 5% market-order bound still makes sense.
