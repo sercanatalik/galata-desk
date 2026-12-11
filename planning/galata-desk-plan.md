@@ -188,7 +188,8 @@ Independent of A. Change name: `add-exec-protective-orders`.
 Needs: A deployed to development for C3 onward; B deployed to development for C7. Change name: `merge-controlroom-into-desk`.
 
 - [ ] **C0. OWNER: land or park the open Squawk changes** (`add-voice-notes`, `add-squawk-private-desk`, `add-squawk-public-feed`).
-- [ ] **C1. Propose the change.**
+- [x] **C1. Propose the change.**
+  - 2026-12-11: proposed as `merge-controlroom-into-desk` (proposal, design, tasks, seven spec deltas); it validates. New capabilities `desk-connection` and `desk-data-source`; `order-actions` rewritten for orders through galata-markets; `wallet-account-connection` and `paper-desk` removed whole; key, network and token requirements removed from `app-settings` and `controlroom-app`. `controlroom-algos` and `controlroom-algo-settings` keep their names until the Algos redesign. Each section's own spec is left for its D change. Its first task group is an audit of every figure against a galata-markets route, before code moves.
   - Specs to rename or fold: `controlroom-app`, `controlroom-algos`, `controlroom-algo-settings`.
   - Specs to rewrite: `order-actions` (no signing key; orders through exec), `wallet-account-connection` (removed), `app-settings`, `paper-desk` (per the open decision).
   - New requirements: connection by Tailscale, discovery, environment switch, the environment shown on every screen and in every confirmation.
