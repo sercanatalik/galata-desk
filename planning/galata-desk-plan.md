@@ -122,9 +122,17 @@ from an explore session with the owner.
     - **Why not the local API directly:** the installed build here is the standalone one. Its local API needs a port and a proof file under `/Library/Tailscale`; the file is readable by root and the admin group only, and the App Store build keeps its equivalents elsewhere. The CLI hides that difference.
     - **Not checked:** the production host's Tailscale build. If it is the App Store build, the same bundle path and command should apply; confirm with S1b.
     - **Poll, do not stream:** call it when the Connect screen opens and every few seconds while it is shown; once an environment is chosen, galata-markets' own answers say whether the connection lives.
-- [ ] **S4. Latency through galata-markets.**
+- [x] **S4. Latency through galata-markets.**
   - Question: how old are prices and order acknowledgements at the desk compared with the venue's own stream?
   - Finding needed: measured ages on development, and whether the ticket's 5% market-order bound still makes sense.
+  - 2026-12-11, finding (read-only, through galata-mcp's price read; two samples of three perpetuals, so indicative, not a distribution):
+    - **Mid and mark:** stamped 75 ms and 110 ms before a clock read taken alongside the answer. Under a second in both samples.
+    - **Top of book:** stamped about 0.4 s earlier than the mid in the same answer, so roughly half a second old.
+    - **Against the venue:** the venue's public mid, read about a quarter of a second later, differed by about one basis point on one of the three and matched to the tick on another.
+    - **What the stamp means was not checked.** If it is the time capture received the message, the venue-to-capture leg is not in these figures.
+    - **The 5% market-order bound still makes sense:** a price under a second old is far inside it. The exec route also checks its own price band against the newest mid.
+    - **Order acknowledgements were not measured:** that needs an order placed. Measure it in B6, on testnet, from request to the status the strategy window states.
+    - **Design consequence:** the ticket and tiles should show a price's age only when it passes a threshold (a few seconds), not always.
 
 ## 5. Change A: admit the desk by tailnet login (galata-datawatch)
 
@@ -171,6 +179,7 @@ Independent of A. Change name: `add-exec-protective-orders`.
 - [ ] **B5. Apply: start cancel, guard and halt skip protective orders; status counts them.**
   - Tests: a restart with one limit and one stop resting cancels the limit only; the same for the guard and for a halt; an algo account still loses everything.
 - [ ] **B6. Testnet proof:** place, amend, trigger and cancel a stop on a testnet shared account; restart exec in between.
+  - Also measure, for S4: the time from an order request to the status the strategy window states.
 - [ ] **B7. OWNER: deploy, markets and exec together; halt test on production.**
 
 ## 7. Change C: the merged desk (this repository)
