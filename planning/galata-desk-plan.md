@@ -102,10 +102,20 @@ from an explore session with the owner.
     - **Option worth designing in A1:** publish the admitted listener as a Unix domain socket (the container runtime has `--publish-socket`, and Serve accepts `unix:` targets), with file permissions limiting who can connect. Not tested.
     - **Also seen:** Serve has `--accept-app-caps`, which forwards Tailscale app capabilities to the server. That is the route to per-device grants if they are ever wanted.
 - [ ] **S1b. OWNER: confirm the same arrangement on the production host** (its container runtime and Tailscale build differ from development's and were not looked at).
-- [ ] **S2. What login does a container's request arrive with?**
+- [x] **S2. What login does a container's request arrive with?**
   - Question: does a request from an algo runner container to the host's tailnet name reach Serve as the owner's login?
   - Why it matters: if yes, an algo runner would gain the desk's real-order rights.
   - Finding needed: yes or no, on the development host. Record the header names seen, not their values.
+  - 2026-12-11, finding (development host; one temporary Serve port and a throwaway listener, both removed afterwards):
+    - **No. A container on the host did not reach Serve at all.** From a throwaway container on the default container network, a connection to the host's tailnet name timed out on every Serve port: the temporary one and the two that already exist. The listener behind Serve recorded no request from the container, in two tries.
+    - **The same container did reach the host's raw tailnet ports** (the bus, galata-markets, the voice service). So the container can reach the host's tailnet address; it is Serve's ports alone it cannot open.
+    - **From the Mac itself, through Serve, the request arrived with the owner's login.** Header names seen: `Tailscale-User-Login`, `Tailscale-User-Name`, `Tailscale-User-Profile-Pic`, `Tailscale-Headers-Info`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`. The listener saw every request come from loopback.
+    - **A request straight to the loopback listener carried no Tailscale header**, and the container could not open the loopback listener by the gateway address or by the tailnet name.
+    - **What this does and does not settle:**
+      - An algo runner in a container does not gain the desk's rights through Serve on this host, as things stand.
+      - That is how this Tailscale build (standalone, 1.104) and this container network behave, not something either promises. Change A must hold it with a test that runs on each deploy, and must not rely on it alone.
+      - A process on the Mac itself, outside a container, reaches Serve as the owner, and reaches the loopback listener directly, where it could write the login header itself (spike S1). Change A still has to close that, or state that the Mac account is the boundary.
+      - Not checked: the production host (covered by S1b), a container on another network, a container that runs Tailscale itself.
 - [x] **S3. Reading Tailscale state from a macOS app.**
   - Question: how does the desk learn "signed in or not, as whom, which peers are online"? Local API, the CLI inside the app bundle, or another way; App Store build versus standalone build.
   - Finding needed: one method that works on both hosts, and its failure modes (stopped, signed out).
