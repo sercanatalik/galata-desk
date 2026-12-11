@@ -205,7 +205,7 @@ Needs: A deployed to development for C3 onward; B deployed to development for C7
   - Specs to rename or fold: `controlroom-app`, `controlroom-algos`, `controlroom-algo-settings`.
   - Specs to rewrite: `order-actions` (no signing key; orders through exec), `wallet-account-connection` (removed), `app-settings`, `paper-desk` (per the open decision).
   - New requirements: connection by Tailscale, discovery, environment switch, the environment shown on every screen and in every confirmation.
-  - 2026-12-11: the change's audit (its task 1.1) is done and written into its design: most of Portfolio, Funding and History is already served. Eleven gaps, each with a proposed outcome awaiting the owner. The one that blocks the ticket: galata-markets does not state, as a read, a login's limits, which accounts are shared or algo, or which are halted. Proposed as an addition to change A.
+  - 2026-12-11: the change's audit (its task 1.1) is done and written into its design: most of Portfolio, Funding and History is already served. Eleven gaps, each with a proposed outcome awaiting the owner. The one that blocks the ticket: galata-markets does not state, as a read, a login's limits, which accounts are shared or algo, or which are halted. Added to change A on 2026-12-11 as a read for any client granted real orders.
 - [ ] **C2. OWNER: review the proposal.**
 - [ ] **C3. Connection** (needs A6 on development, S3).
   - Read Tailscale state; list online peers; ask each for `/health`; list the environments.
