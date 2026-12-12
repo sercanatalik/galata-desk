@@ -19,6 +19,7 @@ pub mod markets;
 pub mod model;
 pub mod network;
 pub mod paper;
+pub mod records;
 pub mod risk;
 pub mod secrets;
 pub mod squawk;

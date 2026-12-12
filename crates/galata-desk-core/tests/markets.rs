@@ -104,7 +104,7 @@ async fn the_accounts_their_state_now_and_their_history_are_read() {
         .account_history("hyperliquid", "acct", "funding_payments", 0, 100)
         .await
         .unwrap();
-    assert_eq!(funding.rows[0]["amount"], "-0.12");
+    assert_eq!(funding.rows[0]["usdc"], "-0.12");
 
     // The paper accounts, for the Algos section.
     let paper = client.paper_accounts().await.unwrap();

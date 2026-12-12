@@ -21,6 +21,7 @@ use crate::funding::Funding;
 use crate::history::History;
 use crate::markets::Markets;
 use crate::portfolio::{Portfolio, PortfolioEvent};
+use crate::records::Records;
 use crate::risk::Risk;
 use crate::settings::{Settings, SettingsEvent};
 use crate::squawk::Squawk;
@@ -86,6 +87,8 @@ enum Stage {
         account: Entity<Portfolio>,
         /// The environment's Markets, read from its galata-markets.
         markets: Entity<Markets>,
+        /// What the book's accounts did: trades, orders, funding, transfers.
+        records: Entity<Records>,
         /// The environment's algos, read for as long as it is open.
         algos: Entity<Algos>,
         /// Squawk lives as long as the environment is open, so its clips
@@ -107,6 +110,8 @@ pub enum Room {
     /// The whole book: every real account.
     Portfolio,
     Markets,
+    /// What the book's accounts did.
+    History,
     Algos,
     Squawk,
 }
@@ -117,6 +122,7 @@ impl Room {
         match self {
             Room::Portfolio => "Portfolio",
             Room::Markets => "Markets",
+            Room::History => "History",
             Room::Algos => "Algos",
             Room::Squawk => "Squawk",
         }
@@ -225,7 +231,10 @@ impl Desk {
         use galata_desk_core::markets::Address;
         let state = std::env::var("GALATA_DESK_SHOT_STATE").unwrap_or_default();
         let has = |key: &str| state.split(',').any(|kv| kv == key);
-        if !has("demo") && !has("squawk=1") && !has("book=1") && !has("markets=1") {
+        if !["demo", "squawk=1", "book=1", "markets=1", "history=1"]
+            .into_iter()
+            .any(has)
+        {
             return;
         }
         let real = has("real=1");
@@ -244,6 +253,11 @@ impl Desk {
         );
         if has("markets=1") {
             self.show_room(Room::Markets, cx);
+        } else if has("history=1") {
+            self.show_room(Room::History, cx);
+            if let Stage::Open { records, .. } = &self.stage {
+                records.update(cx, |view, cx| view.stage_for_shot(cx));
+            }
         } else if has("book=1") {
             if let Stage::Open { book, .. } = &self.stage {
                 book.update(cx, |view, cx| view.stage_for_shot(cx));
@@ -307,6 +321,7 @@ impl Desk {
             let (held, client) = (held.clone(), environment.read(cx).client());
             cx.new(|cx| Markets::new(held, Some(client), window, cx))
         };
+        let records = cx.new(|cx| Records::new(client.clone(), window, cx));
         let algos = cx.new(|cx| Algos::new(client.clone(), window, cx));
         let name = environment.read(cx).name();
         let squawk = cx.new(|cx| Squawk::new(player(), client, name, cx));
@@ -316,6 +331,7 @@ impl Desk {
             book,
             account: held,
             markets,
+            records,
             algos,
             squawk,
             // An environment opens on its book.
@@ -340,13 +356,15 @@ impl Desk {
         }
         // A paper account has no venue history: History reads the connected
         // wallet's, so it is not offered beside one.
-        let mut sections = vec![Section::Portfolio, Section::Markets, Section::Funding];
-        // An open environment has its own Markets, which reads its
-        // galata-markets: the wallet's is not offered beside it.
-        if matches!(self.stage, Stage::Open { .. }) {
-            sections.retain(|s| *s != Section::Markets);
+        // An open environment has its own Markets and History, which read
+        // its galata-markets: the wallet's are not offered beside them.
+        let open = matches!(self.stage, Stage::Open { .. });
+        let mut sections = vec![Section::Portfolio];
+        if !open {
+            sections.push(Section::Markets);
         }
-        if self.paper_shown.is_none() {
+        sections.push(Section::Funding);
+        if self.paper_shown.is_none() && !open {
             sections.push(Section::History);
         }
         sections.push(Section::Risk);
@@ -364,12 +382,12 @@ impl Desk {
         }
     }
 
-    /// The top bar's tab at `ix` was chosen: the book and Markets first,
-    /// then the wallet's sections (one tab for the wallet while none is
+    /// The top bar's tab at `ix` was chosen: the book, Markets and History
+    /// first, then the wallet's sections (one tab for the wallet while none is
     /// connected), then Algos and Squawk.
     pub(crate) fn show_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = ix.checked_sub(2) else {
-            return self.show_room([Room::Portfolio, Room::Markets][ix], cx);
+        let Some(ix) = ix.checked_sub(3) else {
+            return self.show_room([Room::Portfolio, Room::Markets, Room::History][ix], cx);
         };
         let wallet = self.wallet_sections();
         let first_room = wallet.len().max(1);
@@ -1296,6 +1314,7 @@ impl Render for Desk {
                 book,
                 account,
                 markets,
+                records,
                 algos,
                 squawk,
                 room,
@@ -1305,8 +1324,11 @@ impl Render for Desk {
                 // The book is the environment's Portfolio. The wallet's own
                 // portfolio, which still reads the venue, is named apart
                 // from it until that path is removed.
-                let mut names: Vec<&'static str> =
-                    vec![Room::Portfolio.name(), Room::Markets.name()];
+                let mut names: Vec<&'static str> = vec![
+                    Room::Portfolio.name(),
+                    Room::Markets.name(),
+                    Room::History.name(),
+                ];
                 match wallet.is_empty() {
                     true => names.push("Wallet"),
                     false => names.extend(wallet.iter().map(|s| match s {
@@ -1319,12 +1341,13 @@ impl Render for Desk {
                 let chosen = match (room, &self.screen) {
                     (Some(Room::Portfolio), _) => 0,
                     (Some(Room::Markets), _) => 1,
+                    (Some(Room::History), _) => 2,
                     (Some(Room::Algos), _) => first_room,
                     (Some(Room::Squawk), _) => first_room + 1,
                     (None, Screen::Connected { section, .. }) => {
-                        2 + wallet.iter().position(|s| s == section).unwrap_or(0)
+                        3 + wallet.iter().position(|s| s == section).unwrap_or(0)
                     }
-                    (None, Screen::Connect(_)) => 2,
+                    (None, Screen::Connect(_)) => 3,
                 };
                 let tabs = TabBar::new("sections")
                     .segmented()
@@ -1343,6 +1366,7 @@ impl Render for Desk {
                                 markets.update(cx, |view, cx| view.status(cx)),
                                 String::new(),
                             ),
+                            Room::History => (records.read(cx).status_mark(), String::new()),
                             _ => (algos.read(cx).status(), algos.read(cx).last_read()),
                         };
                         let voice = squawk.read(cx).status();
@@ -1375,6 +1399,7 @@ impl Render for Desk {
                                         .map(|dialog| deferred(dialog).with_priority(3)),
                                 )
                                 .into_any_element(),
+                            Room::History => records.clone().into_any_element(),
                             Room::Algos => algos.clone().into_any_element(),
                             Room::Squawk => squawk.clone().into_any_element(),
                         };
@@ -1437,6 +1462,14 @@ impl Desk {
     pub fn environment_markets(&self) -> Entity<Markets> {
         match &self.stage {
             Stage::Open { markets, .. } => markets.clone(),
+            _ => panic!("no environment is open"),
+        }
+    }
+
+    /// History of the open environment.
+    pub fn records_view(&self) -> Entity<Records> {
+        match &self.stage {
+            Stage::Open { records, .. } => records.clone(),
             _ => panic!("no environment is open"),
         }
     }

@@ -305,7 +305,9 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
         _ if !world.admits => refuse(401, "this login is not admitted"),
         ("GET", ["v1", "accounts"]) => said(200, accounts()),
         ("GET", ["v1", "accounts", venue, alias, "now"]) => said(200, now(venue, alias)),
-        ("GET", ["v1", "accounts", venue, alias, kind]) => said(200, history(venue, alias, kind)),
+        ("GET", ["v1", "accounts", venue, alias, kind]) => {
+            said(200, history(venue, alias, kind, &query))
+        }
         ("GET", ["v1", "prices"]) => said(200, prices(&query)),
         ("GET", ["v1", "candles"]) => said(200, candles(&query)),
         ("GET", ["v1", "instruments"]) => said(200, instruments(&query)),
@@ -506,7 +508,7 @@ fn now(venue: &str, alias: &str) -> Value {
     }})
 }
 
-fn history(venue: &str, alias: &str, kind: &str) -> Value {
+fn history(venue: &str, alias: &str, kind: &str, query: &BTreeMap<String, String>) -> Value {
     let rows = match kind {
         "fills" => vec![row(
             venue,
@@ -522,8 +524,54 @@ fn history(venue: &str, alias: &str, kind: &str) -> Value {
             alias,
             Some("BTC"),
             85,
-            json!({"amount": "-0.12", "rate": "0.0000125"}),
+            json!({"usdc": "-0.12", "size": "0.05", "rate": "0.0000125", "samples": null}),
         )],
+        // The second account has no order updates and no ledger updates.
+        "order_updates" if alias == "acct" => vec![
+            row(
+                venue,
+                alias,
+                Some("BTC"),
+                70,
+                json!({
+                    "side": "bid", "order_id": "501", "order_type": "limit", "size": "0.05",
+                    "remaining": "0.05", "limit_price": "99000", "trigger_price": null,
+                    "reduce_only": false, "status": "open"}),
+            ),
+            row(
+                venue,
+                alias,
+                Some("BTC"),
+                80,
+                json!({
+                    "side": "bid", "order_id": "501", "order_type": "limit", "size": "0.05",
+                    "remaining": "0", "limit_price": "99000", "trigger_price": null,
+                    "reduce_only": false, "status": "filled"}),
+            ),
+        ],
+        "ledger_updates" if alias == "acct" => vec![
+            row(
+                venue,
+                alias,
+                None,
+                30,
+                json!({
+                    "update_kind": "deposit", "effect_known": true, "effect_usdc": "1000",
+                    "counterparty_kind": null, "counterparty": null, "token": null,
+                    "amount": "1000", "fee": null, "direction": "in"}),
+            ),
+            // One whose effect on margin is not known.
+            row(
+                venue,
+                alias,
+                None,
+                60,
+                json!({
+                    "update_kind": "send", "effect_known": false, "effect_usdc": null,
+                    "counterparty_kind": "fingerprint", "counterparty": "fp-1",
+                    "token": "TKNA", "amount": "5", "fee": "0.01", "direction": null}),
+            ),
+        ],
         // Value and PnL since the account's start, and one point of a
         // window that restarts, stating the same moment.
         "pnl_history" => {
@@ -554,6 +602,15 @@ fn history(venue: &str, alias: &str, kind: &str) -> Value {
         }
         _ => vec![],
     };
+    // Only the rows inside the window asked for, as galata-markets answers.
+    let bound = |name: &str| query.get(name).and_then(|v| v.parse::<i64>().ok());
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .filter(|r| {
+            let at = r["at_micros"].as_i64().unwrap_or_default();
+            bound("from").is_none_or(|from| at >= from) && bound("to").is_none_or(|to| at < to)
+        })
+        .collect();
     json!({"venue": venue, "alias": alias, "kind": kind, "from": 0, "to": 100,
            "bound_micros": 90, "position": 9, "rows": rows})
 }

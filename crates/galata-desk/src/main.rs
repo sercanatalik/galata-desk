@@ -17,6 +17,7 @@ mod market_tile;
 mod markets;
 mod player;
 mod portfolio;
+mod records;
 mod risk;
 mod settings;
 #[cfg(feature = "shot")]

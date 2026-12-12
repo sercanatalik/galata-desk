@@ -4828,6 +4828,7 @@ mod markets_through;
 mod option_workspace;
 mod paper;
 mod real_strategies;
+mod records;
 mod risk;
 mod shared_watchlist;
 mod squawk;
