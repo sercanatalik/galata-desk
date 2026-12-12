@@ -2067,6 +2067,7 @@ const NVDA: Asset = Asset {
 /// A resting limit order.
 fn a_limit(oid: u64, market: &str, side: Side, size: &str, price: &str) -> OrderRow {
     OrderRow {
+        client_id: None,
         account: None,
         placed_ms: 1_794_900_000_000 + oid,
         market: market.into(),
@@ -4825,6 +4826,7 @@ fn the_ticket_offers_the_quick_sizes_chosen_in_settings(cx: &mut TestAppContext)
 mod algos;
 mod book;
 mod book_funding;
+mod book_orders;
 mod choosing;
 mod environment;
 mod markets_through;

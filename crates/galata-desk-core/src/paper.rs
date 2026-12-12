@@ -314,6 +314,7 @@ pub fn holdings_of(now: &Value, ids: &PaperIds) -> (Holdings, Vec<OrderRow>) {
 fn order_row(row: &Value, ids: &PaperIds) -> OrderRow {
     let kind = text(row, "order_type").unwrap_or("limit");
     OrderRow {
+        client_id: None,
         account: None,
         placed_ms: row["placed_micros"]
             .as_i64()

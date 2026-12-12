@@ -5,7 +5,9 @@
 use std::time::Duration;
 
 use galata_desk_core::markets::exec::NewOrder;
-use galata_desk_core::markets::hand::{self, Answered, HandOrder, Placed, Refuser};
+use galata_desk_core::markets::hand::{
+    self, Act, Acted, Answered, Change, HandOrder, Placed, Refuser,
+};
 use galata_desk_core::markets::{Address, Client};
 use galata_desk_core::standin::StandIn;
 
@@ -136,4 +138,68 @@ async fn a_markets_size_step_and_mid_are_read_from_galata_markets() {
         hand::mid(&lab.client(), "hyperliquid", "NONE").await,
         Ok(None)
     );
+}
+
+fn to(id: &str, act: Act) -> Change {
+    Change {
+        venue: "hyperliquid".into(),
+        alias: "acct".into(),
+        id: id.into(),
+        act,
+    }
+}
+
+#[tokio::test]
+async fn an_order_of_the_desks_is_amended_and_cancelled_by_its_id() {
+    let lab = StandIn::start("lab").await;
+    let client = lab.client();
+    hand::place(&client, &order("id-one", "90000"), &QUICK).await;
+
+    // The price changes; the size, left out, is kept.
+    let amended = hand::change(
+        &client,
+        &to(
+            "id-one",
+            Act::Amend {
+                price: Some("89500".into()),
+                size: None,
+            },
+        ),
+        &QUICK,
+    )
+    .await;
+    assert_eq!(amended, Acted::Done);
+    let now = client.order("hyperliquid", "acct", "id-one").await.unwrap();
+    assert_eq!(
+        (now.price.as_deref(), now.size.as_deref()),
+        (Some("89500"), Some("0.01"))
+    );
+    let sent = lab.writes();
+    let patch = sent.iter().find(|w| w.method == "PATCH").unwrap();
+    assert_eq!(patch.path, "/v1/exec/hyperliquid/acct/orders/id-one");
+    assert_eq!(patch.body, Some(serde_json::json!({"price": "89500"})));
+
+    assert_eq!(
+        hand::change(&client, &to("id-one", Act::Cancel), &QUICK).await,
+        Acted::Done
+    );
+    assert_eq!(lab.order_status("id-one").as_deref(), Some("cancelled"));
+
+    // Cancelled already: galata-markets refuses, and says why.
+    assert_eq!(
+        hand::change(&client, &to("id-one", Act::Cancel), &QUICK).await,
+        Acted::Refused {
+            by: Refuser::Markets,
+            reason: "the order is cancelled".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_change_with_no_answer_is_unknown_once_the_order_cannot_be_read_either() {
+    let nowhere = Client::new(Address::on_this_mac(9));
+    assert!(matches!(
+        hand::change(&nowhere, &to("id-one", Act::Cancel), &QUICK).await,
+        Acted::Unknown(_)
+    ));
 }

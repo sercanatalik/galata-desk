@@ -148,6 +148,10 @@ pub fn account_rows(
     }
     for (order, row) in orders.iter_mut().zip(rows(now, "orders")) {
         order.account = Some(account.clone());
+        order.client_id = row["client_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
         // The type in the venue's own words: `Limit`, `Take Profit Market`.
         if let Some(kind) = row["order_type"].as_str().filter(|k| !k.is_empty()) {
             let mut letters = kind.chars();

@@ -10,7 +10,7 @@ use std::time::Duration;
 use rust_decimal::Decimal;
 
 use super::data::Instrument;
-use super::exec::{NewOrder, Outcome};
+use super::exec::{NewOrder, OpenOrder, Outcome};
 use super::{Client, MarketsError, OrderLimits};
 use crate::trade::assets::Asset;
 
@@ -218,6 +218,176 @@ pub async fn mid(client: &Client, venue: &str, ticker: &str) -> Result<Option<De
     }))
 }
 
+/// Who placed an open order (design D7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whose {
+    /// The desk's login, through galata-markets: `id` is what it is
+    /// cancelled and amended by.
+    Desk { id: String },
+    /// An algo, by its name; by its number where the registry names none.
+    Algo(String),
+    /// Neither: placed at the venue, outside galata.
+    Outside,
+}
+
+impl Whose {
+    /// As the orders list says it.
+    pub fn words(&self) -> String {
+        match self {
+            Whose::Desk { .. } => "the desk".into(),
+            Whose::Algo(name) => name.clone(),
+            Whose::Outside => "placed outside galata".into(),
+        }
+    }
+}
+
+/// The number of the algo whose mark a venue client id carries: `ga`, then
+/// the number, in its first four bytes. `None` for any other id.
+pub fn algo_number(client_id: &str) -> Option<u16> {
+    let hex = client_id.strip_prefix("0x")?;
+    if hex.len() != 32 || !hex.is_ascii() || !hex[..4].eq_ignore_ascii_case("6761") {
+        return None;
+    }
+    u16::from_str_radix(&hex[4..8], 16).ok().filter(|n| *n != 0)
+}
+
+/// Whose an open order of an account is: the desk's own where the
+/// execution route lists it, an algo's where its client id bears an algo's
+/// mark, and otherwise placed outside galata.
+pub fn whose(client_id: Option<&str>, own: &[OpenOrder], algos: &[(u16, String)]) -> Whose {
+    let Some(client_id) = client_id else {
+        return Whose::Outside;
+    };
+    if let Some(mine) = own.iter().find(|o| o.cloid.eq_ignore_ascii_case(client_id)) {
+        return Whose::Desk {
+            id: mine
+                .client_order_id
+                .clone()
+                .unwrap_or_else(|| mine.cloid.clone()),
+        };
+    }
+    match algo_number(client_id) {
+        Some(number) => Whose::Algo(
+            algos
+                .iter()
+                .find(|(n, _)| *n == number)
+                .map_or_else(|| format!("algo {number}"), |(_, name)| name.clone()),
+        ),
+        None => Whose::Outside,
+    }
+}
+
+/// A cancel or an amendment to send, for one order of the desk's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    Cancel,
+    /// The new price, the new size, or both: what is left out is kept.
+    Amend {
+        price: Option<String>,
+        size: Option<String>,
+    },
+}
+
+/// One order of the desk's own, and what to do to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub venue: String,
+    pub alias: String,
+    /// The order's id, as [`Whose::Desk`] gives it.
+    pub id: String,
+    pub act: Act,
+}
+
+/// What became of a cancel or an amendment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Acted {
+    /// Done, as the order read by its id shows.
+    Done,
+    /// Stored for the execution service, which has not answered yet.
+    Sent,
+    Refused {
+        by: Refuser,
+        reason: String,
+    },
+    /// No answer; the order's status could not be read either.
+    Unknown(String),
+}
+
+fn same(a: &Option<String>, b: &str) -> bool {
+    match (number(a), b.parse::<Decimal>()) {
+        (Some(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Whether the order read by its id shows the change made.
+fn shows(outcome: &Outcome, act: &Act) -> bool {
+    match act {
+        Act::Cancel => outcome.status == "cancelled",
+        Act::Amend { price, size } => {
+            price.as_deref().is_none_or(|p| same(&outcome.price, p))
+                && size
+                    .as_deref()
+                    .is_none_or(|s| same(&outcome.size, s) || same(&outcome.remaining, s))
+        }
+    }
+}
+
+/// What the order read by its id says of a refusal of the last change.
+fn refusal(outcome: &Outcome) -> Option<Acted> {
+    let last = outcome.last_refusal.as_ref().filter(|v| !v.is_null())?;
+    Some(Acted::Refused {
+        by: match last["by"].as_str().or(last["refused_by"].as_str()) {
+            Some("venue") => Refuser::Venue,
+            _ => Refuser::Exec,
+        },
+        reason: last["reason"]
+            .as_str()
+            .map_or_else(|| last.to_string(), str::to_string),
+    })
+}
+
+/// Send a cancel or an amendment and read what became of it by the order's
+/// id, waiting `waits` in turn. Where no answer comes, the order's status
+/// is read by its id before the outcome is called unknown.
+pub async fn change(client: &Client, change: &Change, waits: &[Duration]) -> Acted {
+    let (venue, alias, id) = (&change.venue, &change.alias, &change.id);
+    let stored = match &change.act {
+        Act::Cancel => client.cancel(venue, alias, id).await,
+        Act::Amend { price, size } => {
+            client
+                .amend(venue, alias, id, price.as_deref(), size.as_deref())
+                .await
+        }
+    };
+    let answered = match stored {
+        Ok(_) => true,
+        Err(e) if lost(&e) => false,
+        Err(e) => {
+            return Acted::Refused {
+                by: Refuser::Markets,
+                reason: e.to_string(),
+            };
+        }
+    };
+    for wait in waits {
+        tokio::time::sleep(*wait).await;
+        if let Ok(outcome) = client.order(venue, alias, id).await {
+            if shows(&outcome, &change.act) {
+                return Acted::Done;
+            }
+            if answered && let Some(refused) = refusal(&outcome) {
+                return refused;
+            }
+        }
+    }
+    if answered {
+        Acted::Sent
+    } else {
+        Acted::Unknown("galata-markets did not answer".into())
+    }
+}
+
 /// An order as this login's limits are held against it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
@@ -420,6 +590,37 @@ mod tests {
         let mut blind = order("530", "5", "106");
         blind.mid = None;
         assert_eq!(broken(&limits, &blind), None);
+    }
+
+    #[test]
+    fn an_order_is_the_desks_an_algos_or_placed_outside_galata() {
+        let own: Vec<OpenOrder> = serde_json::from_value(serde_json::json!([
+            {"client_order_id": "d-1", "cloid": "0x00000000000000000000000000000d01",
+             "coin": "BTC", "side": "bid"},
+        ]))
+        .unwrap();
+        let algos = [(7u16, "trend-bot".to_string())];
+        assert_eq!(
+            whose(Some("0x00000000000000000000000000000D01"), &own, &algos),
+            Whose::Desk { id: "d-1".into() }
+        );
+        // `ga`, then the algo's number.
+        assert_eq!(
+            whose(Some("0x67610007000000010000000000000002"), &own, &algos),
+            Whose::Algo("trend-bot".into())
+        );
+        assert_eq!(
+            whose(Some("0x67610009000000010000000000000002"), &own, &algos),
+            Whose::Algo("algo 9".into())
+        );
+        // No mark, and not in the desk's list; and no client id at all.
+        assert_eq!(
+            whose(Some("0x11110007000000010000000000000002"), &own, &algos),
+            Whose::Outside
+        );
+        assert_eq!(whose(None, &own, &algos), Whose::Outside);
+        assert_eq!(Whose::Outside.words(), "placed outside galata");
+        assert_eq!(algo_number("0x6761000000000001000000000000002"), None);
     }
 
     #[test]

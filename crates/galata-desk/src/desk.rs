@@ -331,12 +331,19 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As it states of itself: `None` where it does not say.
+        let real = found.trades_real_accounts;
         let environment = cx.new(|cx| Environment::new(found, cx));
         let _changes = cx.observe(&environment, |_, _, cx| cx.notify());
         // The sections are built only now: nothing reads before a choice.
         // A screenshot run is given what it shows, and reads nothing.
         let client = (!cfg!(feature = "shot")).then(|| environment.read(cx).client());
-        let book = cx.new(|cx| Book::new(client.clone(), window, cx));
+        let named = (environment.read(cx).name(), real);
+        let book = cx.new(|cx| {
+            let mut book = Book::new(client.clone(), window, cx);
+            book.set_environment(named.0, named.1);
+            book
+        });
         let held = cx.new(|cx| Portfolio::new_book(client.clone(), window, cx));
         let markets = {
             // Always the environment's own client, a screenshot run's too:

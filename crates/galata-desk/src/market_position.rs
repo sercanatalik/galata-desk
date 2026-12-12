@@ -347,6 +347,7 @@ mod tests {
         px: &str,
     ) -> OrderRow {
         OrderRow {
+            client_id: None,
             account: None,
             placed_ms: 0,
             market: "ETH".into(),

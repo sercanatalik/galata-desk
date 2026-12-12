@@ -164,6 +164,10 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Algo {
     pub name: String,
+    /// Its number in the registry, which its orders' client ids carry;
+    /// `None` where the record states none.
+    #[serde(default)]
+    pub number: Option<u16>,
     pub strategy: String,
     pub venue: String,
     pub alias: String,

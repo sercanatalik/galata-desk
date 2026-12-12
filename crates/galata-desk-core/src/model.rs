@@ -123,6 +123,9 @@ pub struct OrderRow {
     /// The trigger condition, for trigger orders.
     pub trigger: Option<String>,
     pub oid: u64,
+    /// The client id the venue holds for it, where it has one: by it an
+    /// order is known for the desk's own, an algo's, or neither's.
+    pub client_id: Option<String>,
     /// Time in force as the venue spells it. Absent for trigger orders.
     pub tif: Option<String>,
     /// A plain resting limit order: its price and size can be amended.
@@ -344,6 +347,7 @@ pub fn orders(
     orders
         .iter()
         .map(|o| OrderRow {
+            client_id: None,
             account: None,
             placed_ms: o.timestamp,
             market: spot_pair_name(&o.coin, meta).unwrap_or_else(|| market_name(&o.coin, dex)),

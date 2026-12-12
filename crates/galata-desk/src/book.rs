@@ -3,8 +3,9 @@
 //! holds and what orders it has resting, each row by its account.
 //!
 //! It is read from the environment's galata-markets and nowhere else. A
-//! paper account is never in it; those are Algos'. This view shows: acting
-//! on a row comes with the order ticket.
+//! paper account is never in it; those are Algos'. An open order of the
+//! desk's own can be cancelled and amended here (`actions`); every other
+//! row is shown only.
 
 use std::cell::RefCell;
 
@@ -15,7 +16,7 @@ use galata_desk_core::book_history::{History, PERIODS};
 use galata_desk_core::feed::Snapshot;
 use galata_desk_core::format as f;
 use galata_desk_core::markets::Client;
-use galata_desk_core::model::{AccountRef, OrderRow, Period, PositionRow, Scope, Series};
+use galata_desk_core::model::{AccountRef, Period, PositionRow, Scope, Series};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::v_flex;
@@ -26,9 +27,13 @@ use gpui_kit::{AnyElement, Context, Entity, SharedString, Task, TestSupportExt, 
 #[cfg(not(test))]
 use crate::Core;
 use crate::grid::{Cell, Col, Grid, Key};
-use crate::portfolio::{balance_row, history_chart, order_row, position_keys, position_row};
+use crate::portfolio::{balance_row, history_chart, position_keys, position_row};
 use crate::theme::{MONO, Palette};
 use crate::ui;
+
+mod actions;
+#[cfg(test)]
+pub use actions::Actor;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -83,6 +88,8 @@ pub struct Book {
     /// stand-in, whose figures are of the first millisecond.
     #[cfg(test)]
     now_micros: i64,
+    /// Cancel and amend, on the desk's own orders.
+    acts: actions::Acts,
     drawn: RefCell<Drawn>,
 }
 
@@ -138,13 +145,6 @@ fn position_sort_keys(p: &PositionRow) -> Vec<Key> {
     keys
 }
 
-fn order_cells(o: &OrderRow) -> Vec<Cell> {
-    let mut cells = order_row(o, Cell::default());
-    cells.truncate(cells.len() - 1);
-    cells.insert(0, account_cell(&o.account));
-    cells
-}
-
 impl Book {
     pub fn new(client: Option<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let positions = Grid::new(
@@ -172,9 +172,17 @@ impl Book {
                 Col::number("Size (left / original)", 220.),
                 Col::number("Price", 130.),
                 Col::text("Conditions", 300.),
+                Col::text("Placed by", 190.),
+                Col::text("", 84.).pinned(),
             ],
             "No open orders",
-        );
+        )
+        .on_press({
+            let this = cx.weak_entity();
+            std::rc::Rc::new(move |id, oid, window, cx| {
+                let _ = this.update(cx, |this, cx| this.press_order(id, oid, window, cx));
+            })
+        });
         let balances = Grid::new(
             vec![
                 Col::text("Account", 190.),
@@ -204,6 +212,7 @@ impl Book {
             _history: Task::ready(()),
             #[cfg(test)]
             now_micros: 100,
+            acts: Default::default(),
             drawn: RefCell::default(),
         };
         this.start(cx);
@@ -232,6 +241,7 @@ impl Book {
                 }
             });
             self.feed = Some(feed);
+            self.read_own_orders(cx);
         }
         #[cfg(test)]
         let _ = (&self.client, &cx);
@@ -263,12 +273,8 @@ impl Book {
                 t.refresh(cx);
             });
         }
-        if orders_changed && let Some(orders) = &self.snapshot.orders.data {
-            let rows = orders.iter().map(order_cells).collect();
-            self.orders.update(cx, |t, cx| {
-                t.delegate_mut().set_rows(rows);
-                t.refresh(cx);
-            });
+        if orders_changed {
+            self.rebuild_orders(cx);
         }
         #[cfg(not(test))]
         self.read_history_when_due(cx);
@@ -794,6 +800,7 @@ impl Book {
             .flex_1()
             .min_h_0()
             .child(h_flex().px_2().pt_1().flex_shrink_0().child(tabs))
+            .children(self.order_report().filter(|_| self.tab == Tab::Orders))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -837,7 +844,17 @@ impl Render for Book {
                 .into_any_element(),
             (_, None) => div().into_any_element(),
         };
-        div().id("book").size_full().child(body).test_support()
+        div()
+            .id("book")
+            .relative()
+            .size_full()
+            .child(body)
+            // A confirmation, over everything else here.
+            .children(
+                self.order_dialog(cx)
+                    .map(|dialog| gpui_kit::deferred(dialog).with_priority(3)),
+            )
+            .test_support()
     }
 }
 

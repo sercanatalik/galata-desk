@@ -149,6 +149,7 @@ mod tests {
 
     fn algo(name: &str, enabled: bool, paused: bool, status: Option<Status>) -> Algo {
         Algo {
+            number: None,
             name: name.into(),
             strategy: "s1".into(),
             venue: "paper".into(),
