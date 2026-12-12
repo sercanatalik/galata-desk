@@ -51,6 +51,22 @@ pub struct AccountState {
     pub absent: Vec<String>,
     /// Why its newest read failed; its rows are then as last read.
     pub problem: Option<MarketsError>,
+    /// When galata-markets last read the oldest of its state kinds from
+    /// the venue: how old its figures are. `None` where it states no time.
+    pub read_micros: Option<i64>,
+}
+
+/// How old an account's state may be before its figures are shown as stale
+/// (`desk-data-source`, "A figure states its age when it is old").
+pub const STATE_ALLOWANCE_MICROS: i64 = 5 * 60 * 1_000_000;
+
+impl AccountState {
+    /// The age of its figures in seconds at `now_micros`, once they are
+    /// older than the allowance.
+    pub fn stale_secs(&self, now_micros: i64) -> Option<u64> {
+        let age = now_micros - self.read_micros?;
+        (age > STATE_ALLOWANCE_MICROS).then_some((age / 1_000_000) as u64)
+    }
 }
 
 /// The accounts the book is made of.
@@ -262,6 +278,14 @@ async fn read(
                         })
                         .unwrap_or_default(),
                     problem: None,
+                    // The oldest of the kinds it holds: a figure is as old
+                    // as the read it came from.
+                    read_micros: now["kinds"].as_object().and_then(|kinds| {
+                        kinds
+                            .values()
+                            .filter_map(|set| set["read_micros"].as_i64())
+                            .min()
+                    }),
                 }
             }
             Err(e) => {
@@ -276,6 +300,7 @@ async fn read(
                     notional: before.and_then(|a| a.notional),
                     absent: before.map(|a| a.absent.clone()).unwrap_or_default(),
                     problem: Some(e),
+                    read_micros: before.and_then(|a| a.read_micros),
                 }
             }
         };

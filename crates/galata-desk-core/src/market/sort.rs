@@ -119,6 +119,7 @@ mod tests {
 
     fn tile(coin: &str, change: Option<f64>, vol: Option<f64>, funding: Option<&str>) -> Tile {
         Tile {
+            stale_secs: None,
             market: MarketId::new(coin),
             live: funding.map(|f| Live {
                 last: Decimal::ONE,

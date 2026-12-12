@@ -36,6 +36,25 @@ use crate::markets::data::Bar;
 /// Why a chart built from 3-day candles cannot be shown.
 pub const NO_SUCH_CANDLE: &str = "galata-markets has no 3-day candles, so this period has no chart";
 
+/// How old a price may be before it is shown as stale
+/// (`desk-data-source`, "A figure states its age when it is old").
+pub const PRICE_ALLOWANCE: Duration = Duration::from_secs(60);
+
+/// A stale price's age as a tile carries it: to the ten seconds under a
+/// minute and to the minute after, so that a snapshot changes when what is
+/// shown does and not every tick.
+fn stale_secs(age_ms: u64) -> Option<u64> {
+    let secs = age_ms / 1_000;
+    if secs <= PRICE_ALLOWANCE.as_secs() {
+        return None;
+    }
+    Some(if secs < 120 {
+        secs / 10 * 10
+    } else {
+        secs / 60 * 60
+    })
+}
+
 /// How often each thing is read.
 #[derive(Debug, Clone, Copy)]
 pub struct Timings {
@@ -76,6 +95,8 @@ struct Read {
     mark: Option<Decimal>,
     index: Option<Decimal>,
     open_interest: Option<Decimal>,
+    /// When the price was true, as galata-markets states it.
+    at_micros: Option<i64>,
 }
 
 /// What the live stream has said of one ticker.
@@ -264,6 +285,11 @@ impl State {
                                     .open_interest
                                     .as_deref()
                                     .and_then(|i| Decimal::from_str(i).ok()),
+                                // The newest of what it states a time for.
+                                at_micros: [&price.price, &price.mid, &price.mark]
+                                    .into_iter()
+                                    .filter_map(|t| t.as_ref().map(|t| t.at_micros))
+                                    .max(),
                             },
                         );
                     }
@@ -455,6 +481,14 @@ impl State {
                         .as_ref()
                         .and_then(|c| c.get(market.ticker()).copied().flatten()),
                     unavailable: self.captures(market) == Some(false),
+                    stale_secs: self
+                        .read
+                        .get(market.ticker())
+                        .and_then(|read| read.at_micros)
+                        .and_then(|at| {
+                            let at_ms = u64::try_from(at / 1_000).unwrap_or(0);
+                            stale_secs((self.clock)().saturating_sub(at_ms))
+                        }),
                 }
             })
             .collect();

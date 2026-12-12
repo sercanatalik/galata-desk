@@ -65,6 +65,20 @@ pub struct Tile {
     pub max_leverage: Option<u32>,
     /// The venue's list of markets is known and this one is not on it.
     pub unavailable: bool,
+    /// How old the price is, in seconds, once it is older than the
+    /// allowance: it is shown as stale with this age. `None` while it is
+    /// fresh, and where the source states no time for it.
+    pub stale_secs: Option<u64>,
+}
+
+/// An age as a stale figure states it: `45s`, `3m`, `2h`, `4d`.
+pub fn age_words(secs: u64) -> String {
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3_600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3_600),
+        s => format!("{}d", s / 86_400),
+    }
 }
 
 /// The selected market's candles over the period, for the market panel.
@@ -796,6 +810,7 @@ impl<T: Transport + Clone, S: Subscriptions> State<T, S> {
                         )
                     });
                 Tile {
+                    stale_secs: None,
                     market: market.clone(),
                     live,
                     stats,

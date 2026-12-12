@@ -502,6 +502,12 @@ impl TilesPanel {
             // What a screen reader says for the tile.
             if let Some(live) = &tile.live {
                 name.push_str(&format!(", last {}", f::price(live.last)));
+                if let Some(secs) = tile.stale_secs {
+                    name.push_str(&format!(
+                        ", stale {}",
+                        galata_desk_core::market::feed::age_words(secs)
+                    ));
+                }
             }
             if let Some(s) = stats {
                 name.push_str(&format!(", {}", f::pct_signed_f(s.change, 2)));
@@ -572,6 +578,20 @@ impl TilesPanel {
                             }
                             None => pending(110., 22.),
                         })
+                        // A price past its allowance says so, with its age.
+                        .children(tile.stale_secs.map(|secs| {
+                            let says = format!(
+                                "stale {}",
+                                galata_desk_core::market::feed::age_words(secs)
+                            );
+                            div()
+                                .id(("tile-stale", ix))
+                                .aria_label(says.clone())
+                                .text_size(px(10.5))
+                                .text_color(Palette::amber_text())
+                                .child(says)
+                                .test_support()
+                        }))
                         .child(div().flex_1())
                         // Sorted by funding, the tile shows what it is sorted by.
                         .child(

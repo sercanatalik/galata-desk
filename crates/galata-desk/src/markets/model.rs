@@ -1665,6 +1665,7 @@ impl MarketsModel {
             .find(|t| &t.market == market)
             .cloned()
             .unwrap_or(Tile {
+                stale_secs: None,
                 market: market.clone(),
                 live: None,
                 stats: None,

@@ -288,3 +288,64 @@ async fn a_galata_markets_that_stops_answering_keeps_the_last_figures_and_says_i
         Decimal::from(100_000)
     );
 }
+
+/// A clock a test moves, in milliseconds.
+fn moved_clock(
+    at: u64,
+) -> (
+    galata_desk_core::market::feed::Clock,
+    std::sync::Arc<std::sync::atomic::AtomicU64>,
+) {
+    let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(at));
+    let read = now.clone();
+    (
+        std::sync::Arc::new(move || read.load(std::sync::atomic::Ordering::SeqCst)),
+        now,
+    )
+}
+
+#[tokio::test]
+async fn a_price_older_than_the_allowance_is_stale_with_its_age_and_keeps_its_figure() {
+    // The stand-in states every price as of the first millisecond.
+    let lab = StandIn::start("lab").await;
+    let (clock, now) = moved_clock(30_000);
+    let feed = MarketFeed::through_with(
+        lab.client(),
+        clock,
+        quick(),
+        MarketPeriod::Day,
+        vec![MarketId::new("BTC")],
+    );
+    let mut snapshots = feed.snapshots();
+    let fresh = until(&mut snapshots, |s| {
+        s.tiles.first().is_some_and(|t| t.live.is_some())
+    })
+    .await;
+    assert_eq!(
+        fresh.tiles[0].stale_secs, None,
+        "thirty seconds is within it"
+    );
+
+    // No newer price arrives, and time passes: prices stopped.
+    now.store(95_000, std::sync::atomic::Ordering::SeqCst);
+    let stale = until(&mut snapshots, |s| {
+        s.tiles.first().is_some_and(|t| t.stale_secs.is_some())
+    })
+    .await;
+    assert_eq!(stale.tiles[0].stale_secs, Some(90), "to the ten seconds");
+    // The last price is still shown: it is old, not gone.
+    assert_eq!(
+        stale.tiles[0].live.as_ref().unwrap().last,
+        Decimal::from(100_000)
+    );
+
+    now.store(60_000 * 60 * 5 + 1_000, std::sync::atomic::Ordering::SeqCst);
+    let older = until(&mut snapshots, |s| {
+        s.tiles.first().is_some_and(|t| t.stale_secs > Some(3_600))
+    })
+    .await;
+    assert_eq!(older.tiles[0].stale_secs, Some(5 * 3_600), "to the minute");
+    assert_eq!(galata_desk_core::market::feed::age_words(5 * 3_600), "5h");
+    assert_eq!(galata_desk_core::market::feed::age_words(90), "1m");
+    assert_eq!(galata_desk_core::market::feed::age_words(45), "45s");
+}

@@ -221,3 +221,33 @@ fn with_a_wallet_remembered_there_is_still_one_markets_and_it_is_the_environment
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_price_that_stopped_arriving_is_marked_stale_with_its_age(cx: &mut TestAppContext) {
+    // "Prices stop": the feed marks a price older than its allowance; the
+    // tile says so, with the age, and keeps the last price.
+    let (mut snapshot, _) = read(&["BTC", "ETH"]);
+    snapshot.tiles[0].stale_secs = Some(180);
+    snapshot.tiles[1].stale_secs = None;
+    let (window, _desk, markets, _dir) = open_on_markets(cx, &["BTC", "ETH"]);
+    cx.update_window(window.into(), |_, window, cx| {
+        markets.update(cx, |view, cx| view.set_snapshot(snapshot.clone(), cx));
+        window.render_frame(cx);
+        let stale = window
+            .try_find(("tile-stale", 0usize))
+            .expect("the stale price is marked");
+        assert_eq!(stale.label(), Some("stale 3m"));
+        assert!(
+            window.try_find(("tile-stale", 1usize)).is_none(),
+            "a fresh price is not marked"
+        );
+
+        // A newer price arrives: the mark goes.
+        let mut fresh = snapshot.clone();
+        fresh.tiles[0].stale_secs = None;
+        markets.update(cx, |view, cx| view.set_snapshot(fresh, cx));
+        window.render_frame(cx);
+        assert!(window.try_find(("tile-stale", 0usize)).is_none());
+    })
+    .unwrap();
+}

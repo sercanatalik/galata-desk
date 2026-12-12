@@ -79,6 +79,10 @@ pub struct Book {
     #[cfg(not(test))]
     history_asked: Option<(Vec<AccountRef>, std::time::Instant)>,
     _history: Task<()>,
+    /// The time a headless test says it is, in microseconds: it reads the
+    /// stand-in, whose figures are of the first millisecond.
+    #[cfg(test)]
+    now_micros: i64,
     drawn: RefCell<Drawn>,
 }
 
@@ -198,6 +202,8 @@ impl Book {
             #[cfg(not(test))]
             history_asked: None,
             _history: Task::ready(()),
+            #[cfg(test)]
+            now_micros: 100,
             drawn: RefCell::default(),
         };
         this.start(cx);
@@ -510,7 +516,24 @@ impl Book {
             .into_any_element()
     }
 
-    fn account_line(state: &AccountState) -> String {
+    /// Now, in microseconds: what an account's age is measured against.
+    fn now_micros(&self) -> i64 {
+        #[cfg(test)]
+        return self.now_micros;
+        #[cfg(not(test))]
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as i64)
+    }
+
+    /// `stale 12m`, once the account's figures are older than the allowance.
+    fn stale_words(state: &AccountState, now_micros: i64) -> Option<String> {
+        state
+            .stale_secs(now_micros)
+            .map(|secs| format!("stale {}", galata_desk_core::market::feed::age_words(secs)))
+    }
+
+    fn account_line(state: &AccountState, now_micros: i64) -> String {
         let value = match state.equity {
             Some(value) => f::usd(value),
             None => "unknown".into(),
@@ -525,7 +548,10 @@ impl Book {
         } else {
             ""
         };
-        format!("{}{name}: {value}{old}", state.account.label())
+        let stale = Self::stale_words(state, now_micros)
+            .map(|words| format!(", {words}"))
+            .unwrap_or_default();
+        format!("{}{name}: {value}{old}{stale}", state.account.label())
     }
 
     /// What is said, and the state the section is in.
@@ -560,7 +586,30 @@ impl Book {
         }
         drawn.state = "shown";
         self.describe_chart(&mut drawn);
-        drawn.accounts = book.accounts.iter().map(Self::account_line).collect();
+        let now = self.now_micros();
+        drawn.accounts = book
+            .accounts
+            .iter()
+            .map(|state| Self::account_line(state, now))
+            .collect();
+        // Old figures are said to be old, with their age: the total is made
+        // of them.
+        let stale: Vec<String> = book
+            .accounts
+            .iter()
+            .filter_map(|state| {
+                Self::stale_words(state, now)
+                    .map(|words| format!("{} ({})", state.account.label(), &words[6..]))
+            })
+            .collect();
+        if !stale.is_empty() {
+            drawn.notices.push(format!(
+                "galata-markets has not read {} from the venue lately: {} figures are stale, \
+                 and the totals include them.",
+                stale.join(", "),
+                if stale.len() == 1 { "its" } else { "their" }
+            ));
+        }
         drawn.total = book.equity().map_or("unknown".into(), f::usd);
         drawn.margin = book.margin_used().map_or("unknown".into(), f::usd);
         let unread = book.unread();
@@ -625,6 +674,7 @@ impl Book {
                     .test_support(),
             )
         };
+        let now = self.now_micros();
         let accounts = book.accounts.iter().enumerate().map(|(ix, state)| {
             let value = match state.equity {
                 Some(value) => (f::usd(value), Palette::text()),
@@ -655,6 +705,14 @@ impl Book {
                         .text_size(px(12.))
                         .text_color(Palette::amber_text())
                         .child("as last read")
+                }))
+                .children(Self::stale_words(state, now).map(|words| {
+                    div()
+                        .id(SharedString::from(format!("book-account-stale-{ix}")))
+                        .text_size(px(12.))
+                        .text_color(Palette::amber_text())
+                        .child(words)
+                        .test_support()
                 }))
                 .child(
                     div()
@@ -789,6 +847,12 @@ impl Book {
         self.drawn.borrow().clone()
     }
 
+    /// Say what time it is, in microseconds.
+    pub fn set_now(&mut self, now_micros: i64, cx: &mut Context<Self>) {
+        self.now_micros = now_micros;
+        cx.notify();
+    }
+
     /// A table's column, as text, row by row.
     pub fn column(&self, tab: Tab, col: usize, cx: &gpui_kit::App) -> Vec<String> {
         let state = match tab {
@@ -852,6 +916,7 @@ impl Book {
                 notional: margin.notional,
                 absent: Vec::new(),
                 problem: None,
+                read_micros: None,
             });
         }
         let at = Some(std::time::SystemTime::now());

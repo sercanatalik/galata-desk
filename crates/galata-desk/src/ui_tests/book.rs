@@ -416,3 +416,40 @@ fn a_history_that_could_not_be_read_is_said_and_nothing_is_drawn(cx: &mut TestAp
         vec!["The accounts' history could not be read from galata-markets."]
     );
 }
+
+#[gpui_kit::test]
+fn an_account_galata_markets_has_not_read_lately_is_stale_with_its_age(cx: &mut TestAppContext) {
+    // The stand-in read each account's state at the first millisecond.
+    let (snapshot, _) = read(|_| {});
+    let (window, desk, _dir) = open_with(cx, snapshot);
+    assert!(!found(cx, window, "book-account-stale-0"), "fresh at first");
+    assert!(drawn(cx, &desk).notices.is_empty());
+
+    // Twelve minutes on with no newer read: past the five-minute allowance.
+    cx.update(|cx| {
+        let book = desk.read(cx).book_view();
+        book.update(cx, |view, cx| view.set_now(12 * 60 * 1_000_000 + 100, cx));
+    });
+    render(cx, window);
+    assert!(found(cx, window, "book-account-stale-0"));
+    assert!(found(cx, window, "book-account-stale-1"));
+    let said = drawn(cx, &desk);
+    assert!(
+        said.accounts[0].ends_with(", stale 12m"),
+        "{:?}",
+        said.accounts
+    );
+    // The figure stays: it is old, not unknown.
+    assert!(
+        said.accounts[0].contains("$10,000.00"),
+        "{:?}",
+        said.accounts
+    );
+    assert_eq!(
+        said.notices,
+        [
+            "galata-markets has not read hyperliquid/acct (12m), hyperliquid/acct_s2 (12m) from \
+          the venue lately: their figures are stale, and the totals include them."
+        ]
+    );
+}
