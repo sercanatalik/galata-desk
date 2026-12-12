@@ -512,6 +512,11 @@ fn disabling_asks_first_and_keeping_things_as_they_are_sends_nothing(cx: &mut Te
 
     click(cx, window, "control-disable");
     assert_eq!(drawn(cx, window, &room).dialog, "Disable a1?");
+    // The confirmation names the environment the switch is made in.
+    assert_eq!(
+        drawn(cx, window, &room).dialog_environment,
+        "development, which trades no real account"
+    );
     assert!(shown(cx, window, "confirm-disable"));
     click(cx, window, crate::dialog::KEEP);
     let d = drawn(cx, window, &room);

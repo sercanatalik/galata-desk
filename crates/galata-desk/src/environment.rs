@@ -128,3 +128,13 @@ impl Environment {
         self.actions > 0
     }
 }
+
+/// An environment as a confirmation names it: its name, and whether what
+/// is confirmed touches real accounts.
+pub fn words(name: &str, real: Option<bool>) -> String {
+    match real {
+        Some(true) => format!("{name}, which trades real accounts"),
+        Some(false) => format!("{name}, which trades no real account"),
+        None => format!("{name}, which does not say whether it trades real accounts"),
+    }
+}

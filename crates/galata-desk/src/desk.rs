@@ -350,7 +350,9 @@ impl Desk {
         // Position actions reached from Markets are the Portfolio section's:
         // it guards each by the position's account and sends it.
         let desk = cx.weak_entity();
+        let environment_words = crate::environment::words(&environment.read(cx).name(), real);
         held.update(cx, |held, _| {
+            held.set_environment(environment_words.clone());
             let (blocked, acting, close) = (book.downgrade(), book.downgrade(), book.downgrade());
             held.set_through_positions(crate::portfolio::ThroughPositions {
                 blocked: std::rc::Rc::new(move |market, cx| {
@@ -417,7 +419,11 @@ impl Desk {
                 }
             }),
         ];
-        let algos = cx.new(|cx| Algos::new(client.clone(), window, cx));
+        let algos = cx.new(|cx| {
+            let mut algos = Algos::new(client.clone(), window, cx);
+            algos.set_environment(environment_words.clone());
+            algos
+        });
         let name = environment.read(cx).name();
         let squawk = cx.new(|cx| Squawk::new(player(), client, name, cx));
         let account = Core::get(cx).store.account();

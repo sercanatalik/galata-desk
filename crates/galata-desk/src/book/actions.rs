@@ -206,11 +206,7 @@ impl Book {
     /// The open environment, as a confirmation names it.
     pub(super) fn environment_words(&self) -> String {
         match &self.acts.environment {
-            Some((name, Some(true))) => format!("{name}, which trades real accounts"),
-            Some((name, Some(false))) => format!("{name}, which trades no real account"),
-            Some((name, None)) => {
-                format!("{name}, which does not say whether it trades real accounts")
-            }
+            Some((name, real)) => crate::environment::words(name, *real),
             None => "unknown".into(),
         }
     }

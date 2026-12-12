@@ -1134,6 +1134,7 @@ impl Algos {
         let about = vec![
             ("Account", dialog::mono(algo.account())),
             ("Strategy", dialog::mono(algo.strategy.clone())),
+            ("Environment", dialog::mono(self.environment_words())),
         ];
         let changes = |lines: &[String]| {
             v_flex()

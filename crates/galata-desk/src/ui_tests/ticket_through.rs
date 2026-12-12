@@ -310,6 +310,17 @@ fn an_empty_strategy_is_shown_and_sent_as_the_venues_name(cx: &mut TestAppContex
         .unwrap()
     );
     assert_eq!(named(cx, window).as_deref(), Some("hyperliquid"));
+    // It names the environment the order goes to, with its account.
+    assert_eq!(
+        cx.update_window(window.into(), |_, window, _| {
+            window
+                .try_find("ticket-environment")
+                .and_then(|found| found.label().map(str::to_string))
+        })
+        .unwrap()
+        .as_deref(),
+        Some("development, which trades no real account")
+    );
     confirm(cx, window);
     // Nothing is named in the request: galata-markets places it under the
     // venue's name.

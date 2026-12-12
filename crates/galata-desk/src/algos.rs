@@ -216,6 +216,8 @@ pub struct Drawn {
     pub dialog: String,
     /// What the open dialog says is wrong with its values.
     pub dialog_problem: String,
+    /// The environment the open dialog names.
+    pub dialog_environment: String,
     /// The detail's tab.
     pub tab: String,
     /// The Limits tab, one line per row.
@@ -245,6 +247,8 @@ pub struct Algos {
     trades_period: usize,
     trades_shown: usize,
     dialog: Option<Dialog>,
+    /// The open environment, as a confirmation names it.
+    environment: Option<String>,
     /// The write sent and not yet answered.
     pending: Option<Write>,
     report: Option<Report>,
@@ -390,6 +394,7 @@ impl Algos {
             trades_period: PERIODS.len() - 1,
             trades_shown: TRADES_AT_ONCE,
             dialog: None,
+            environment: None,
             pending: None,
             report: None,
             awaiting: None,
@@ -709,6 +714,15 @@ impl Algos {
     }
 
     /// Go ahead with what the dialog says: one request, sent once.
+    /// The open environment, for a confirmation to name.
+    pub fn set_environment(&mut self, words: String) {
+        self.environment = Some(words);
+    }
+
+    pub(crate) fn environment_words(&self) -> String {
+        self.environment.clone().unwrap_or_else(|| "unknown".into())
+    }
+
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.clone() else {
             return;
@@ -1772,7 +1786,9 @@ impl Algos {
         let about = vec![
             ("Account", dialog::mono(algo.account())),
             ("Strategy", dialog::mono(algo.strategy.clone())),
+            ("Environment", dialog::mono(self.environment_words())),
         ];
+        drawn.dialog_environment = self.environment_words();
         let (id, title, body, go, ready): (&'static str, String, AnyElement, String, bool) =
             match dialog {
                 Dialog::Switch { switch, .. } => {

@@ -708,6 +708,8 @@ pub struct Actions {
     pub(super) placer: Option<super::ticket::Placer>,
     /// The open environment has stopped answering: nothing can be sent.
     pub(super) not_answering: bool,
+    /// The open environment, as a confirmation names it.
+    pub(super) environment: Option<String>,
     /// An environment's position actions, which its Portfolio section
     /// guards and sends.
     pub(super) through_positions: Option<ThroughPositions>,
@@ -764,6 +766,7 @@ impl Actions {
             exec_read: None,
             placer: None,
             not_answering: false,
+            environment: None,
             through_positions: None,
             algo_strategies: Vec::new(),
             account_strategies: Default::default(),
@@ -960,6 +963,11 @@ impl Portfolio {
     /// its galata-markets.
     pub fn is_through(&self) -> bool {
         self.actions.through
+    }
+
+    /// The open environment, for the ticket's confirmation to name.
+    pub fn set_environment(&mut self, words: String) {
+        self.actions.environment = Some(words);
     }
 
     /// How an environment's position actions are reached.

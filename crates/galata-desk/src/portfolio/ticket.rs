@@ -1778,9 +1778,24 @@ impl Portfolio {
                     Some(alias) => format!("{}/{alias}", t.venue),
                     None => "\u{2014}".into(),
                 };
+                let environment = self
+                    .actions
+                    .environment
+                    .clone()
+                    .unwrap_or_else(|| "unknown".into());
                 vec![
                     ("Order value", mono(order_value)),
                     ("Account", mono(account)),
+                    (
+                        "Environment",
+                        div()
+                            .id("ticket-environment")
+                            .aria_label(environment.clone())
+                            .text_size(px(12.5))
+                            .child(environment)
+                            .test_support()
+                            .into_any_element(),
+                    ),
                     (
                         "Strategy",
                         div()
