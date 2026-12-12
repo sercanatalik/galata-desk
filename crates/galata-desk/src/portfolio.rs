@@ -31,6 +31,7 @@ mod orders;
 mod positions;
 pub mod strategies;
 mod ticket;
+pub use orders::ThroughPositions;
 #[cfg(test)]
 pub use ticket::Placer;
 

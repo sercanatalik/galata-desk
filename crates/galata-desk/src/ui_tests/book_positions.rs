@@ -19,10 +19,10 @@ use galata_desk_core::venue::MarginMode;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 
-use super::book_orders::{click, d, open_listing};
+use super::book_orders::{click, d};
 use crate::book::{Book, Closer, Facts, Tab};
 
-fn position(alias: &str, market: &str, size: &str, mark: &str) -> PositionRow {
+pub(super) fn position(alias: &str, market: &str, size: &str, mark: &str) -> PositionRow {
     let (size, mark) = (d(size), d(mark));
     PositionRow {
         account: Some(AccountRef::new("hyperliquid", alias)),
@@ -44,7 +44,7 @@ fn position(alias: &str, market: &str, size: &str, mark: &str) -> PositionRow {
 }
 
 /// A market whose sizes have two decimals, at `mid`.
-fn facts(mid: &str) -> Facts {
+pub(super) fn facts(mid: &str) -> Facts {
     Facts::Got {
         asset: Asset {
             number: 0,
@@ -58,8 +58,8 @@ fn facts(mid: &str) -> Facts {
 /// What stands in for galata-markets: every order sent, and the outcomes
 /// to give in turn (filled whole where none is staged).
 #[derive(Default)]
-struct Staged {
-    sent: RefCell<Vec<HandOrder>>,
+pub(super) struct Staged {
+    pub(super) sent: RefCell<Vec<HandOrder>>,
     answers: RefCell<VecDeque<Placed>>,
 }
 
@@ -108,7 +108,7 @@ impl Staged {
     }
 }
 
-type Opened = (
+pub(super) type Opened = (
     WindowHandle<Root>,
     Entity<Book>,
     Rc<Staged>,
@@ -116,8 +116,17 @@ type Opened = (
 );
 
 /// Production open on its Positions tab, holding `positions`.
-fn open(cx: &mut TestAppContext, positions: Vec<PositionRow>) -> Opened {
-    let (window, book, _orders, dir) = open_listing(cx, Vec::new(), Vec::new());
+pub(super) fn open(cx: &mut TestAppContext, positions: Vec<PositionRow>) -> Opened {
+    open_desk(cx, positions).0
+}
+
+/// The same, with the desk it is open in.
+pub(super) fn open_desk(
+    cx: &mut TestAppContext,
+    positions: Vec<PositionRow>,
+) -> (Opened, Entity<crate::desk::Desk>) {
+    let ((window, book, _orders, dir), desk) =
+        super::book_orders::open_listing_desk(cx, Vec::new(), Vec::new());
     let staged = Rc::new(Staged::default());
     let closer = staged.closer();
     cx.update(|cx| {
@@ -138,14 +147,14 @@ fn open(cx: &mut TestAppContext, positions: Vec<PositionRow>) -> Opened {
             view.set_tab(Tab::Positions, cx);
         })
     });
-    (window, book, staged, dir)
+    ((window, book, staged, dir), desk)
 }
 
 fn long_nvda() -> PositionRow {
     position("acct", "NVDA", "10", "154")
 }
 
-fn press(
+pub(super) fn press(
     cx: &mut TestAppContext,
     window: WindowHandle<Root>,
     book: &Entity<Book>,

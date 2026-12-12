@@ -272,11 +272,12 @@ impl Book {
             .map_or(&[], |h| h.positions.as_slice())
     }
 
-    /// The listed positions that can be closed: held on a named account.
+    /// The listed positions that can be closed: held on an account that
+    /// takes this login's orders by hand, in an environment that answers.
     fn closable(&self) -> Vec<PositionRow> {
         self.positions()
             .iter()
-            .filter(|p| p.account.is_some() && !p.size.is_zero())
+            .filter(|p| !p.size.is_zero() && self.hand_reason(p.account.as_ref()).is_none())
             .cloned()
             .collect()
     }
@@ -287,11 +288,16 @@ impl Book {
             return Cell::default();
         }
         let busy = self.acts.pending_close.contains(&key(p));
-        let off = self.acting();
+        // Why it cannot be closed from here, said where the control is.
+        let why = self.hand_reason(p.account.as_ref());
+        let off = self.acting() || why.is_some();
         let name = |action: &str, busy: bool| -> SharedString {
-            if busy { "In progress\u{2026}" } else { action }
-                .to_string()
-                .into()
+            match &why {
+                _ if busy => "In progress\u{2026}".to_string(),
+                Some(why) => format!("{action}: {why}"),
+                None => action.to_string(),
+            }
+            .into()
         };
         Cell::buttons(vec![
             RowButton {
@@ -527,6 +533,21 @@ impl Book {
 
     /// What the open close form or Close all confirmation says.
     pub fn closing(&self, cx: &gpui_kit::App) -> Option<Confirming> {
+        let mut said = self.closing_form(cx)?;
+        // The guard is checked again as the form stands open: an account
+        // halted or an environment gone quiet meanwhile stops it.
+        let account = match self.acts.closing.as_ref()? {
+            Closing::One { position, .. } => position.account.as_ref(),
+            Closing::All { account, .. } => Some(account),
+        };
+        if let Some(why) = self.hand_reason(account) {
+            said.can_send = false;
+            said.problem = Some(why);
+        }
+        Some(said)
+    }
+
+    fn closing_form(&self, cx: &gpui_kit::App) -> Option<Confirming> {
         let environment = format!("Environment: {}", self.environment_words());
         Some(match self.acts.closing.as_ref()? {
             Closing::One {
@@ -619,6 +640,50 @@ impl Book {
                 }
             }
         })
+    }
+
+    /// Why the position shown for `market` cannot be acted on, as a heading
+    /// and a sentence: what the Markets position panel says. `None` while
+    /// it can be, and where no position is held in it.
+    pub fn position_blocked(
+        &self,
+        market: &galata_desk_core::market::MarketId,
+    ) -> Option<(String, String)> {
+        let held = self
+            .positions()
+            .iter()
+            .find(|p| p.dex == market.dex() && p.market == market.ticker() && !p.size.is_zero());
+        let why = match held {
+            Some(p) => self.hand_reason(p.account.as_ref())?,
+            None => self.unanswered()?.to_string(),
+        };
+        Some((
+            why.trim_end_matches('.').to_string(),
+            format!("Position actions cannot be used: {why}"),
+        ))
+    }
+
+    /// Open the market-close form for the position shown for `market`, on
+    /// the Positions tab: what the Markets position panel's Close does.
+    pub fn open_close_in(
+        &mut self,
+        market: &galata_desk_core::market::MarketId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = self
+            .closable()
+            .into_iter()
+            .find(|p| p.dex == market.dex() && p.market == market.ticker());
+        if let Some(p) = held {
+            self.tab = super::Tab::Positions;
+            self.press_position("close-market", key(&p), window, cx);
+        }
+    }
+
+    /// Whether an action here is with galata-markets and not yet answered.
+    pub fn action_in_progress(&self) -> bool {
+        self.acting()
     }
 
     /// Back out: nothing was sent, and the positions stay as they were.
@@ -860,7 +925,7 @@ impl Book {
                                     div().py(px(2.)).text_size(px(12.5)).child(line.clone())
                                 })),
                         )
-                        .children(said.problem.clone().filter(|_| one).map(|problem| {
+                        .children(said.problem.clone().map(|problem| {
                             div()
                                 .id("close-dialog-problem")
                                 .text_size(px(12.5))
@@ -963,6 +1028,22 @@ impl Book {
             Closing::One { size, .. } => Some(size.read(cx).value().to_string()),
             Closing::All { .. } => None,
         }
+    }
+
+    /// What each control of the position in `market` is called: where it
+    /// cannot be used, its name says why.
+    pub fn position_control_names(&self, market: &str) -> Vec<String> {
+        self.positions()
+            .iter()
+            .filter(|p| p.market == market)
+            .flat_map(|p| {
+                self.close_buttons(p)
+                    .row_buttons()
+                    .iter()
+                    .map(|b| b.name.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Each listed position's market and its controls, each with whether it

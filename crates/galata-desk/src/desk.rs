@@ -109,6 +109,8 @@ enum Stage {
         /// answer, and has not yet confirmed leaving it.
         leaving: bool,
         _changes: Subscription,
+        /// Tells the sections that send whether the environment answers.
+        _guards: Subscription,
     },
 }
 
@@ -345,6 +347,41 @@ impl Desk {
             book
         });
         let held = cx.new(|cx| Portfolio::new_book(client.clone(), window, cx));
+        // Position actions reached from Markets are the Portfolio section's:
+        // it guards each by the position's account and sends it.
+        let desk = cx.weak_entity();
+        held.update(cx, |held, _| {
+            let (blocked, acting, close) = (book.downgrade(), book.downgrade(), book.downgrade());
+            held.set_through_positions(crate::portfolio::ThroughPositions {
+                blocked: std::rc::Rc::new(move |market, cx| {
+                    blocked
+                        .upgrade()
+                        .and_then(|book| book.read(cx).position_blocked(market))
+                }),
+                acting: std::rc::Rc::new(move |cx| {
+                    acting
+                        .upgrade()
+                        .is_some_and(|book| book.read(cx).action_in_progress())
+                }),
+                close: std::rc::Rc::new(move |market, window, cx| {
+                    let _ = close.update(cx, |book, cx| book.open_close_in(market, window, cx));
+                    // The form is the Portfolio section's, so it is shown.
+                    let desk = desk.clone();
+                    cx.defer(move |cx| {
+                        let _ = desk.update(cx, |desk, cx| desk.show_room(Room::Portfolio, cx));
+                    });
+                }),
+            });
+        });
+        // While the environment is not answering, nothing can be sent.
+        let _guards = cx.observe(&environment, {
+            let (book, held) = (book.clone(), held.clone());
+            move |_, environment, cx| {
+                let answering = environment.read(cx).answering();
+                book.update(cx, |book, cx| book.set_answering(answering, cx));
+                held.update(cx, |held, cx| held.set_answering(answering, cx));
+            }
+        });
         let markets = {
             // Always the environment's own client, a screenshot run's too:
             // without one Markets would read the venue.
@@ -398,6 +435,7 @@ impl Desk {
             room: Some(Room::Portfolio),
             leaving: false,
             _changes,
+            _guards,
         };
         self.screen = match account {
             Some(account) => Self::portfolio(account, None, window, cx),

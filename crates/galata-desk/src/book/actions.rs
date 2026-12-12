@@ -13,9 +13,10 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use galata_desk_core::format as f;
+use galata_desk_core::markets::ExecAccount;
 use galata_desk_core::markets::exec::OpenOrder;
 use galata_desk_core::markets::hand::{self, Act, Acted, Change, Whose};
-use galata_desk_core::model::OrderRow;
+use galata_desk_core::model::{AccountRef, OrderRow};
 use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::venue::Side;
 use gpui_kit::component::Disableable;
@@ -77,6 +78,11 @@ pub(super) struct Acts {
     /// How many times the lists were asked for again after an action.
     pub(super) reloads: usize,
     pub(super) _read: Option<Task<()>>,
+    /// The environment's execution accounts: which take this login's
+    /// orders by hand. `None` until read.
+    pub(super) accounts: Option<Vec<ExecAccount>>,
+    /// The open environment has stopped answering: nothing can be sent.
+    pub(super) not_answering: bool,
     /// The open close form or Close all confirmation.
     pub(super) closing: Option<super::close::Closing>,
     /// The positions a close was sent for and not yet answered.
@@ -139,6 +145,64 @@ impl Book {
             || !self.acts.pending_close.is_empty()
     }
 
+    /// Whether the open environment is answering: while it is not, no
+    /// action can be sent.
+    pub fn set_answering(&mut self, answering: bool, cx: &mut Context<Self>) {
+        if self.acts.not_answering == answering {
+            self.acts.not_answering = !answering;
+            self.rebuild_orders(cx);
+            self.rebuild_positions(cx);
+            cx.notify();
+        }
+    }
+
+    /// Why no action can be sent at all.
+    pub(super) fn unanswered(&self) -> Option<&'static str> {
+        self.acts
+            .not_answering
+            .then_some("The environment is not answering.")
+    }
+
+    /// Why an order by hand cannot be sent to `account`: the guard on
+    /// every action that places one.
+    pub(super) fn hand_reason(&self, account: Option<&AccountRef>) -> Option<String> {
+        if let Some(why) = self.unanswered() {
+            return Some(why.into());
+        }
+        let Some(account) = account else {
+            return Some("It names no account.".into());
+        };
+        let Some(all) = &self.acts.accounts else {
+            return Some("Reading the environment\u{2019}s accounts\u{2026}".into());
+        };
+        match all
+            .iter()
+            .find(|a| a.venue == account.venue && a.alias == account.alias)
+        {
+            None => Some("The environment lists no such execution account.".into()),
+            Some(listed) => listed.takes_hand_orders().err().map(str::to_string),
+        }
+    }
+
+    /// What says, above the tables, that nothing can be sent.
+    pub(super) fn guard_notice(&self) -> Option<AnyElement> {
+        let why = self.unanswered()?;
+        let text =
+            format!("{why} Order and position actions cannot be used until it answers again.");
+        Some(
+            div()
+                .id("actions-guard")
+                .aria_label(text.clone())
+                .px_3()
+                .py_2()
+                .text_size(px(12.5))
+                .text_color(Palette::amber_text())
+                .child(text)
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
     /// The open environment, as a confirmation names it.
     pub(super) fn environment_words(&self) -> String {
         match &self.acts.environment {
@@ -178,9 +242,19 @@ impl Book {
         let mut buttons = Vec::new();
         if matches!(whose, Whose::Desk { .. }) {
             let mine = self.acts.pending == Some(o.oid) || self.acts.pending_many.contains(&o.oid);
-            let off = self.acting();
-            let name = |idle: &str, busy: &str| -> gpui_kit::SharedString {
-                if mine { busy } else { idle }.to_string().into()
+            // A cancel needs only an environment that answers: it can
+            // still be used on a halted account. An amendment places an
+            // order, so it needs an account that takes them.
+            let no_cancel = self.unanswered().map(str::to_string);
+            let no_amend = self.hand_reason(o.account.as_ref());
+            let acting = self.acting();
+            let name = |idle: &str, busy: &str, why: &Option<String>| -> gpui_kit::SharedString {
+                match why {
+                    _ if mine => busy.to_string(),
+                    Some(why) => format!("{idle}: {why}"),
+                    None => idle.to_string(),
+                }
+                .into()
             };
             // A trigger order's level is changed where its position is.
             if !waits(o) {
@@ -188,8 +262,8 @@ impl Book {
                     id: "amend-order",
                     key: o.oid,
                     glyph: Glyph::Pencil,
-                    name: name("Amend order", "In progress\u{2026}"),
-                    disabled: off,
+                    name: name("Amend order", "In progress\u{2026}", &no_amend),
+                    disabled: acting || no_amend.is_some(),
                     busy: mine,
                 });
             }
@@ -197,8 +271,8 @@ impl Book {
                 id: "cancel-order",
                 key: o.oid,
                 glyph: Glyph::Cross,
-                name: name("Cancel order", "In progress\u{2026}"),
-                disabled: off,
+                name: name("Cancel order", "In progress\u{2026}", &no_cancel),
+                disabled: acting || no_cancel.is_some(),
                 busy: mine,
             });
         }
@@ -239,7 +313,10 @@ impl Book {
         let Some(order) = self.order(oid).cloned() else {
             return;
         };
-        if !matches!(self.whose(&order), Whose::Desk { .. }) {
+        if !matches!(self.whose(&order), Whose::Desk { .. }) || self.unanswered().is_some() {
+            return;
+        }
+        if id == "amend-order" && self.hand_reason(order.account.as_ref()).is_some() {
             return;
         }
         self.acts.report = None;
@@ -484,7 +561,8 @@ impl Book {
                 let read = runtime
                     .spawn(async move {
                         let mut own = HashMap::new();
-                        for account in client.exec_accounts().await.unwrap_or_default() {
+                        let accounts = client.exec_accounts().await.ok();
+                        for account in accounts.clone().unwrap_or_default() {
                             if account.kind != "shared" || !account.named {
                                 continue;
                             }
@@ -501,14 +579,19 @@ impl Book {
                             .into_iter()
                             .filter_map(|a| Some((a.number?, a.name)))
                             .collect::<Vec<_>>();
-                        (own, algos)
+                        (accounts, own, algos)
                     })
                     .await;
                 let taken = this.update(cx, |this: &mut Self, cx| {
-                    if let Ok((own, algos)) = read {
+                    if let Ok((accounts, own, algos)) = read {
+                        // A list that could not be read leaves the last one.
+                        if accounts.is_some() {
+                            this.acts.accounts = accounts;
+                        }
                         this.acts.own = own;
                         this.acts.algos = algos;
                         this.rebuild_orders(cx);
+                        this.rebuild_positions(cx);
                         cx.notify();
                     }
                 });
@@ -674,6 +757,21 @@ impl Book {
     /// Show one of the tabs.
     pub fn set_tab(&mut self, tab: super::Tab, cx: &mut Context<Self>) {
         self.tab = tab;
+        cx.notify();
+    }
+
+    /// The open orders listed, as a read of the book does.
+    pub fn set_listed_orders(&mut self, orders: Vec<OrderRow>, cx: &mut Context<Self>) {
+        let mut snapshot = self.snapshot.clone();
+        snapshot.orders.data = Some(orders);
+        self.set_snapshot(snapshot, cx);
+    }
+
+    /// The environment's execution accounts, as a read does.
+    pub fn set_exec_accounts(&mut self, accounts: Vec<ExecAccount>, cx: &mut Context<Self>) {
+        self.acts.accounts = Some(accounts);
+        self.rebuild_orders(cx);
+        self.rebuild_positions(cx);
         cx.notify();
     }
 

@@ -4830,6 +4830,7 @@ mod book_orders;
 mod book_positions;
 mod choosing;
 mod environment;
+mod guards;
 mod markets_through;
 mod option_workspace;
 mod paper;

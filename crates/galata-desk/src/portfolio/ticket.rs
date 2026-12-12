@@ -311,16 +311,38 @@ impl Portfolio {
         if !self.actions.through {
             return None;
         }
+        if self.actions.not_answering {
+            return Some(("The environment is not answering.".into(), true));
+        }
         match self.ticket_accounts(t, cx) {
             None => Some(("Reading the accounts\u{2026}".into(), false)),
             Some(Err(why)) => Some((format!("The accounts could not be read: {why}."), true)),
-            Some(Ok((_, None))) => Some((
-                format!(
-                    "No account on {} takes this login\u{2019}s orders by hand.",
-                    t.venue
-                ),
-                true,
-            )),
+            Some(Ok((listed, None))) => {
+                // The account the ticket would have traded from, where it
+                // is the one that cannot be: the one remembered, or the
+                // venue's only one.
+                let remembered = t
+                    .account
+                    .clone()
+                    .or_else(|| Core::get(cx).store.ticket_account(&t.venue));
+                let refused = listed
+                    .iter()
+                    .find(|a| Some(&a.alias) == remembered.as_ref())
+                    .or_else(|| listed.first().filter(|_| listed.len() == 1))
+                    .and_then(|a| Some((a.alias.as_str(), a.reason?)));
+                Some((
+                    match refused {
+                        Some((alias, why)) => {
+                            format!("{}/{alias} cannot be traded from: {why}", t.venue)
+                        }
+                        None => format!(
+                            "No account on {} takes this login\u{2019}s orders by hand.",
+                            t.venue
+                        ),
+                    },
+                    true,
+                ))
+            }
             Some(Ok((_, Some(_)))) => None,
         }
     }

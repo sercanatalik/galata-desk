@@ -92,7 +92,7 @@ impl Book {
     /// Whether Cancel all can be used: an order of the desk's own is
     /// listed, and no action is in progress.
     pub fn can_cancel_many(&self) -> bool {
-        !self.acting() && !self.own_orders().is_empty()
+        !self.acting() && self.unanswered().is_none() && !self.own_orders().is_empty()
     }
 
     /// Cancel all was chosen: nothing is sent, a confirmation opens on the
@@ -211,7 +211,10 @@ impl Book {
         } else {
             protective.len()
         };
-        let Some(actor) = self.the_actor(cx).filter(|_| !sending.is_empty()) else {
+        let Some(actor) = self
+            .the_actor(cx)
+            .filter(|_| !sending.is_empty() && self.unanswered().is_none())
+        else {
             return;
         };
         self.acts.pending_many = sending.iter().map(|(o, _)| o.oid).collect();

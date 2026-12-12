@@ -654,8 +654,18 @@ impl PositionPanel {
                     now_ms,
                 ),
                 portfolio.can_act_now(),
-                portfolio.actions_blocked(true),
+                portfolio.position_blocked(market, cx),
                 !portfolio.market_orders(market).is_empty(),
+            )
+        };
+        // The position's own controls: an environment's are guarded by the
+        // position's account. Its take-profit and stop-loss are not set
+        // from here yet.
+        let (can_close, can_tpsl) = {
+            let portfolio = self.portfolio.read(cx);
+            (
+                portfolio.can_act_on_position(market, cx),
+                !portfolio.is_through() && can_act,
             )
         };
         *self.drawn_position.borrow_mut() = Some(model.clone());
@@ -1085,7 +1095,7 @@ impl PositionPanel {
                         .outline()
                         .label("Set TP / SL")
                         .accessibility_label(format!("Set TP / SL for {ticker}"))
-                        .disabled(!can_act)
+                        .disabled(!can_tpsl)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let m = tpsl_market.clone();
                             this.portfolio
@@ -1105,7 +1115,7 @@ impl PositionPanel {
                                 .active(loss.opacity(0.3)),
                         )
                         .accessibility_label(format!("Close {ticker} position"))
-                        .disabled(!can_act)
+                        .disabled(!can_close)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let m = close_market.clone();
                             this.portfolio

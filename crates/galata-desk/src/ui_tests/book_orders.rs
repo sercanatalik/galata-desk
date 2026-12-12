@@ -123,6 +123,15 @@ pub(super) fn open_listing(
     listed: Vec<OrderRow>,
     mine: Vec<OpenOrder>,
 ) -> Opened {
+    open_listing_desk(cx, listed, mine).0
+}
+
+/// The same, with the desk it is open in.
+pub(super) fn open_listing_desk(
+    cx: &mut TestAppContext,
+    listed: Vec<OrderRow>,
+    mine: Vec<OpenOrder>,
+) -> (Opened, gpui_kit::Entity<crate::desk::Desk>) {
     let (window, desk, dir) = super::environment::open(cx, false);
     super::environment::list(cx, &desk);
     cx.update_window(window.into(), |_, window, cx| {
@@ -156,13 +165,14 @@ pub(super) fn open_listing(
                 ..Snapshot::default()
             };
             view.set_snapshot(snapshot, cx);
+            view.set_exec_accounts(super::ticket_accounts::two_venues(), cx);
             view.set_own_orders("hyperliquid", "acct", mine, cx);
             view.set_algo_numbers(&[(7, "trend-bot")], cx);
             view.set_actor(actor);
             view.set_tab(Tab::Orders, cx);
         })
     });
-    (window, book, staged, dir)
+    ((window, book, staged, dir), desk)
 }
 
 fn press(
@@ -407,7 +417,7 @@ fn a_refusal_names_who_refused_and_a_silence_says_the_outcome_is_unknown(cx: &mu
 }
 
 /// A limit order of the desk's in `market`, known by `d-<oid>`.
-fn limit(oid: u64, market: &str) -> (OrderRow, serde_json::Value) {
+pub(super) fn limit(oid: u64, market: &str) -> (OrderRow, serde_json::Value) {
     let cloid = format!("0x{:032x}", 0xb0 + oid);
     let mut row = order(oid, "acct", Some(&cloid));
     row.market = market.into();
@@ -419,7 +429,7 @@ fn limit(oid: u64, market: &str) -> (OrderRow, serde_json::Value) {
 }
 
 /// The same, a stop-loss.
-fn stop(oid: u64, market: &str) -> (OrderRow, serde_json::Value) {
+pub(super) fn stop(oid: u64, market: &str) -> (OrderRow, serde_json::Value) {
     let (mut row, own) = limit(oid, market);
     row.kind = "Stop Market".into();
     row.side = Side::Sell;

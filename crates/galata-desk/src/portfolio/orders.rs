@@ -618,6 +618,21 @@ impl Trading for Staged {
     }
 }
 
+/// An environment's position actions, as the Markets position panel
+/// reaches them: the environment's Portfolio section guards and sends
+/// every one.
+#[derive(Clone)]
+#[allow(clippy::type_complexity)]
+pub struct ThroughPositions {
+    /// Why the position shown for a market cannot be acted on, as a
+    /// heading and a sentence.
+    pub blocked: Rc<dyn Fn(&MarketId, &App) -> Option<(String, String)>>,
+    /// Whether an action is with galata-markets and not yet answered.
+    pub acting: Rc<dyn Fn(&App) -> bool>,
+    /// Open the close form for the position shown for a market.
+    pub close: Rc<dyn Fn(&MarketId, &mut Window, &mut App)>,
+}
+
 /// What is being asked of the user before anything is sent.
 pub(super) enum Dialog {
     Cancel(OrderRow),
@@ -691,6 +706,11 @@ pub struct Actions {
     /// What places an order through galata-markets, where a test or a
     /// screenshot run stands in for it.
     pub(super) placer: Option<super::ticket::Placer>,
+    /// The open environment has stopped answering: nothing can be sent.
+    pub(super) not_answering: bool,
+    /// An environment's position actions, which its Portfolio section
+    /// guards and sends.
+    pub(super) through_positions: Option<ThroughPositions>,
     /// The strategies algos hold, each with its algo's name: an order by
     /// hand is never placed under one.
     pub(super) algo_strategies: Vec<(String, String)>,
@@ -743,6 +763,8 @@ impl Actions {
             exec: None,
             exec_read: None,
             placer: None,
+            not_answering: false,
+            through_positions: None,
             algo_strategies: Vec::new(),
             account_strategies: Default::default(),
             used_strategies: Vec::new(),
@@ -932,6 +954,57 @@ impl Portfolio {
     /// available and none is with the venue.
     pub fn can_act_now(&self) -> bool {
         self.can_act()
+    }
+
+    /// Whether this is an environment's portfolio, whose actions go through
+    /// its galata-markets.
+    pub fn is_through(&self) -> bool {
+        self.actions.through
+    }
+
+    /// How an environment's position actions are reached.
+    pub fn set_through_positions(&mut self, hooks: ThroughPositions) {
+        self.actions.through_positions = Some(hooks);
+    }
+
+    /// Whether the open environment is answering: while it is not, the
+    /// ticket cannot send and no position action can be used.
+    pub fn set_answering(&mut self, answering: bool, cx: &mut Context<Self>) {
+        if self.actions.not_answering == answering {
+            self.actions.not_answering = !answering;
+            cx.notify();
+        }
+    }
+
+    /// Why the position shown for `market` cannot be acted on, as a heading
+    /// and a sentence. `None` while it can be.
+    pub fn position_blocked(&self, market: &MarketId, cx: &App) -> Option<(String, String)> {
+        if !self.actions.through {
+            return self.actions_blocked(true);
+        }
+        if self.actions.not_answering {
+            return Some((
+                "The environment is not answering".into(),
+                "Position actions cannot be used: The environment is not answering.".into(),
+            ));
+        }
+        match &self.actions.through_positions {
+            Some(hooks) => (hooks.blocked)(market, cx),
+            None => self.actions_blocked(true),
+        }
+    }
+
+    /// Whether the position shown for `market` can be acted on now.
+    pub fn can_act_on_position(&self, market: &MarketId, cx: &App) -> bool {
+        if !self.actions.through {
+            return self.can_act();
+        }
+        self.position_blocked(market, cx).is_none()
+            && self
+                .actions
+                .through_positions
+                .as_ref()
+                .is_some_and(|hooks| !(hooks.acting)(cx))
     }
 
     /// Why order actions (or, with `positions`, position actions) cannot be

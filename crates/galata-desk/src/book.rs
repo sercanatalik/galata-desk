@@ -895,11 +895,13 @@ impl Render for Book {
                 .into_any_element(),
             (_, None) => div().into_any_element(),
         };
-        div()
+        v_flex()
             .id("book")
             .relative()
             .size_full()
-            .child(body)
+            // Said whatever else the section shows: nothing can be sent.
+            .children(self.guard_notice())
+            .child(div().flex_1().min_h_0().child(body))
             // A confirmation, over everything else here.
             .children(
                 self.order_dialog(cx)
