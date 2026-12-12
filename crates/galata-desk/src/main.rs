@@ -2,6 +2,7 @@
 
 mod algos;
 mod book;
+mod book_funding;
 mod choosing;
 mod connect;
 mod desk;

@@ -4822,6 +4822,7 @@ fn the_ticket_offers_the_quick_sizes_chosen_in_settings(cx: &mut TestAppContext)
 
 mod algos;
 mod book;
+mod book_funding;
 mod choosing;
 mod environment;
 mod markets_through;

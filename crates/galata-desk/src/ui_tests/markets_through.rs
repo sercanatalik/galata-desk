@@ -207,16 +207,13 @@ fn with_a_wallet_remembered_there_is_still_one_markets_and_it_is_the_environment
     let (window, desk, markets, _dir) = open_on_markets_as(cx, &["BTC"], true);
     cx.update_window(window.into(), |_, window, cx| {
         assert!(markets.read(cx).through_markets(cx));
-        // After the book, Markets and History come the wallet's sections,
-        // Markets not among them.
-        desk.update(cx, |desk, cx| desk.show_tab(3, window, cx));
-        assert_eq!(desk.read(cx).section(), Some(Section::Portfolio));
+        // After the environment's four come the wallet's sections: its
+        // portfolio, then Risk. Its Markets, Funding and History are not
+        // among them.
         desk.update(cx, |desk, cx| desk.show_tab(4, window, cx));
-        // Nor the wallet's History: Risk follows Funding.
+        assert_eq!(desk.read(cx).section(), Some(Section::Portfolio));
         desk.update(cx, |desk, cx| desk.show_tab(5, window, cx));
         assert_eq!(desk.read(cx).section(), Some(Section::Risk));
-        desk.update(cx, |desk, cx| desk.show_tab(4, window, cx));
-        assert_eq!(desk.read(cx).section(), Some(Section::Funding));
         assert!(
             desk.read(cx).markets_view().is_none(),
             "the wallet's Markets is not made"

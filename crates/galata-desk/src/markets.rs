@@ -3140,3 +3140,26 @@ mod call_level_tests {
         );
     }
 }
+
+impl Markets {
+    /// The hourly funding rate of each watched market that states one, by
+    /// venue and the venue's name for the market.
+    pub fn funding_rates(&self, cx: &gpui_kit::App) -> galata_desk_core::book_funding::Rates {
+        self.model
+            .read(cx)
+            .snapshot
+            .tiles
+            .iter()
+            .filter_map(|tile| {
+                let rate = tile.live.as_ref()?.funding?;
+                Some((
+                    (
+                        tile.market.venue().to_string(),
+                        tile.market.coin().to_string(),
+                    ),
+                    rate,
+                ))
+            })
+            .collect()
+    }
+}

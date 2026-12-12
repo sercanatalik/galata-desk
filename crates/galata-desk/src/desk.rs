@@ -14,6 +14,7 @@ use gpui_kit::{App, Context, Entity, Subscription, Task, TestSupportExt, Window,
 use crate::Core;
 use crate::algos::Algos;
 use crate::book::Book;
+use crate::book_funding::BookFunding;
 use crate::choosing::{Choosing, ChoosingEvent};
 use crate::connect::{self, ConnectState};
 use crate::environment::Environment;
@@ -67,6 +68,8 @@ enum Screen {
 }
 
 /// Where the window stands with environments (`desk-connection`).
+// One per window: the open environment's size costs nothing to carry.
+#[allow(clippy::large_enum_variant)]
 enum Stage {
     /// No environment layer: the sections that still read the venue for a
     /// wallet, as their own window tests open them. It goes with the wallet.
@@ -87,6 +90,11 @@ enum Stage {
         account: Entity<Portfolio>,
         /// The environment's Markets, read from its galata-markets.
         markets: Entity<Markets>,
+        /// What the book's positions pay and earn in funding.
+        funding: Entity<BookFunding>,
+        /// Hands Funding the book's positions and the watched markets'
+        /// rates as each changes.
+        _funding_inputs: Vec<gpui_kit::Subscription>,
         /// What the book's accounts did: trades, orders, funding, transfers.
         records: Entity<Records>,
         /// The environment's algos, read for as long as it is open.
@@ -110,6 +118,8 @@ pub enum Room {
     /// The whole book: every real account.
     Portfolio,
     Markets,
+    /// What the book's positions pay and earn in funding.
+    Funding,
     /// What the book's accounts did.
     History,
     Algos,
@@ -122,6 +132,7 @@ impl Room {
         match self {
             Room::Portfolio => "Portfolio",
             Room::Markets => "Markets",
+            Room::Funding => "Funding",
             Room::History => "History",
             Room::Algos => "Algos",
             Room::Squawk => "Squawk",
@@ -231,9 +242,16 @@ impl Desk {
         use galata_desk_core::markets::Address;
         let state = std::env::var("GALATA_DESK_SHOT_STATE").unwrap_or_default();
         let has = |key: &str| state.split(',').any(|kv| kv == key);
-        if !["demo", "squawk=1", "book=1", "markets=1", "history=1"]
-            .into_iter()
-            .any(has)
+        if ![
+            "demo",
+            "squawk=1",
+            "book=1",
+            "markets=1",
+            "history=1",
+            "funding=1",
+        ]
+        .into_iter()
+        .any(has)
         {
             return;
         }
@@ -253,6 +271,11 @@ impl Desk {
         );
         if has("markets=1") {
             self.show_room(Room::Markets, cx);
+        } else if has("funding=1") {
+            self.show_room(Room::Funding, cx);
+            if let Stage::Open { funding, .. } = &self.stage {
+                funding.update(cx, |view, cx| view.stage_for_shot(cx));
+            }
         } else if has("history=1") {
             self.show_room(Room::History, cx);
             if let Stage::Open { records, .. } = &self.stage {
@@ -322,6 +345,34 @@ impl Desk {
             cx.new(|cx| Markets::new(held, Some(client), window, cx))
         };
         let records = cx.new(|cx| Records::new(client.clone(), window, cx));
+        let funding = cx.new(|cx| BookFunding::new(client.clone(), window, cx));
+        let funding_inputs = vec![
+            cx.observe(&held, {
+                let funding = funding.clone();
+                move |_, held, cx| {
+                    let held = held.read(cx);
+                    // Nothing is handed over before the book is read.
+                    let (Some(positions), Some(accounts)) =
+                        (held.positions().map(<[_]>::to_vec), held.real_accounts())
+                    else {
+                        return;
+                    };
+                    funding.update(cx, |view, cx| view.set_positions(positions, accounts, cx));
+                }
+            }),
+            cx.observe(&markets, {
+                let funding = funding.clone();
+                move |_, markets, cx| {
+                    let rates = markets.read(cx).funding_rates(cx);
+                    // A test or a screenshot run hands the view its rates;
+                    // the markets there state none.
+                    let staged = cfg!(any(test, feature = "shot"));
+                    if !(staged && rates.is_empty()) {
+                        funding.update(cx, |view, cx| view.set_rates(rates, cx));
+                    }
+                }
+            }),
+        ];
         let algos = cx.new(|cx| Algos::new(client.clone(), window, cx));
         let name = environment.read(cx).name();
         let squawk = cx.new(|cx| Squawk::new(player(), client, name, cx));
@@ -331,6 +382,8 @@ impl Desk {
             book,
             account: held,
             markets,
+            funding,
+            _funding_inputs: funding_inputs,
             records,
             algos,
             squawk,
@@ -356,14 +409,14 @@ impl Desk {
         }
         // A paper account has no venue history: History reads the connected
         // wallet's, so it is not offered beside one.
-        // An open environment has its own Markets and History, which read
-        // its galata-markets: the wallet's are not offered beside them.
+        // An open environment has its own Markets, Funding and History,
+        // which read its galata-markets: the wallet's are not offered
+        // beside them.
         let open = matches!(self.stage, Stage::Open { .. });
         let mut sections = vec![Section::Portfolio];
         if !open {
-            sections.push(Section::Markets);
+            sections.extend([Section::Markets, Section::Funding]);
         }
-        sections.push(Section::Funding);
         if self.paper_shown.is_none() && !open {
             sections.push(Section::History);
         }
@@ -382,12 +435,13 @@ impl Desk {
         }
     }
 
-    /// The top bar's tab at `ix` was chosen: the book, Markets and History
-    /// first, then the wallet's sections (one tab for the wallet while none is
+    /// The top bar's tab at `ix` was chosen: the book, Markets, Funding and
+    /// History first, then the wallet's sections (one tab for the wallet while none is
     /// connected), then Algos and Squawk.
     pub(crate) fn show_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = ix.checked_sub(3) else {
-            return self.show_room([Room::Portfolio, Room::Markets, Room::History][ix], cx);
+        const FIRST: [Room; 4] = [Room::Portfolio, Room::Markets, Room::Funding, Room::History];
+        let Some(ix) = ix.checked_sub(FIRST.len()) else {
+            return self.show_room(FIRST[ix], cx);
         };
         let wallet = self.wallet_sections();
         let first_room = wallet.len().max(1);
@@ -1314,6 +1368,7 @@ impl Render for Desk {
                 book,
                 account,
                 markets,
+                funding,
                 records,
                 algos,
                 squawk,
@@ -1327,6 +1382,7 @@ impl Render for Desk {
                 let mut names: Vec<&'static str> = vec![
                     Room::Portfolio.name(),
                     Room::Markets.name(),
+                    Room::Funding.name(),
                     Room::History.name(),
                 ];
                 match wallet.is_empty() {
@@ -1341,13 +1397,14 @@ impl Render for Desk {
                 let chosen = match (room, &self.screen) {
                     (Some(Room::Portfolio), _) => 0,
                     (Some(Room::Markets), _) => 1,
-                    (Some(Room::History), _) => 2,
+                    (Some(Room::Funding), _) => 2,
+                    (Some(Room::History), _) => 3,
                     (Some(Room::Algos), _) => first_room,
                     (Some(Room::Squawk), _) => first_room + 1,
                     (None, Screen::Connected { section, .. }) => {
-                        3 + wallet.iter().position(|s| s == section).unwrap_or(0)
+                        4 + wallet.iter().position(|s| s == section).unwrap_or(0)
                     }
-                    (None, Screen::Connect(_)) => 3,
+                    (None, Screen::Connect(_)) => 4,
                 };
                 let tabs = TabBar::new("sections")
                     .segmented()
@@ -1366,6 +1423,7 @@ impl Render for Desk {
                                 markets.update(cx, |view, cx| view.status(cx)),
                                 String::new(),
                             ),
+                            Room::Funding => (funding.read(cx).status_mark(), String::new()),
                             Room::History => (records.read(cx).status_mark(), String::new()),
                             _ => (algos.read(cx).status(), algos.read(cx).last_read()),
                         };
@@ -1399,6 +1457,7 @@ impl Render for Desk {
                                         .map(|dialog| deferred(dialog).with_priority(3)),
                                 )
                                 .into_any_element(),
+                            Room::Funding => funding.clone().into_any_element(),
                             Room::History => records.clone().into_any_element(),
                             Room::Algos => algos.clone().into_any_element(),
                             Room::Squawk => squawk.clone().into_any_element(),
@@ -1462,6 +1521,14 @@ impl Desk {
     pub fn environment_markets(&self) -> Entity<Markets> {
         match &self.stage {
             Stage::Open { markets, .. } => markets.clone(),
+            _ => panic!("no environment is open"),
+        }
+    }
+
+    /// Funding of the open environment.
+    pub fn book_funding_view(&self) -> Entity<BookFunding> {
+        match &self.stage {
+            Stage::Open { funding, .. } => funding.clone(),
             _ => panic!("no environment is open"),
         }
     }

@@ -240,7 +240,8 @@ impl Portfolio {
         cx: &mut Context<Self>,
     ) -> Self {
         let actions = orders::Actions::with(std::rc::Rc::new(orders::ReadOnly), true, cx);
-        let (source, snapshots) = match client {
+        // The headless tests give the views that read it their figures.
+        let (source, snapshots) = match client.filter(|_| !cfg!(test)) {
             Some(client) => {
                 let feed = {
                     let _io = Core::get(cx).runtime.enter();
@@ -800,6 +801,12 @@ impl Portfolio {
     /// section marks the markets among them.
     pub fn positions(&self) -> Option<&[PositionRow]> {
         self.holdings().map(|h| h.positions.as_slice())
+    }
+
+    /// How many real accounts the book holds, once it has been read; `None`
+    /// for a wallet's portfolio.
+    pub fn real_accounts(&self) -> Option<usize> {
+        self.snapshot.book.as_ref().map(|book| book.accounts.len())
     }
 
     /// The account's open orders, once they have loaded. The Markets chart
