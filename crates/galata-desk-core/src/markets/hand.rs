@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 
 use super::data::Instrument;
 use super::exec::{NewOrder, Outcome};
-use super::{Client, MarketsError};
+use super::{Client, MarketsError, OrderLimits};
 use crate::trade::assets::Asset;
 
 /// An order and the account it is placed on.
@@ -218,6 +218,79 @@ pub async fn mid(client: &Client, venue: &str, ticker: &str) -> Result<Option<De
     }))
 }
 
+/// An order as this login's limits are held against it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub buy: bool,
+    /// The order's worth at the price it is held to.
+    pub value: Decimal,
+    /// What the account would hold in the instrument with the order
+    /// filled, signed, in the coin.
+    pub holding_after: Decimal,
+    /// The price it is held to: the limit, or a market order's worst.
+    pub price: Decimal,
+    /// The mid, where it is known.
+    pub mid: Option<Decimal>,
+    /// For a market order: how far through the mid it may fill, in percent.
+    pub market_pct: Option<Decimal>,
+}
+
+/// The limit of this login's that the order breaks, in words that name it;
+/// `None` where it breaks none. A limit galata-markets states no figure
+/// for is not checked here: galata-markets places nothing while one is
+/// missing, and such an account cannot be chosen.
+pub fn broken(limits: &OrderLimits, order: &Held) -> Option<String> {
+    use crate::format as f;
+    let figure = |text: &Option<String>| text.as_deref()?.parse::<Decimal>().ok();
+    if let Some(limit) = figure(&limits.order_usd)
+        && order.value > limit
+    {
+        return Some(format!(
+            "The order is worth {}, more than this login\u{2019}s order limit of {}.",
+            f::usd(order.value.round_dp(2)),
+            f::usd(limit)
+        ));
+    }
+    if let Some(limit) = figure(&limits.instrument_usd) {
+        let held = (order.holding_after * order.price).abs();
+        if held > limit {
+            return Some(format!(
+                "With this order the holding would be worth {}, more than this login\u{2019}s limit of {} in one instrument.",
+                f::usd(held.round_dp(2)),
+                f::usd(limit)
+            ));
+        }
+    }
+    if let Some(band) = figure(&limits.price_band_pct) {
+        if let Some(pct) = order.market_pct {
+            if pct > band {
+                return Some(format!(
+                    "A market order may fill up to {}% through the mid, more than this login\u{2019}s price band of {}%.",
+                    pct.normalize(),
+                    band.normalize()
+                ));
+            }
+        } else if let Some(mid) = order.mid.filter(|mid| !mid.is_zero()) {
+            // Through the mid: a buy above it, a sell below it.
+            let through = if order.buy {
+                order.price - mid
+            } else {
+                mid - order.price
+            } / mid
+                * Decimal::ONE_HUNDRED;
+            if through > band {
+                return Some(format!(
+                    "The price is {}% through the mid of {}, more than this login\u{2019}s price band of {}%.",
+                    through.round_dp(1).normalize(),
+                    mid.normalize(),
+                    band.normalize()
+                ));
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +355,71 @@ mod tests {
         );
         assert_eq!(read(&outcome("submitted", "0")), Placed::Sent);
         assert!(matches!(read(&outcome("odd", "0")), Placed::Unknown(_)));
+    }
+
+    #[test]
+    fn an_order_that_breaks_a_limit_is_named_with_the_limit() {
+        let d = |s: &str| s.parse::<Decimal>().unwrap();
+        let limits = OrderLimits {
+            order_usd: Some("1000".into()),
+            instrument_usd: Some("5000".into()),
+            price_band_pct: Some("5".into()),
+            ..OrderLimits::default()
+        };
+        let order = |value: &str, after: &str, price: &str| Held {
+            buy: true,
+            value: d(value),
+            holding_after: d(after),
+            price: d(price),
+            mid: Some(d("100")),
+            market_pct: None,
+        };
+        assert_eq!(broken(&limits, &order("1000", "10", "100")), None);
+        assert_eq!(
+            broken(&limits, &order("1000.5", "10", "100")).as_deref(),
+            Some(
+                "The order is worth $1,000.50, more than this login\u{2019}s order limit of $1,000.00."
+            )
+        );
+        // Small itself, but on top of what is held.
+        assert_eq!(
+            broken(&limits, &order("500", "55", "100")).as_deref(),
+            Some(
+                "With this order the holding would be worth $5,500.00, more than this login\u{2019}s limit of $5,000.00 in one instrument."
+            )
+        );
+        // A short holding counts by its size.
+        assert!(broken(&limits, &order("500", "-55", "100")).is_some());
+        // A buy 6% above the mid; a sell that far above it is not through.
+        assert_eq!(
+            broken(&limits, &order("530", "5", "106")).as_deref(),
+            Some(
+                "The price is 6% through the mid of 100, more than this login\u{2019}s price band of 5%."
+            )
+        );
+        let mut sell = order("530", "5", "106");
+        sell.buy = false;
+        assert_eq!(broken(&limits, &sell), None);
+        sell.price = d("94");
+        assert!(broken(&limits, &sell).is_some());
+        // A market order within the band, and with a narrower band.
+        let mut market = order("500", "5", "105");
+        market.market_pct = Some(d("5"));
+        assert_eq!(broken(&limits, &market), None);
+        let narrow = OrderLimits {
+            price_band_pct: Some("3".into()),
+            ..limits.clone()
+        };
+        assert_eq!(
+            broken(&narrow, &market).as_deref(),
+            Some(
+                "A market order may fill up to 5% through the mid, more than this login\u{2019}s price band of 3%."
+            )
+        );
+        // No mid known: the band is galata-markets' to hold.
+        let mut blind = order("530", "5", "106");
+        blind.mid = None;
+        assert_eq!(broken(&limits, &blind), None);
     }
 
     #[test]

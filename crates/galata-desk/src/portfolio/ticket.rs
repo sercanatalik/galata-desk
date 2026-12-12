@@ -331,6 +331,47 @@ impl Portfolio {
         self.ticket_accounts(t, cx)?.ok()?.1
     }
 
+    /// This login's limits on the account the ticket trades from.
+    fn ticket_limits(
+        &self,
+        t: &Ticket,
+        cx: &App,
+    ) -> Option<galata_desk_core::markets::OrderLimits> {
+        let alias = self.ticket_account(t, cx)?;
+        self.actions
+            .exec
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|a| a.venue == t.venue && a.alias == alias)?
+            .limits
+            .clone()
+    }
+
+    /// The limits as the ticket shows them: the largest order, the largest
+    /// holding in one instrument, and how far through the mid a price may
+    /// be. A figure not stated is said to be.
+    fn ticket_limit_words(&self, t: &Ticket, cx: &App) -> Option<[String; 3]> {
+        let limits = self.ticket_limits(t, cx)?;
+        let usd = |text: &Option<String>| {
+            text.as_deref()
+                .and_then(|text| text.parse::<Decimal>().ok())
+                .map_or("not stated".to_string(), f::usd)
+        };
+        Some([
+            usd(&limits.order_usd),
+            usd(&limits.instrument_usd),
+            limits
+                .price_band_pct
+                .as_deref()
+                .and_then(|text| text.parse::<Decimal>().ok())
+                .map_or("not stated".to_string(), |band| {
+                    format!("{}% through the mid", band.normalize())
+                }),
+        ])
+    }
+
     /// The strategies offered for an order through galata-markets: those
     /// this desk placed under since it started, latest first, then the
     /// chosen account's as galata-markets lists them; never one an algo
@@ -962,6 +1003,21 @@ impl Portfolio {
         if t.active == Fetch::Loading && !through {
             return Err(("Reading what this account can trade\u{2026}".into(), false));
         }
+        // This login's limits on the account, said before anything is sent.
+        if let Some(limits) = self.ticket_limits(t, cx) {
+            let signed = if t.buy { checked.size } else { -checked.size };
+            let held = hand::Held {
+                buy: t.buy,
+                value: checked.value(),
+                holding_after: ctx.position + signed,
+                price: checked.price,
+                mid: t.mid.got().copied(),
+                market_pct: t.at_market.then(|| Decimal::from(MARKET_SLIPPAGE_PCT)),
+            };
+            if let Some(named) = hand::broken(&limits, &held) {
+                return Err((named, true));
+            }
+        }
         let pricing = match worst {
             Some(worst) => Pricing::Market { worst },
             None => Pricing::Limit {
@@ -1450,6 +1506,20 @@ impl Portfolio {
                     .through
                     .then(|| self.ticket_account_rows(t, cx)),
             )
+            .children(self.ticket_limit_words(t, cx).map(|[order, holding, band]| {
+                let says = format!(
+                    "This login\u{2019}s limits: order {order}, holding in one instrument {holding}, price {band}"
+                );
+                div()
+                    .id("ticket-limits")
+                    .aria_label(says)
+                    .child(facts(vec![
+                        ("Order limit", mono(order)),
+                        ("Holding limit", mono(holding)),
+                        ("Price band", mono(band)),
+                    ]))
+                    .test_support()
+            }))
             .child(facts(if through {
                 // What the account can trade and its leverage are the
                 // venue's to say; the order is held to this login's limits.

@@ -59,7 +59,8 @@ type Opened = (
     tempfile::TempDir,
 );
 
-/// The development environment open, its accounts read, placing through
+/// The development environment open, its accounts read (their limits not
+/// figures, so nothing is held against them), placing through
 /// the stand-in.
 fn open(cx: &mut TestAppContext) -> Opened {
     let (window, _desk, book, dir) = open_with(cx, two_venues());
@@ -388,4 +389,66 @@ fn a_strategy_an_algo_holds_is_said_to_be_the_algos_and_cannot_be_sent(cx: &mut 
     );
     confirm(cx, window);
     assert!(staged.sent.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn above_the_order_limit_the_ticket_names_the_limit_and_cannot_send(cx: &mut TestAppContext) {
+    let (window, _desk, book, _dir) = open_with(cx, {
+        let mut accounts = two_venues();
+        accounts[0].limits = Some(galata_desk_core::markets::OrderLimits {
+            order_usd: Some("1000".into()),
+            instrument_usd: Some("5000".into()),
+            price_band_pct: Some("5".into()),
+            ..Default::default()
+        });
+        accounts
+    });
+    let staged = Rc::new(Staged::default());
+    let placer = staged.placer();
+    cx.update(|cx| book.update(cx, |view, _| view.set_placer(placer)));
+
+    // The ticket shows the limits the order is held to on the account.
+    fill(cx, window, &book, true, Some("66"), "10", "");
+    let shown = cx
+        .update_window(window.into(), |_, window, _| {
+            window
+                .try_find("ticket-limits")
+                .and_then(|found| found.label().map(str::to_string))
+        })
+        .unwrap();
+    assert_eq!(
+        shown.as_deref(),
+        Some(
+            "This login\u{2019}s limits: order $1,000.00, holding in one instrument $5,000.00, price 5% through the mid"
+        )
+    );
+    // 10 HYPE at 66 is within it.
+    assert_eq!(
+        cx.update(|cx| book.read(cx).ticket_state(cx)).map(|s| s.1),
+        Some(true)
+    );
+
+    // 16 HYPE at 66 is worth more than the order limit.
+    fill(cx, window, &book, true, Some("66"), "16", "");
+    assert_eq!(
+        cx.update(|cx| book.read(cx).ticket_state(cx)),
+        Some((
+            "The order is worth $1,056.00, more than this login\u{2019}s order limit of $1,000.00."
+                .to_string(),
+            false
+        ))
+    );
+    confirm(cx, window);
+    assert!(staged.sent.borrow().is_empty(), "nothing was sent");
+
+    // A price further through the mid than the band is named too.
+    fill(cx, window, &book, true, Some("72"), "1", "");
+    assert_eq!(
+        cx.update(|cx| book.read(cx).ticket_state(cx)),
+        Some((
+            "The price is 8.3% through the mid of 66.5, more than this login\u{2019}s price band of 5%."
+                .to_string(),
+            false
+        ))
+    );
 }
