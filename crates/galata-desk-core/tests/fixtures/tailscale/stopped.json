@@ -1,0 +1,7 @@
+{
+  "Version": "1.0.0",
+  "BackendState": "Stopped",
+  "Self": {"HostName": "mac-one", "DNSName": "mac-one.example-net.ts.net.", "UserID": 1001, "Online": false},
+  "Peer": null,
+  "User": {"1001": {"ID": 1001, "LoginName": "user@example.com"}}
+}

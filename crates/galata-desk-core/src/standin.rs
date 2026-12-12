@@ -59,6 +59,10 @@ struct World {
     asked: Vec<Asked>,
     orders: Vec<Held>,
     halted: bool,
+    /// Whether this Mac's login is admitted.
+    admits: bool,
+    /// The deployment's state, as its services report it.
+    state: String,
     /// The paths of the streams open now.
     open: Vec<String>,
     closed: usize,
@@ -93,8 +97,8 @@ impl StandIn {
         Self::build(Some(environment), true).await
     }
 
-    /// Something that answers its health route and names no environment:
-    /// a galata-markets from before environments, or another service.
+    /// A galata-markets that answers its health route and names no
+    /// environment.
     pub async fn unnamed() -> Self {
         Self::build(None, false).await
     }
@@ -111,6 +115,8 @@ impl StandIn {
                 asked: Vec::new(),
                 orders: Vec::new(),
                 halted: false,
+                admits: true,
+                state: "well".into(),
                 open: Vec::new(),
                 closed: 0,
             }),
@@ -142,6 +148,17 @@ impl StandIn {
         self.world()
             .canned
             .insert(format!("{method} {path}"), (status, body));
+    }
+
+    /// Refuse this Mac's login from now on: every route but the health
+    /// routes answers that it is not admitted.
+    pub fn refuses_the_login(&self) {
+        self.world().admits = false;
+    }
+
+    /// Say the deployment is `well`, `warning` or `down`.
+    pub fn says_it_is(&self, state: &str) {
+        self.world().state = state.to_string();
     }
 
     /// Halt, or resume, the shared account: its orders are refused.
@@ -278,8 +295,14 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 json!({"service": "galata-markets", "environment": name,
                        "trades_real_accounts": world.trades_real_accounts}),
             ),
-            None => (StatusCode::OK, "ok\n").into_response(),
+            // A galata-markets that states no environment.
+            None => said(200, json!({"service": "galata-markets"})),
         },
+        ("GET", ["v1", "health"]) => said(
+            200,
+            json!({"at_micros": 1, "state": world.state, "services": []}),
+        ),
+        _ if !world.admits => refuse(401, "this login is not admitted"),
         ("GET", ["v1", "accounts"]) => said(200, accounts()),
         ("GET", ["v1", "accounts", venue, alias, "now"]) => said(200, now(venue, alias)),
         ("GET", ["v1", "accounts", venue, alias, kind]) => said(200, history(venue, alias, kind)),

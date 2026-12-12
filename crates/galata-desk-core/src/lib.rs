@@ -5,6 +5,7 @@
 
 pub mod api_key;
 pub mod connect;
+pub mod discovery;
 pub mod drawdown;
 pub mod feed;
 pub mod format;
@@ -20,6 +21,7 @@ pub mod secrets;
 #[cfg(feature = "stand-in")]
 pub mod standin;
 pub mod store;
+pub mod tailscale;
 pub mod trade;
 pub mod tuning;
 pub mod venue;

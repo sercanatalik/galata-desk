@@ -26,9 +26,14 @@ async fn an_environment_says_what_it_is_and_the_desk_sends_no_token() {
     assert_eq!(health.environment.as_deref(), Some("main"));
     assert_eq!(health.trades_real_accounts, Some(true));
 
-    // Something that answers and names no environment is not one.
+    // A galata-markets that states no name says only what it is.
     let other = StandIn::unnamed().await;
-    assert!(other.client().health(WAIT).await.is_err());
+    let health = other.client().health(WAIT).await.unwrap();
+    assert_eq!(health.service.as_deref(), Some("galata-markets"));
+    assert_eq!(
+        (health.environment, health.trades_real_accounts),
+        (None, None)
+    );
 
     // Nothing at the address: no answer, within the wait.
     let gone = {

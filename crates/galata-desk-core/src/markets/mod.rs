@@ -430,6 +430,9 @@ pub const PERIODS: [(&str, &str, &str); 4] = [
 /// names no environment is not one the desk opens.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Health {
+    /// `galata-markets`, where it says what service it is.
+    #[serde(default)]
+    pub service: Option<String>,
     /// The environment's name, as its deployment configures it.
     #[serde(default)]
     pub environment: Option<String>,
@@ -596,6 +599,16 @@ impl Client {
         tokio::time::timeout(wait, self.get("/health"))
             .await
             .unwrap_or(Err(MarketsError::Unreachable))
+    }
+
+    /// `GET /v1/health`: the deployment's state as its services report it,
+    /// `well`, `warning` or `down`.
+    pub async fn deployment_state(&self) -> Result<String, MarketsError> {
+        let answer: Value = self.get("/v1/health").await?;
+        answer["state"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or(MarketsError::Unexpected { status: 200 })
     }
 
     /// `GET /v1/exec/accounts`: every execution account, and within what
