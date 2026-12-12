@@ -7,6 +7,7 @@
 //! venue (`activeAssetData`, the mid) wherever the venue has them.
 
 use galata_desk_core::market::{MarketId, PERPS_VENUE};
+use galata_desk_core::markets::hand::{self, Answered, HandOrder, Placed};
 use galata_desk_core::markets::{TicketAccount, ticket_accounts};
 use galata_desk_core::store::QuickSizes;
 use galata_desk_core::trade::assets::Asset;
@@ -15,6 +16,8 @@ use galata_desk_core::trade::rules::{
 };
 use galata_desk_core::trade::{Answer, NewOrder, Outcome, Pricing, Unavailable};
 use galata_desk_core::venue::{ActiveAsset, MarginMode};
+use std::rc::Rc;
+
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::checkbox::Checkbox;
@@ -25,6 +28,7 @@ use super::orders::{
     Acting, Doing, Report, explain, facts, field, message_line, mono, network_badge, note, refused,
     signer, unsent,
 };
+use super::strategies::OPENING;
 use super::*;
 
 /// Something the ticket asks the venue for when it opens.
@@ -87,6 +91,10 @@ impl Ticket {
         }
     }
 }
+
+/// What places an order through galata-markets and reads its outcome.
+pub type Placer =
+    Rc<dyn Fn(HandOrder) -> std::pin::Pin<Box<dyn std::future::Future<Output = Answered>>>>;
 
 /// A venue's accounts as the ticket lists them, and the one it trades from.
 type Listed = (Vec<TicketAccount>, Option<String>);
@@ -235,12 +243,43 @@ impl Portfolio {
             let runtime = Core::get(cx).runtime.clone();
             self.actions.exec_read = Some(cx.spawn(async move |this, cx| {
                 let read = runtime
-                    .spawn(async move { client.exec_accounts().await })
+                    .spawn(async move {
+                        let accounts = client.exec_accounts().await?;
+                        // Whose each strategy is: an algo's is never offered
+                        // or placed under. Not read is not "none": the
+                        // execution service still refuses an algo's.
+                        let held = client
+                            .algos()
+                            .await
+                            .map(|algos| {
+                                algos
+                                    .into_iter()
+                                    .map(|a| (a.strategy, a.name))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let mut strategies = std::collections::HashMap::new();
+                        for account in accounts.iter().filter(|a| a.takes_hand_orders().is_ok()) {
+                            if let Ok(names) =
+                                client.strategy_names(&account.venue, &account.alias).await
+                            {
+                                strategies
+                                    .insert((account.venue.clone(), account.alias.clone()), names);
+                            }
+                        }
+                        Ok::<_, galata_desk_core::markets::MarketsError>((
+                            accounts, held, strategies,
+                        ))
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     this.actions.exec = Some(match read {
-                        Ok(Ok(accounts)) => Ok(accounts),
-                        Ok(Err(e)) => Err(e.to_string()),
+                        Ok(Ok((accounts, held, strategies))) => {
+                            this.actions.algo_strategies = held;
+                            this.actions.account_strategies = strategies;
+                            Ok(accounts)
+                        }
+                        Ok(Err(e)) => Err(e.to_string().trim_end_matches('.').to_string()),
                         Err(_) => Err("the read was interrupted".into()),
                     });
                     cx.notify();
@@ -284,6 +323,205 @@ impl Portfolio {
             )),
             Some(Ok((_, Some(_)))) => None,
         }
+    }
+
+    /// The account the ticket trades from, once the accounts are read and
+    /// one takes orders by hand.
+    fn ticket_account(&self, t: &Ticket, cx: &App) -> Option<String> {
+        self.ticket_accounts(t, cx)?.ok()?.1
+    }
+
+    /// The strategies offered for an order through galata-markets: those
+    /// this desk placed under since it started, latest first, then the
+    /// chosen account's as galata-markets lists them; never one an algo
+    /// holds.
+    pub(super) fn through_strategies(&self) -> Vec<String> {
+        let mut offered = self.actions.used_strategies.clone();
+        if let Some(t) = &self.actions.ticket {
+            let alias = t.account.clone().or_else(|| {
+                let all = self.actions.exec.as_ref()?.as_ref().ok()?;
+                ticket_accounts(all, &t.venue, None).1
+            });
+            if let Some(names) = alias.and_then(|alias| {
+                self.actions
+                    .account_strategies
+                    .get(&(t.venue.clone(), alias))
+            }) {
+                for name in names {
+                    if !offered.contains(name) {
+                        offered.push(name.clone());
+                    }
+                }
+            }
+        }
+        offered.retain(|name| self.algo_holding(name).is_none() && name != OPENING);
+        offered
+    }
+
+    /// The algo that holds the strategy `name`, if one does.
+    fn algo_holding(&self, name: &str) -> Option<&str> {
+        self.actions
+            .algo_strategies
+            .iter()
+            .find(|(strategy, _)| strategy == name)
+            .map(|(_, algo)| algo.as_str())
+    }
+
+    /// Why the ticket cannot place at all, whatever it holds.
+    fn ticket_unavailable(&self) -> Option<Unavailable> {
+        if self.actions.through {
+            // An environment's orders go through galata-markets: the
+            // account list is the guard.
+            return (self.actions.placer.is_none() && self.actions.exec_client.is_none())
+                .then_some(Unavailable::ReadOnly);
+        }
+        self.actions.availability.as_ref().err().cloned()
+    }
+
+    /// What places the ticket's order through galata-markets.
+    fn the_placer(&self, cx: &App) -> Option<Placer> {
+        self.actions.placer.clone().or_else(|| {
+            let client = self.actions.exec_client.clone()?;
+            let runtime = Core::get(cx).runtime.clone();
+            Some(Rc::new(move |order: HandOrder| {
+                let client = client.clone();
+                let placing =
+                    runtime.spawn(async move { hand::place(&client, &order, &hand::WAITS).await });
+                Box::pin(async move {
+                    placing.await.unwrap_or(Answered {
+                        placed: Placed::Unknown("the request was interrupted".into()),
+                        repeat: false,
+                    })
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = Answered>>>
+            }) as Placer)
+        })
+    }
+
+    /// The user confirmed a ticket of an environment: one request to its
+    /// galata-markets for the chosen account, under an id of the desk's own.
+    fn confirm_through(
+        &mut self,
+        mut t: Box<Ticket>,
+        order: CheckedOrder,
+        pricing: Pricing,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(alias), Some(placer)) = (self.ticket_account(&t, cx), self.the_placer(cx)) else {
+            self.actions.ticket = Some(t);
+            return;
+        };
+        let typed = t.strategy.read(cx).value().trim().to_string();
+        let price = match pricing {
+            Pricing::Market { worst } => worst,
+            Pricing::Limit { price } => price,
+        };
+        let sending = HandOrder {
+            venue: t.venue.clone(),
+            alias: alias.clone(),
+            order: galata_desk_core::markets::exec::NewOrder {
+                client_order_id: galata_desk_core::trade::ClientId::fresh().hex(),
+                ticker: t.market.ticker().to_string(),
+                dex: Some(t.market.dex().to_string()).filter(|dex| !dex.is_empty()),
+                side: Some(if t.buy { "buy" } else { "sell" }.to_string()),
+                size: Some(rules::wire(order.size)),
+                // A market order is sent at its worst price, to fill at once
+                // or not at all.
+                price: Some(rules::wire(price)),
+                time_in_force: Some(if t.at_market { "ioc" } else { "gtc" }.to_string()),
+                reduce_only: t.reduce_only,
+                strategy: (!typed.is_empty()).then(|| typed.clone()),
+                ..Default::default()
+            },
+        };
+        if !typed.is_empty() {
+            self.actions.used_strategies.retain(|s| s != &typed);
+            self.actions.used_strategies.insert(0, typed);
+        }
+        // The account an order was last sent from is the one the venue's
+        // next ticket starts on.
+        let _ = Core::get(cx)
+            .store
+            .remember_ticket_account(&t.venue, &alias);
+        let what = OrderSummary {
+            buy: t.buy,
+            label: t.label(),
+            ticker: t.market.ticker().to_string(),
+            size: order.size,
+            price: order.price,
+            at_market: t.at_market,
+        };
+        t.sent = true;
+        self.actions.ticket = Some(t);
+        self.send_for(
+            Vec::new(),
+            Vec::new(),
+            Doing::Placing,
+            placer(sending),
+            cx,
+            move |answered| report_placed(&what, answered),
+        );
+    }
+
+    /// Read what a ticket of an environment needs from its galata-markets:
+    /// the market's size step and its mid. The headless tests hand them in.
+    fn fetch_through_facts(&mut self, market: MarketId, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
+        if let (Some(client), Some(venue)) = (
+            self.actions.exec_client.clone(),
+            self.actions.ticket.as_ref().map(|t| t.venue.clone()),
+        ) {
+            let runtime = Core::get(cx).runtime.clone();
+            self.actions.ticket_pricing = Some(cx.spawn(async move |this, cx| {
+                let (at, ticker) = (venue.clone(), market.ticker().to_string());
+                let read = runtime
+                    .spawn(async move {
+                        let said = |e: galata_desk_core::markets::MarketsError| {
+                            e.to_string().trim_end_matches('.').to_string()
+                        };
+                        let asset = client
+                            .instruments(&at)
+                            .await
+                            .map(|listed| hand::asset(&listed, &ticker))
+                            .map_err(said);
+                        let mid = hand::mid(&client, &at, &ticker)
+                            .await
+                            .map_err(|why| why.trim_end_matches('.').to_string());
+                        (asset, mid)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(t) = this
+                        .actions
+                        .ticket
+                        .as_mut()
+                        .filter(|t| t.market == market && t.venue == venue)
+                    else {
+                        return;
+                    };
+                    let (asset, mid) = read.unwrap_or_else(|_| {
+                        let why = || "the read was interrupted".to_string();
+                        (Err(why()), Err(why()))
+                    });
+                    t.asset = match asset {
+                        Ok(Some(asset)) => Fetch::Got(asset),
+                        Ok(None) => Fetch::Failed(
+                            "galata-markets states no size step for this market".into(),
+                        ),
+                        Err(why) => Fetch::Failed(why),
+                    };
+                    t.mid = match mid {
+                        Ok(Some(mid)) => Fetch::Got(mid),
+                        Ok(None) => {
+                            Fetch::Failed("galata-markets states no price for this market".into())
+                        }
+                        Err(why) => Fetch::Failed(why),
+                    };
+                    cx.notify();
+                });
+            }));
+        }
+        #[cfg(test)]
+        let _ = (&market, &cx);
     }
 
     /// Trade the ticket's venue from `alias`, and start from it next time.
@@ -524,7 +762,12 @@ impl Portfolio {
     /// Place the order the ticket shows. The ticket's button is the
     /// confirmation: it is enabled only while the form checks out.
     fn place_ticket(&mut self, cx: &mut Context<Self>) {
-        if !self.can_act() {
+        let can = if self.actions.through {
+            self.ticket_unavailable().is_none() && self.actions.pending.is_none()
+        } else {
+            self.can_act()
+        };
+        if !can {
             return;
         }
         if let Some(t) = self.actions.ticket.take() {
@@ -535,6 +778,9 @@ impl Portfolio {
     /// Ask the venue what the ticket needs: the market's number and size
     /// step, what the account can trade in it, and its mid.
     fn fetch_ticket_facts(&mut self, market: MarketId, cx: &mut Context<Self>) {
+        if self.actions.through {
+            return self.fetch_through_facts(market, cx);
+        }
         let trading = self.actions.trading.clone();
         self.actions.ticket_pricing = Some(cx.spawn(async move |this, cx| {
             fn still<'a>(this: &'a mut Portfolio, market: &MarketId) -> Option<&'a mut Ticket> {
@@ -616,12 +862,25 @@ impl Portfolio {
     }
 
     /// The account's position in the ticket's market, signed; zero for none.
-    fn ticket_position(&self, market: &MarketId) -> Decimal {
+    /// The position in the ticket's market: through galata-markets, the
+    /// one held in the account the ticket trades from.
+    fn ticket_position(&self, t: &Ticket, cx: &App) -> Decimal {
+        let market = &t.market;
+        let account = self
+            .actions
+            .through
+            .then(|| self.ticket_account(t, cx))
+            .flatten();
         self.holdings()
             .and_then(|h| {
-                h.positions
-                    .iter()
-                    .find(|p| p.dex == market.dex() && p.market == market.ticker())
+                h.positions.iter().find(|p| {
+                    p.dex == market.dex()
+                        && p.market == market.ticker()
+                        && (!self.actions.through
+                            || p.account.as_ref().is_some_and(|held| {
+                                held.venue == t.venue && Some(&held.alias) == account.as_ref()
+                            }))
+                })
             })
             .map(|p| p.size)
             .unwrap_or_default()
@@ -631,6 +890,25 @@ impl Portfolio {
     pub(super) fn ticket_check(&self, t: &Ticket, cx: &App) -> TicketCheck {
         if let Some(problem) = self.ticket_account_problem(t, cx) {
             return Err(problem);
+        }
+        // What the account can trade in the market is the venue's to say;
+        // through galata-markets the order is held to this login's limits.
+        let through = self.actions.through;
+        if through {
+            let typed = t.strategy.read(cx).value().trim().to_string();
+            if !typed.is_empty() {
+                if let Err(why) = super::strategies::strategy_name_ok(&typed) {
+                    return Err((why.into(), true));
+                }
+                if let Some(algo) = self.algo_holding(&typed) {
+                    return Err((
+                        format!(
+                            "The strategy {typed} is the algo {algo}\u{2019}s: an order by hand cannot be placed under it."
+                        ),
+                        true,
+                    ));
+                }
+            }
         }
         let Some(asset) = t.asset.got().copied() else {
             return Err(match &t.asset {
@@ -650,7 +928,7 @@ impl Portfolio {
             }
             (_, false) => None,
         };
-        if let Fetch::Failed(why) = &t.active {
+        if let (Fetch::Failed(why), false) = (&t.active, through) {
             return Err((
                 format!("What this account can trade could not be read: {why}."),
                 true,
@@ -674,14 +952,14 @@ impl Portfolio {
         };
         let ctx = OrderContext {
             asset,
-            position: self.ticket_position(&t.market),
+            position: self.ticket_position(t, cx),
             max_size: t.active.got().map(|a| a.max_size(t.buy)),
         };
         let checked = rules::check_order(&input, &ctx).map_err(|rule| {
             let unchanged = matches!(rule, Rule::SizeNotNumber) && size.trim().is_empty();
             (rule.to_string(), !unchanged)
         })?;
-        if t.active == Fetch::Loading {
+        if t.active == Fetch::Loading && !through {
             return Err(("Reading what this account can trade\u{2026}".into(), false));
         }
         let pricing = match worst {
@@ -799,6 +1077,9 @@ impl Portfolio {
             self.actions.ticket = Some(t);
             return;
         };
+        if self.actions.through {
+            return self.confirm_through(t, order, pricing, cx);
+        }
         // A real order's strategy must be one galata-markets would store:
         // said before anything is sent.
         if self.paper.is_none() && self.linked_account().is_some() {
@@ -978,8 +1259,9 @@ impl Portfolio {
         let network = Core::get(cx).network;
         let ticker = t.market.ticker().to_string();
         let checked = self.ticket_check(t, cx);
-        let unavailable = self.actions.availability.as_ref().err().cloned();
-        let position = self.ticket_position(&t.market);
+        let unavailable = self.ticket_unavailable();
+        let through = self.actions.through;
+        let position = self.ticket_position(t, cx);
         let side_button =
             |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
                 let buy = id == "ticket-buy";
@@ -1168,11 +1450,17 @@ impl Portfolio {
                     .through
                     .then(|| self.ticket_account_rows(t, cx)),
             )
-            .child(facts(vec![
-                ("Available", mono(available)),
-                ("Position", mono(position_text)),
-                ("Leverage", mono(leverage)),
-            ]));
+            .child(facts(if through {
+                // What the account can trade and its leverage are the
+                // venue's to say; the order is held to this login's limits.
+                vec![("Position", mono(position_text))]
+            } else {
+                vec![
+                    ("Available", mono(available)),
+                    ("Position", mono(position_text)),
+                    ("Leverage", mono(leverage)),
+                ]
+            }));
         if t.at_market {
             let worst = match (&t.mid, t.asset.got()) {
                 (Fetch::Got(mid), Some(asset)) => format!(
@@ -1293,8 +1581,10 @@ impl Portfolio {
                                 this.set_ticket(cx, |t| t.reduce_only = on)
                             })),
                     )
-                    // A paper order takes no take-profit or stop-loss.
-                    .when(self.paper.is_none(), |d| {
+                    // A paper order takes no take-profit or stop-loss. An
+                    // order through galata-markets takes them once its
+                    // protective orders are built.
+                    .when(self.paper.is_none() && !through, |d| {
                         d.child(
                             Checkbox::new("ticket-tpsl")
                                 .label("Take-profit / Stop-loss")
@@ -1317,8 +1607,13 @@ impl Portfolio {
                 false,
             ));
         }
-        if self.paper.is_some() || self.linked_account().is_some() {
+        if self.paper.is_some() || self.linked_account().is_some() || through {
             let used = self.offered_strategies();
+            let venue_name = if through {
+                t.venue.as_str()
+            } else {
+                "hyperliquid"
+            };
             body = body.child(field("Strategy".into(), &t.strategy)).child(
                 h_flex()
                     .gap_1()
@@ -1328,7 +1623,7 @@ impl Portfolio {
                         div()
                             .id("ticket-strategy-default")
                             .text_color(Palette::muted())
-                            .child("Empty is the venue's name: hyperliquid.")
+                            .child(format!("Empty is the venue's name: {venue_name}."))
                             .test_support(),
                     )
                     .children(used.into_iter().enumerate().map(|(i, name)| {
@@ -1380,6 +1675,38 @@ impl Portfolio {
                         } else {
                             typed
                         }),
+                    ),
+                ]
+            }
+            // Through galata-markets: the account it is placed on and the
+            // strategy it is placed under.
+            None if through => {
+                let typed = t.strategy.read(cx).value().trim().to_string();
+                let account = match self.ticket_account(t, cx) {
+                    Some(alias) => format!("{}/{alias}", t.venue),
+                    None => "\u{2014}".into(),
+                };
+                vec![
+                    ("Order value", mono(order_value)),
+                    ("Account", mono(account)),
+                    (
+                        "Strategy",
+                        div()
+                            .id("ticket-strategy-named")
+                            .aria_label(if typed.is_empty() {
+                                t.venue.clone()
+                            } else {
+                                typed.clone()
+                            })
+                            .font_family(MONO)
+                            .text_size(px(12.5))
+                            .child(if typed.is_empty() {
+                                t.venue.clone()
+                            } else {
+                                typed
+                            })
+                            .test_support()
+                            .into_any_element(),
                     ),
                 ]
             }
@@ -1476,9 +1803,11 @@ impl Portfolio {
                             )
                         }),
                 )
-                .child(note(
-                    "Nothing is sent until you confirm. This order can open or add to a position. Leverage is set on Hyperliquid.",
-                )),
+                .child(note(if through {
+                    "Nothing is sent until you confirm. This order can open or add to a position."
+                } else {
+                    "Nothing is sent until you confirm. This order can open or add to a position. Leverage is set on Hyperliquid."
+                })),
         };
 
         let buttons = if t.sent {
@@ -1576,6 +1905,117 @@ pub(super) struct OrderSummary {
     size: Decimal,
     price: Decimal,
     at_market: bool,
+}
+
+/// What the ticket says of an order sent through galata-markets, from the
+/// outcome read by the order's id.
+pub(super) fn report_placed(o: &OrderSummary, answered: Answered) -> Report {
+    let (did, side) = if o.buy {
+        ("Bought", "Buy")
+    } else {
+        ("Sold", "Sell")
+    };
+    let average = |a: Option<Decimal>| {
+        a.map(|a| format!(" at an average of {}", rules::wire(a)))
+            .unwrap_or_default()
+    };
+    let (text, more, problem) = match answered.placed {
+        Placed::Filled { size, average: a } => (
+            format!(
+                "{did} {} {}{}.",
+                rules::wire(size.unwrap_or(o.size)),
+                o.label,
+                average(a)
+            ),
+            None,
+            false,
+        ),
+        Placed::Partly {
+            size,
+            average: a,
+            rests,
+        } => (
+            format!(
+                "{did} {} of {} {}{}.",
+                rules::wire(size),
+                rules::wire(o.size),
+                o.label,
+                average(a)
+            ),
+            Some(if rests {
+                "The rest rests at its price, listed in Open orders.".to_string()
+            } else if o.at_market {
+                format!(
+                    "The rest did not fill within its worst price of {}; nothing is left resting.",
+                    rules::wire(o.price)
+                )
+            } else {
+                "The rest was cancelled; nothing is left resting.".to_string()
+            }),
+            false,
+        ),
+        Placed::Resting => (
+            format!(
+                "Order placed: {side} {} {} at {}. It is resting and listed in Open orders.",
+                rules::wire(o.size),
+                o.ticker,
+                rules::wire(o.price)
+            ),
+            None,
+            false,
+        ),
+        Placed::Sent => (
+            format!(
+                "Order sent: {side} {} {}. galata-markets stored it and the execution service has not answered yet; positions and orders are being reloaded.",
+                rules::wire(o.size),
+                o.ticker
+            ),
+            None,
+            false,
+        ),
+        Placed::Cancelled { by, reason } => (
+            if o.at_market {
+                format!(
+                    "Nothing filled within the worst price of {}; the order was cancelled.",
+                    rules::wire(o.price)
+                )
+            } else {
+                "The order was cancelled with nothing filled.".to_string()
+            },
+            match (by, reason) {
+                (Some(by), Some(reason)) => Some(format!("Cancelled by {by}: {reason}")),
+                (Some(by), None) => Some(format!("Cancelled by {by}.")),
+                (None, Some(reason)) => Some(reason),
+                (None, None) => None,
+            },
+            true,
+        ),
+        Placed::Refused { by, reason } => (
+            format!("{} refused the order: {reason}", by.words()),
+            None,
+            true,
+        ),
+        Placed::Unknown(why) => (
+            format!(
+                "No answer from galata-markets ({why}). The order may or may not have gone through; positions and orders are being reloaded."
+            ),
+            None,
+            true,
+        ),
+    };
+    // Sent before under this id: nothing was placed again.
+    let more = match (more, answered.repeat) {
+        (more, false) => more,
+        (None, true) => Some("This order's id was already used: nothing was placed again.".into()),
+        (Some(more), true) => Some(format!(
+            "{more} This order's id was already used: nothing was placed again."
+        )),
+    };
+    Report {
+        text: text.into(),
+        more: more.map(Into::into),
+        problem,
+    }
 }
 
 /// An IOC that met no order within its price is refused in these words.
@@ -1820,6 +2260,51 @@ impl Portfolio {
             .map(|t| t.price.read(cx).value().to_string())
     }
 
+    /// Hand the open ticket its market's size step and mid, as a read of
+    /// galata-markets does.
+    pub fn set_ticket_facts(&mut self, sz_decimals: u32, mid: Decimal, cx: &mut Context<Self>) {
+        if let Some(t) = &mut self.actions.ticket {
+            t.asset = Fetch::Got(Asset {
+                number: 0,
+                sz_decimals,
+                spot: false,
+            });
+            t.mid = Fetch::Got(mid);
+        }
+        cx.notify();
+    }
+
+    /// Place through `placer` in place of galata-markets.
+    pub fn set_placer(&mut self, placer: Placer) {
+        self.actions.placer = Some(placer);
+    }
+
+    /// The strategies algos hold, each with its algo's name, and the
+    /// strategies of `venue/alias`, as a read does.
+    pub fn set_strategies_read(
+        &mut self,
+        held: &[(&str, &str)],
+        venue: &str,
+        alias: &str,
+        names: &[&str],
+        cx: &mut Context<Self>,
+    ) {
+        self.actions.algo_strategies = held
+            .iter()
+            .map(|(strategy, algo)| (strategy.to_string(), algo.to_string()))
+            .collect();
+        self.actions.account_strategies.insert(
+            (venue.to_string(), alias.to_string()),
+            names.iter().map(|n| n.to_string()).collect(),
+        );
+        cx.notify();
+    }
+
+    /// How many times the lists were asked for again after an action.
+    pub fn reloads(&self) -> usize {
+        self.actions.refreshes
+    }
+
     /// Hand the ticket the environment's execution accounts, as a read does.
     pub fn set_exec_accounts(
         &mut self,
@@ -1873,8 +2358,8 @@ impl Portfolio {
         if let Some((text, _)) = self.ticket_account_problem(t, cx) {
             return Some((text, false));
         }
-        if let Some(why) = self.actions.availability.as_ref().err() {
-            return Some((explain(why, Acting::Placing).0, false));
+        if let Some(why) = self.ticket_unavailable() {
+            return Some((explain(&why, Acting::Placing).0, false));
         }
         Some(match self.ticket_check(t, cx) {
             Ok((order, pricing)) => (

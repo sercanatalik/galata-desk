@@ -16,7 +16,7 @@ use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 use crate::desk::Desk;
 use crate::portfolio::Portfolio;
 
-fn account(venue: &str, alias: &str, kind: &str, halted: bool) -> ExecAccount {
+pub(super) fn account(venue: &str, alias: &str, kind: &str, halted: bool) -> ExecAccount {
     let shared = kind == "shared";
     ExecAccount {
         venue: venue.into(),
@@ -30,7 +30,7 @@ fn account(venue: &str, alias: &str, kind: &str, halted: bool) -> ExecAccount {
 
 /// A venue with a master and a sub-account that take hand orders and an
 /// algo account, and a second venue with two that take hand orders.
-fn two_venues() -> Vec<ExecAccount> {
+pub(super) fn two_venues() -> Vec<ExecAccount> {
     vec![
         account("hyperliquid", "acct", "shared", false),
         account("hyperliquid", "acct_s2", "shared", false),
@@ -41,7 +41,7 @@ fn two_venues() -> Vec<ExecAccount> {
 }
 
 /// The development environment open on Markets, its accounts read.
-fn open_with(
+pub(super) fn open_with(
     cx: &mut TestAppContext,
     accounts: Vec<ExecAccount>,
 ) -> (
@@ -71,7 +71,7 @@ fn open_with(
     (window, desk, book, dir)
 }
 
-fn open_ticket(
+pub(super) fn open_ticket(
     cx: &mut TestAppContext,
     window: WindowHandle<Root>,
     book: &Entity<Portfolio>,

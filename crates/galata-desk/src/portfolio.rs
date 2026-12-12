@@ -31,6 +31,8 @@ mod orders;
 mod positions;
 pub mod strategies;
 mod ticket;
+#[cfg(test)]
+pub use ticket::Placer;
 
 #[cfg(test)]
 pub use orders::Staged;

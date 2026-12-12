@@ -400,6 +400,9 @@ impl Portfolio {
     /// every one the account has, most recent first (`strategy-desk-view`).
     /// For a real account, its linked account's.
     pub fn offered_strategies(&self) -> Vec<String> {
+        if self.actions.through {
+            return self.through_strategies();
+        }
         let mut offered = match (&self.paper, &self.real) {
             (Some(paper), _) => paper.used.clone(),
             (None, Some(real)) if real.linked.is_some() => Vec::new(),

@@ -15,6 +15,7 @@
 
 pub mod data;
 pub mod exec;
+pub mod hand;
 pub mod live;
 
 use std::collections::BTreeMap;
@@ -830,6 +831,22 @@ impl Client {
                 .find(|row| row.strategy == algo.strategy)
                 .map(|row| row.figures),
         })
+    }
+
+    /// The names of an account's strategies, as galata-markets lists them.
+    pub async fn strategy_names(
+        &self,
+        venue: &str,
+        alias: &str,
+    ) -> Result<Vec<String>, MarketsError> {
+        let list: StrategyList = self
+            .get(&format!("/v1/strategies/{venue}/{alias}?period=all"))
+            .await?;
+        Ok(list
+            .strategies
+            .into_iter()
+            .map(|row| row.strategy)
+            .collect())
     }
 
     /// What the algo's strategy holds now; nothing where it has not traded.

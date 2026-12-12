@@ -688,6 +688,16 @@ pub struct Actions {
     /// they could not be.
     pub(super) exec: Option<Result<Vec<galata_desk_core::markets::ExecAccount>, String>>,
     pub(super) exec_read: Option<Task<()>>,
+    /// What places an order through galata-markets, where a test or a
+    /// screenshot run stands in for it.
+    pub(super) placer: Option<super::ticket::Placer>,
+    /// The strategies algos hold, each with its algo's name: an order by
+    /// hand is never placed under one.
+    pub(super) algo_strategies: Vec<(String, String)>,
+    /// Each account's strategies, as galata-markets lists them.
+    pub(super) account_strategies: std::collections::HashMap<(String, String), Vec<String>>,
+    /// The strategies this desk placed under since it started, latest first.
+    pub(super) used_strategies: Vec<String>,
     pub(super) pending: Option<Pending>,
     pub(super) report: Option<Report>,
     pub(super) task: Option<Task<()>>,
@@ -732,6 +742,10 @@ impl Actions {
             exec_client: None,
             exec: None,
             exec_read: None,
+            placer: None,
+            algo_strategies: Vec::new(),
+            account_strategies: Default::default(),
+            used_strategies: Vec::new(),
             pending: None,
             report: None,
             task: None,
