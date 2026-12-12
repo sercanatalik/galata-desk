@@ -1,15 +1,12 @@
-//! The paper trader against a stand-in galata-markets, over real HTTP
-//! (`paper-desk`, task 6.5): what galata-markets answers becomes what the
-//! ticket and the Orders panel show, in the gate's own terms. The answers are
-//! galata-markets' own shapes and words; the figures are invented.
+//! The strategies client against a stand-in galata-markets, over real HTTP:
+//! an account's strategies read down to their fills, moved and renamed. The
+//! answers are galata-markets' own shapes and words; the figures are invented.
 
 use std::sync::{Arc, Mutex};
 
-use galata_desk_core::paper::{Client, PaperIds, PaperTrader};
+use galata_desk_core::paper::{Client, PaperIds};
 use galata_desk_core::risk::MarketsUrl;
 use galata_desk_core::rust_decimal::Decimal;
-use galata_desk_core::trade::assets::Asset;
-use galata_desk_core::trade::{Answer, NewOrder, Outcome, Pricing};
 use std::str::FromStr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -61,153 +58,6 @@ async fn markets_raw(
 
 fn d(s: &str) -> Decimal {
     Decimal::from_str(s).unwrap()
-}
-
-const BTC: Asset = Asset {
-    number: 0,
-    sz_decimals: 5,
-    spot: false,
-};
-
-fn order(size: &str) -> NewOrder {
-    NewOrder {
-        asset: BTC,
-        buy: true,
-        size: d(size),
-        pricing: Pricing::Market { worst: d("66000") },
-        reduce_only: false,
-        take_profit: None,
-        stop_loss: None,
-        client_id: galata_desk_core::trade::ClientId::fresh(),
-    }
-}
-
-#[tokio::test]
-async fn an_order_rejected_for_margin_is_refused_with_the_engines_reason() {
-    let (url, seen) = markets(|method, path| match (method, path) {
-        ("POST", "/v1/paper/accounts/alpha/orders") => (
-            202,
-            r#"{"order_id":"1","strategy":"hyperliquid","status":"submitted","duplicate":false}"#.into(),
-        ),
-        ("GET", p) if p.starts_with("/v1/paper/accounts/alpha/orders/") => (
-            200,
-            r#"{"status":"rejected","reason":"insufficient_margin: 11250 of initial margin exceeds 10000 of equity","filled":"0","average_price":null}"#.into(),
-        ),
-        _ => (404, r#"{"error":"no"}"#.into()),
-    })
-    .await;
-    let trader = PaperTrader::new(
-        Client::new(url, "token"),
-        "alpha".into(),
-        PaperIds::default(),
-    );
-    trader.remember(BTC, "", "BTC");
-    let answer = trader.place(&order("5")).await;
-    match answer {
-        Answer::Each(outcomes) => match &outcomes[..] {
-            [Outcome::Refused(why)] => assert!(why.starts_with("insufficient_margin"), "{why}"),
-            other => panic!("{other:?}"),
-        },
-        other => panic!("{other:?}"),
-    }
-    let seen = seen.lock().unwrap().clone();
-    assert_eq!(
-        seen[0], "POST /v1/paper/accounts/alpha/orders",
-        "placed on the paper account"
-    );
-    assert!(
-        !seen.iter().any(|r| r.contains("/exchange")),
-        "and nothing to a venue: {seen:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_filled_order_answers_with_its_size_and_average_price() {
-    let (url, _) = markets(|method, path| match (method, path) {
-        ("POST", _) => (
-            202,
-            r#"{"order_id":"2","strategy":"basis-carry","status":"submitted"}"#.into(),
-        ),
-        ("GET", _) => (
-            200,
-            r#"{"status":"filled","filled":"0.05","average_price":"65000.5"}"#.into(),
-        ),
-        _ => (404, "{}".into()),
-    })
-    .await;
-    let trader = PaperTrader::new(
-        Client::new(url, "token"),
-        "alpha".into(),
-        PaperIds::default(),
-    );
-    trader.remember(BTC, "", "BTC");
-    trader.set_strategy(Some("basis-carry".into()));
-    match trader.place(&order("0.05")).await {
-        Answer::Each(outcomes) => match &outcomes[..] {
-            [
-                Outcome::Done {
-                    filled: Some(traded),
-                    resting: false,
-                },
-            ] => {
-                assert_eq!(traded.size, Some(d("0.05")));
-                assert_eq!(traded.avg_price, Some(d("65000.5")));
-            }
-            other => panic!("{other:?}"),
-        },
-        other => panic!("{other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn cancelling_a_paper_order_goes_to_galata_markets_by_its_id() {
-    let (url, seen) = markets(|method, path| match (method, path) {
-        ("DELETE", "/v1/paper/accounts/alpha/orders/api-order-7") => {
-            (202, r#"{"status":"submitted"}"#.into())
-        }
-        ("DELETE", "/v1/paper/accounts/alpha/orders/1764400000000000001") => (
-            409,
-            r#"{"error":"order 1764400000000000001 is filled"}"#.into(),
-        ),
-        _ => (404, "{}".into()),
-    })
-    .await;
-    let ids = PaperIds::default();
-    let shown = ids.number("api-order-7");
-    let trader = PaperTrader::new(Client::new(url, "token"), "alpha".into(), ids);
-    // The row's number names the order's own id again.
-    assert_eq!(
-        trader.cancel(&[shown]).await,
-        Answer::Each(vec![Outcome::DONE])
-    );
-    match trader.cancel(&[1_764_400_000_000_000_001]).await {
-        Answer::Each(outcomes) => match &outcomes[..] {
-            [Outcome::Refused(why)] => assert!(why.contains("is filled"), "{why}"),
-            other => panic!("{other:?}"),
-        },
-        other => panic!("{other:?}"),
-    }
-    let seen = seen.lock().unwrap().clone();
-    assert!(
-        seen.contains(&"DELETE /v1/paper/accounts/alpha/orders/api-order-7".to_string()),
-        "{seen:?}"
-    );
-}
-
-#[tokio::test]
-async fn galata_markets_away_is_an_unknown_outcome_not_a_refusal() {
-    // Nothing listens: the order may or may not have been placed.
-    let url = MarketsUrl::parse("http://127.0.0.1:9").unwrap();
-    let trader = PaperTrader::new(
-        Client::new(url, "token"),
-        "alpha".into(),
-        PaperIds::default(),
-    );
-    trader.remember(BTC, "", "BTC");
-    assert!(matches!(
-        trader.place(&order("1")).await,
-        Answer::Unknown(_)
-    ));
 }
 
 /// galata-markets' strategies answer, as `tests/strategies_live.rs` there
@@ -262,35 +112,6 @@ async fn a_paper_accounts_strategies_are_read_down_to_their_fills() {
     // A name that is not a token never reaches galata-markets.
     assert!(client.strategy("alpha", "../accounts").await.is_err());
     assert!(!seen.lock().unwrap().iter().any(|r| r.contains("..")));
-}
-
-#[tokio::test]
-async fn the_paper_feed_reads_the_strategies_with_the_account() {
-    let (url, _) = markets(|_, path| match path {
-        "/v1/strategies/paper/alpha" => (200, STRATEGIES.into()),
-        p if p.starts_with("/v1/accounts/paper/alpha/now") => (200, r#"{"kinds":{}}"#.into()),
-        p if p.starts_with("/v1/accounts/paper/alpha/fills") => (200, r#"{"rows":[]}"#.into()),
-        _ => (404, "{}".into()),
-    })
-    .await;
-    let feed = galata_desk_core::paper::PaperFeed::start_every(
-        Client::new(url, "token"),
-        "alpha".into(),
-        std::time::Duration::from_millis(50),
-        std::time::Duration::from_secs(60),
-    );
-    let mut snapshots = feed.snapshots();
-    let read = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if let Some(s) = snapshots.borrow_and_update().strategies.data.clone() {
-                return s;
-            }
-            snapshots.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("the strategies are read with the account");
-    assert_eq!(read.rows.len(), 2);
 }
 
 // ---- attribute-real-accounts ------------------------------------------------------

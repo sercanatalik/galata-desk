@@ -166,7 +166,6 @@ fn a_linked_real_account_lists_its_strategies_and_names_the_account(cx: &mut Tes
     assert!(finds(cx, window, "strategy-trend"));
     assert!(finds(cx, window, "strategy-opening"), "its opening holding");
     assert!(finds(cx, window, "strategies-account"), "names the account");
-    assert!(!finds(cx, window, "strategies-paper"), "not paper");
     cx.update_window(window.into(), |_, _, cx| {
         assert_eq!(view.read(cx).strategy_account(), Some(main_account()));
         // An unknown realised PnL is not shown as a figure.
@@ -661,9 +660,34 @@ fn an_unlinked_wallet_places_under_the_venues_name_and_says_so(cx: &mut TestAppC
 
 // ---- the link (3.1) -----------------------------------------------------------------
 
+/// Open the app connected, with a galata-markets address and token saved.
+fn open_with_markets(
+    cx: &mut TestAppContext,
+) -> (
+    WindowHandle<Root>,
+    Entity<crate::desk::Desk>,
+    tempfile::TempDir,
+) {
+    let (window, desk, dir) = super::watcher::open_tall(cx);
+    let settings = super::watcher::open_settings_page(cx, window, &desk);
+    cx.update_window(window.into(), |_, window, cx| {
+        settings.update(cx, |view, cx| {
+            view.set_markets_text("http://100.64.0.7:8780", "test-markets-token", window, cx);
+            view.click_save_markets(window, cx);
+        });
+        window.render_frame(cx);
+        window.click("settings-done", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    (window, desk, dir)
+}
+
 #[gpui_kit::test]
 fn the_wallet_is_linked_in_settings_and_its_strategies_follow(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = super::paper::open_with_paper(cx, true);
+    let (window, desk, _dir) = open_with_markets(cx);
     let settings = super::watcher::open_settings_page(cx, window, &desk);
     cx.update_window(window.into(), |_, window, cx| {
         settings.update(cx, |s, cx| {

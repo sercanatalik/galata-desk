@@ -63,15 +63,14 @@ enum Tab {
     Balances,
     Positions,
     Orders,
-    /// A paper account's strategies (`strategy-desk-view`).
+    /// A linked account's strategies (`strategy-desk-view`).
     Strategies,
 }
 
 /// Where a portfolio's snapshots come from: the venue, for the connected
-/// account, or galata-markets, for a paper account (`add-paper-trading`).
+/// account, or galata-markets, for an open environment's book.
 enum Source {
     Venue(Feed),
-    Paper(galata_desk_core::paper::PaperFeed),
     /// Every real account of the open environment (`desk-data-source`).
     Book(galata_desk_core::book::BookFeed),
     /// Nothing is read: a screenshot run's.
@@ -83,7 +82,6 @@ impl Source {
     fn refresh_now(&self) {
         match self {
             Source::Venue(feed) => feed.refresh_now(),
-            Source::Paper(feed) => feed.refresh(),
             Source::Book(feed) => feed.refresh(),
             Source::Nothing => {}
         }
@@ -92,7 +90,6 @@ impl Source {
     fn after_action(&self) {
         match self {
             Source::Venue(feed) => feed.refresh_after_action(),
-            Source::Paper(feed) => feed.refresh(),
             Source::Book(feed) => feed.refresh(),
             Source::Nothing => {}
         }
@@ -105,29 +102,12 @@ impl Source {
     }
 }
 
-/// A paper account shown in place of the connected one.
-pub struct PaperShown {
-    /// `paper/alpha`.
-    pub label: String,
-    pub trader: std::sync::Arc<galata_desk_core::paper::PaperTrader>,
-    /// The account's equity, as last read, for what it can trade.
-    equity: std::sync::Arc<std::sync::Mutex<galata_desk_core::rust_decimal::Decimal>>,
-    /// The strategies this desk has placed the account's orders with, most
-    /// recent first: offered first by the ticket, before the account's own.
-    pub used: Vec<String>,
-    /// The account's alias, and galata-markets, for its strategies.
-    alias: String,
-    client: galata_desk_core::paper::Client,
-}
-
 pub struct Portfolio {
     /// The connected wallet; `None` for the book of an open environment,
     /// whose accounts are galata-markets' and have no address here.
     address: Option<Address>,
     snapshot: Snapshot,
     feed: Source,
-    /// Set when this portfolio is a paper account's (`paper-desk`).
-    paper: Option<PaperShown>,
     _watch: Task<()>,
     scope: Scope,
     period: Period,
@@ -181,56 +161,9 @@ impl Portfolio {
             Source::Venue(feed),
             snapshots,
             actions,
-            None,
             window,
             cx,
         )
-    }
-
-    /// **A paper account's portfolio** (`paper-desk`): its state from
-    /// galata-markets, its orders through galata-markets' paper routes, and
-    /// nothing through the gate. `address` is the connected account's, asked
-    /// for nothing but the venue's terms and prices.
-    pub fn new_paper(
-        address: Address,
-        account: galata_desk_core::paper::PaperAccount,
-        client: galata_desk_core::paper::Client,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let feed = {
-            let core = Core::get(cx);
-            let _io = core.runtime.enter();
-            galata_desk_core::paper::PaperFeed::start(client.clone(), account.alias.clone())
-        };
-        let snapshots = feed.snapshots();
-        let trader = std::sync::Arc::new(galata_desk_core::paper::PaperTrader::new(
-            client.clone(),
-            account.alias.clone(),
-            feed.ids(),
-        ));
-        let equity = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-        let paper = orders::Paper::new(&address, trader.clone(), equity.clone(), cx);
-        let actions = orders::Actions::with(std::rc::Rc::new(paper), true, cx);
-        let shown = PaperShown {
-            label: account.label(),
-            trader,
-            equity,
-            used: Vec::new(),
-            alias: account.alias.clone(),
-            client,
-        };
-        let mut this = Self::build(
-            Some(address),
-            Source::Paper(feed),
-            snapshots,
-            actions,
-            Some(shown),
-            window,
-            cx,
-        );
-        this.poll_paper_risk(cx);
-        this
     }
 
     /// **The book of an open environment**, as the account behind its
@@ -260,13 +193,7 @@ impl Portfolio {
                 (Source::Nothing, snapshots)
             }
         };
-        Self::build(None, source, snapshots, actions, None, window, cx)
-    }
-
-    /// The paper account shown, where this portfolio is one's.
-    #[cfg(test)]
-    pub fn paper(&self) -> Option<&PaperShown> {
-        self.paper.as_ref()
+        Self::build(None, source, snapshots, actions, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -275,7 +202,6 @@ impl Portfolio {
         feed: Source,
         snapshots: tokio::sync::watch::Receiver<Snapshot>,
         actions: orders::Actions,
-        paper: Option<PaperShown>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -364,7 +290,6 @@ impl Portfolio {
             address,
             snapshot: Snapshot::default(),
             feed,
-            paper,
             _watch: watch,
             scope: Scope::default(),
             period: Period::default(),
@@ -446,31 +371,6 @@ impl Portfolio {
         }
     }
 
-    /// **A paper account's rows, made actionable**: its orders name their
-    /// market by the number the ticket learned for it, or a stand-in where
-    /// none was learned; galata-markets checks the venue's rules either way.
-    /// And its equity is kept for what it can trade.
-    fn paper_rows(&self, mut snapshot: Snapshot) -> Snapshot {
-        let Some(paper) = &self.paper else {
-            return snapshot;
-        };
-        if let Some(holdings) = &snapshot.holdings.data
-            && let Ok(mut equity) = paper.equity.lock()
-        {
-            *equity = holdings.perps_equity;
-        }
-        if let Some(orders) = snapshot.orders.data.as_mut() {
-            for order in orders.iter_mut().filter(|o| o.asset.is_none()) {
-                order.asset = Some(galata_desk_core::trade::assets::Asset {
-                    number: 0,
-                    sz_decimals: 8,
-                    spot: false,
-                });
-            }
-        }
-        snapshot
-    }
-
     /// The positions list as Portfolio draws it, for a blotter to mirror:
     /// its buttons are Portfolio's own.
     pub fn positions_grid<'a>(&self, cx: &'a gpui_kit::App) -> &'a Grid {
@@ -488,7 +388,6 @@ impl Portfolio {
     }
 
     fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
-        let snapshot = self.paper_rows(snapshot);
         let holdings_changed = snapshot.holdings.data != self.snapshot.holdings.data;
         if holdings_changed && let Some(holdings) = &snapshot.holdings.data {
             let rows = holdings.balances.iter().map(balance_row).collect();
@@ -602,22 +501,11 @@ impl Portfolio {
             return div().into_any_element();
         };
         let full = address.as_str().to_string();
-        // A paper account is named as one, never by the wallet behind it.
-        let shown = match &self.paper {
-            Some(paper) => div()
-                .id("paper-account")
-                .font_family(MONO)
-                .text_size(px(12.5))
-                .text_color(Palette::amber())
-                .child(paper.label.clone())
-                .test_support()
-                .into_any_element(),
-            None => div()
-                .font_family(MONO)
-                .text_size(px(12.5))
-                .child(f::short_address(&full))
-                .into_any_element(),
-        };
+        let shown = div()
+            .font_family(MONO)
+            .text_size(px(12.5))
+            .child(f::short_address(&full))
+            .into_any_element();
         h_flex()
             .gap_2()
             .pr_3()
@@ -1179,8 +1067,8 @@ impl Portfolio {
                 "Open orders",
             ),
         ];
-        // A paper account's strategies, or a linked wallet's
-        // (`strategy-desk-view`, `strategy-account-link`).
+        // A linked wallet's strategies (`strategy-desk-view`,
+        // `strategy-account-link`).
         if self.offers_strategies() {
             labels.push(count(self.strategies().map(|s| s.rows.len()), "Strategies"));
         }
@@ -1601,19 +1489,6 @@ impl Portfolio {
         };
         snapshot.holdings.data = Some(holdings);
         snapshot.holdings.error = None;
-        self.apply(snapshot, cx);
-    }
-
-    /// Give the view a paper account's strategies, as if the feed had read
-    /// them.
-    pub fn set_strategies(
-        &mut self,
-        strategies: galata_desk_core::paper::Strategies,
-        cx: &mut Context<Self>,
-    ) {
-        let mut snapshot = self.snapshot.clone();
-        snapshot.strategies.data = Some(strategies);
-        snapshot.strategies.error = None;
         self.apply(snapshot, cx);
     }
 

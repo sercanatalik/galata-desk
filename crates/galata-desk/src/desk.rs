@@ -4,12 +4,11 @@
 use galata_desk_core::connect::{Attempt, AttemptEvent};
 use galata_desk_core::network::Network;
 use galata_desk_core::store::{Account, QuickSizes};
-use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Subscription, Task, TestSupportExt, Window, deferred, div};
+use gpui_kit::{App, Context, Entity, Subscription, TestSupportExt, Window, deferred, div};
 
 use crate::Core;
 use crate::algos::Algos;
@@ -29,7 +28,7 @@ use crate::squawk::Squawk;
 use crate::theme::Palette;
 use crate::watcher::WatcherSection;
 use crate::watcher_link::WatcherLink;
-use galata_desk_core::paper::{self, PaperAccount};
+use galata_desk_core::paper;
 use galata_desk_core::risk::MARKETS_TOKEN_NAME;
 use galata_desk_core::secrets::WATCHER_TOKEN_NAME;
 
@@ -167,13 +166,6 @@ pub struct Desk {
     watcher: Option<Entity<WatcherLink>>,
     /// The Watcher section, for as long as there is a connection to show.
     watcher_section: Option<Entity<WatcherSection>>,
-    /// The paper accounts galata-markets serves this desk (`paper-desk`),
-    /// as last read; empty while galata-markets is not connected.
-    paper_accounts: Vec<PaperAccount>,
-    /// The paper account shown in place of the connected one, by alias.
-    paper_shown: Option<String>,
-    /// Reading the paper accounts.
-    _paper_list: Task<()>,
 }
 
 impl Desk {
@@ -183,7 +175,7 @@ impl Desk {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // A remembered account opens straight to its portfolio.
         let screen = match Core::get(cx).store.account() {
-            Some(account) => Self::portfolio(account, None, window, cx),
+            Some(account) => Self::portfolio(account, window, cx),
             None => Screen::Connect(ConnectState::Idle { notice: None }),
         };
         #[allow(unused_mut)]
@@ -193,12 +185,8 @@ impl Desk {
             settings: None,
             watcher: None,
             watcher_section: None,
-            paper_accounts: Vec::new(),
-            paper_shown: None,
-            _paper_list: Task::ready(()),
         };
         this.reconnect_watcher(window, cx);
-        this.reload_paper(cx);
         #[cfg(feature = "shot")]
         if std::env::var("GALATA_DESK_SHOT_STATE")
             .unwrap_or_default()
@@ -223,9 +211,6 @@ impl Desk {
             settings: None,
             watcher: None,
             watcher_section: None,
-            paper_accounts: Vec::new(),
-            paper_shown: None,
-            _paper_list: Task::ready(()),
         };
         #[cfg(feature = "shot")]
         this.stage_for_shot(window, cx);
@@ -444,11 +429,10 @@ impl Desk {
             _guards,
         };
         self.screen = match account {
-            Some(account) => Self::portfolio(account, None, window, cx),
+            Some(account) => Self::portfolio(account, window, cx),
             None => Screen::Connect(ConnectState::Idle { notice: None }),
         };
         self.reconnect_watcher(window, cx);
-        self.reload_paper(cx);
         cx.notify();
     }
 
@@ -458,8 +442,6 @@ impl Desk {
         if !matches!(self.screen, Screen::Connected { .. }) {
             return Vec::new();
         }
-        // A paper account has no venue history: History reads the connected
-        // wallet's, so it is not offered beside one.
         // An open environment has its own Markets, Funding and History,
         // which read its galata-markets: the wallet's are not offered
         // beside them.
@@ -468,7 +450,7 @@ impl Desk {
         if !open {
             sections.extend([Section::Markets, Section::Funding]);
         }
-        if self.paper_shown.is_none() && !open {
+        if !open {
             sections.push(Section::History);
         }
         sections.push(Section::Risk);
@@ -555,9 +537,6 @@ impl Desk {
         squawk.update(cx, |view, _| view.leave());
         // Every section, stream and connection first; then the environment.
         self.settings = None;
-        self.paper_shown = None;
-        self.paper_accounts.clear();
-        self._paper_list = Task::ready(());
         self.screen = Screen::Connect(ConnectState::Idle { notice: None });
         self.set_watcher_link(None, None, cx);
         let choosing = cx.new(|cx| Choosing::after_leaving(Some(left), cx));
@@ -679,7 +658,6 @@ impl Desk {
         let core = Core::get(cx);
         // A choice that could not be saved still applies until the app quits.
         let _ = core.store.save_settings(&core.settings());
-        self.reload_paper(cx);
         if let Screen::Connected { risk, markets, .. } = &self.screen {
             risk.update(cx, |risk, cx| risk.reconnect(cx));
             // And the shared watchlist, which is galata-markets' too.
@@ -820,8 +798,7 @@ impl Desk {
         if matches!(self.screen, Screen::Connected { .. })
             && let Some(account) = Core::get(cx).store.account()
         {
-            self.paper_shown = None;
-            self.screen = Self::portfolio(account, None, window, cx);
+            self.screen = Self::portfolio(account, window, cx);
             self.reconnect_watcher(window, cx);
         }
         // Each network has its own API key.
@@ -875,9 +852,6 @@ impl Desk {
     /// The wallet's link changed: the connected account's portfolio reads
     /// its strategies under the new one.
     fn relink(&mut self, cx: &mut Context<Self>) {
-        if self.paper_shown.is_some() {
-            return;
-        }
         let Some(account) = Core::get(cx).store.account() else {
             return;
         };
@@ -887,79 +861,14 @@ impl Desk {
         }
     }
 
-    /// Read again which paper accounts galata-markets serves this desk.
-    fn reload_paper(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = Self::paper_client(cx) else {
-            self.paper_accounts.clear();
-            cx.notify();
-            return;
-        };
-        // The headless tests set the accounts directly, and a screenshot
-        // names no paper account: the pictures are published.
-        if cfg!(test) || cfg!(feature = "shot") {
-            return;
-        }
-        let runtime = Core::get(cx).runtime.clone();
-        self._paper_list = cx.spawn(async move |this, cx| {
-            let read = runtime.spawn(async move { client.accounts().await });
-            let accounts = read.await.ok().and_then(Result::ok).unwrap_or_default();
-            let _ = this.update(cx, |this, cx| this.set_paper_accounts(accounts, cx));
-        });
-    }
-
-    /// The paper accounts the desk may show.
-    pub fn set_paper_accounts(&mut self, accounts: Vec<PaperAccount>, cx: &mut Context<Self>) {
-        self.paper_accounts = accounts;
-        cx.notify();
-    }
-
-    /// **Show a paper account, or the connected one** (`paper-desk`): the
-    /// screen is built again around it, in the Portfolio section. An open
-    /// ticket goes with the screen it was opened on, so a paper order is never
-    /// carried over to the real account, nor the reverse.
-    pub fn show_account(
-        &mut self,
-        alias: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(account) = Core::get(cx).store.account() else {
-            return;
-        };
-        let paper = alias.as_ref().and_then(|alias| {
-            let account = self
-                .paper_accounts
-                .iter()
-                .find(|a| &a.alias == alias)?
-                .clone();
-            Some((account, Self::paper_client(cx)?))
-        });
-        self.paper_shown = paper.as_ref().map(|(a, _)| a.alias.clone());
-        self.screen = Self::portfolio(account, paper, window, cx);
-        cx.notify();
-    }
-
-    fn portfolio(
-        account: Account,
-        paper: Option<(PaperAccount, paper::Client)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Screen {
+    fn portfolio(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Screen {
         let address = account.address.as_str().to_string();
-        let real = paper.is_none();
         let wallet = account.address.clone();
-        let view = cx.new(|cx| match paper {
-            Some((paper, client)) => {
-                Portfolio::new_paper(account.address, paper, client, window, cx)
-            }
-            None => Portfolio::new(account.address, window, cx),
-        });
+        let view = cx.new(|cx| Portfolio::new(account.address, window, cx));
         // The connected wallet's strategies, where galata-markets is
         // connected: by the galata account it is linked to
         // (`strategy-account-link`).
-        if real {
-            Self::link_strategies(&view, &wallet, cx);
-        }
+        Self::link_strategies(&view, &wallet, cx);
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             PortfolioEvent::Disconnect => this.disconnect(cx),
             PortfolioEvent::OpenSettings => this.open_settings(window, cx),
@@ -1185,8 +1094,7 @@ impl Desk {
             AttemptEvent::Connected(address) => {
                 let account = Account::proven_now(address);
                 let stored = Core::get(cx).store.remember(&account);
-                self.paper_shown = None;
-                self.screen = Self::portfolio(account, None, window, cx);
+                self.screen = Self::portfolio(account, window, cx);
                 self.reconnect_watcher(window, cx);
                 if let (Err(error), Screen::Connected { portfolio, .. }) = (stored, &self.screen) {
                     portfolio.update(cx, |view, cx| {
@@ -1220,51 +1128,7 @@ impl Section {
     }
 }
 
-impl Desk {
-    /// **Which account is shown** (`paper-desk`): the connected wallet and each
-    /// paper account galata-markets serves this desk. With galata-markets not
-    /// connected, the desk says paper trading needs it.
-    fn account_picker(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        if self.paper_accounts.is_empty() {
-            let connected = Self::paper_client(cx).is_some();
-            return Button::new("paper-unavailable")
-                .ghost()
-                .small()
-                .label("Paper")
-                .disabled(true)
-                .tooltip(if connected {
-                    "No paper account: create one through galata-markets"
-                } else {
-                    "Paper trading needs galata-markets: connect it in Settings"
-                })
-                .into_any_element();
-        }
-        let mut names = vec!["Wallet".to_string()];
-        names.extend(self.paper_accounts.iter().map(PaperAccount::label));
-        let chosen = self
-            .paper_shown
-            .as_ref()
-            .and_then(|alias| self.paper_accounts.iter().position(|a| &a.alias == alias))
-            .map_or(0, |i| i + 1);
-        let aliases: Vec<String> = self
-            .paper_accounts
-            .iter()
-            .map(|a| a.alias.clone())
-            .collect();
-        TabBar::new("account-picker")
-            .segmented()
-            .small()
-            .selected_index(chosen)
-            .on_click(cx.listener(move |this, ix: &usize, window, cx| {
-                let alias = ix.checked_sub(1).and_then(|i| aliases.get(i).cloned());
-                if alias != this.paper_shown {
-                    this.show_account(alias, window, cx);
-                }
-            }))
-            .children(names)
-            .into_any_element()
-    }
-}
+impl Desk {}
 
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1298,22 +1162,6 @@ impl Render for Desk {
                         .text_size(gpui_kit::px(11.5))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .child("TESTNET")
-                        .test_support(),
-                )
-            })
-            // Nor that this is not a real account.
-            .when(self.paper_shown.is_some() && self.settings.is_none(), |d| {
-                d.child(
-                    div()
-                        .id("paper-badge")
-                        .ml_1()
-                        .px_2()
-                        .rounded(gpui_kit::px(5.))
-                        .bg(Palette::amber().opacity(0.16))
-                        .text_color(Palette::amber())
-                        .text_size(gpui_kit::px(11.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("PAPER")
                         .test_support(),
                 )
             });
@@ -1402,7 +1250,6 @@ impl Render for Desk {
                 let end = h_flex()
                     .gap_2()
                     .child(status)
-                    .child(self.account_picker(cx))
                     .child(account)
                     .into_any_element();
                 // The account in one line, under whichever section is shown.

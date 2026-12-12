@@ -65,7 +65,7 @@ pub(super) struct Ticket {
     price: Entity<InputState>,
     take_profit: Entity<InputState>,
     stop_loss: Entity<InputState>,
-    /// A paper order's strategy: empty is the venue's name (`paper-desk`).
+    /// The order's strategy: empty is the venue's name.
     strategy: Entity<InputState>,
     asset: Fetch<Asset>,
     active: Fetch<ActiveAsset>,
@@ -1160,7 +1160,7 @@ impl Portfolio {
         }
         // A real order's strategy must be one galata-markets would store:
         // said before anything is sent.
-        if self.paper.is_none() && self.linked_account().is_some() {
+        if self.linked_account().is_some() {
             let typed = t.strategy.read(cx).value().trim().to_string();
             if !typed.is_empty()
                 && let Err(why) = super::strategies::strategy_name_ok(&typed)
@@ -1185,16 +1185,6 @@ impl Portfolio {
             stop_loss: order.stop_loss,
             client_id: galata_desk_core::trade::ClientId::fresh(),
         };
-        // A paper order carries its strategy (`paper-desk`); the account
-        // remembers it to offer again.
-        if let Some(paper) = &mut self.paper {
-            let typed = t.strategy.read(cx).value().trim().to_string();
-            paper.trader.set_strategy(Some(typed.clone()));
-            if !typed.is_empty() {
-                paper.used.retain(|s| s != &typed);
-                paper.used.insert(0, typed);
-            }
-        }
         // A real order's strategy is stored under its client id first, then
         // the order is sent whatever came of that (`order-actions`).
         let store = self.store_for(&new_order, &t, cx);
@@ -1244,7 +1234,7 @@ impl Portfolio {
     }
 
     /// What a real order's strategy is stored as before it is sent, and the
-    /// storing: `None` for a paper order, an unlinked wallet, or the venue's
+    /// storing: `None` for an unlinked wallet, or the venue's
     /// name.
     #[allow(clippy::type_complexity)]
     fn store_for(
@@ -1256,9 +1246,6 @@ impl Portfolio {
         Stored,
         std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>,
     )> {
-        if self.paper.is_some() {
-            return None;
-        }
         let account = self.linked_account()?;
         let typed = t.strategy.read(cx).value().trim().to_string();
         if typed.is_empty() {
@@ -1673,10 +1660,9 @@ impl Portfolio {
                                 this.set_ticket(cx, |t| t.reduce_only = on)
                             })),
                     )
-                    // A paper order takes no take-profit or stop-loss. An
-                    // order through galata-markets takes them once its
-                    // protective orders are built.
-                    .when(self.paper.is_none() && !through, |d| {
+                    // An order through galata-markets takes a take-profit
+                    // and stop-loss once its protective orders are built.
+                    .when(!through, |d| {
                         d.child(
                             Checkbox::new("ticket-tpsl")
                                 .label("Take-profit / Stop-loss")
@@ -1688,10 +1674,9 @@ impl Portfolio {
                         )
                     }),
             );
-        // A paper order names its strategy: empty is the venue's name, and
-        // every strategy the account has used is offered, this desk's latest
-        // first (`strategy-desk-view`).
-        if self.paper.is_none() && self.real.is_some() && self.linked_account().is_none() {
+        // An order names its strategy: empty is the venue's name, and every
+        // strategy the account has used is offered (`strategy-desk-view`).
+        if self.real.is_some() && self.linked_account().is_none() {
             body = body.child(message_line(
                 "ticket-strategy-unlinked",
                 "This wallet is not linked to a galata account: the order is placed under hyperliquid. Link it in Settings."
@@ -1699,7 +1684,7 @@ impl Portfolio {
                 false,
             ));
         }
-        if self.paper.is_some() || self.linked_account().is_some() || through {
+        if self.linked_account().is_some() || through {
             let used = self.offered_strategies();
             let venue_name = if through {
                 t.venue.as_str()
@@ -1751,28 +1736,10 @@ impl Portfolio {
                     ("At SL", mono(estimate(sl_text))),
                 ]));
         }
-        body = body.child(facts(match &self.paper {
-            // A paper order is never signed, and no network takes it.
-            Some(paper) => {
-                let typed = t.strategy.read(cx).value().trim().to_string();
-                vec![
-                    ("Order value", mono(order_value)),
-                    ("Margin", mono(margin)),
-                    ("Fee", mono(fee)),
-                    ("Account", paper_badge(&paper.label)),
-                    (
-                        "Strategy",
-                        mono(if typed.is_empty() {
-                            "hyperliquid".into()
-                        } else {
-                            typed
-                        }),
-                    ),
-                ]
-            }
+        body = body.child(facts(match () {
             // Through galata-markets: the account it is placed on and the
             // strategy it is placed under.
-            None if through => {
+            () if through => {
                 let typed = t.strategy.read(cx).value().trim().to_string();
                 let account = match self.ticket_account(t, cx) {
                     Some(alias) => format!("{}/{alias}", t.venue),
@@ -1817,7 +1784,7 @@ impl Portfolio {
                     ),
                 ]
             }
-            None => {
+            () => {
                 let mut facts = vec![
                     ("Order value", mono(order_value)),
                     ("Margin", mono(margin)),
@@ -1936,11 +1903,6 @@ impl Portfolio {
                 Ok((order, _)) => format!("{verb} {} {ticker}", rules::wire(order.size)),
                 Err(_) => format!("{verb} {ticker}"),
             };
-            // The confirm control names the paper account it places on.
-            let label = match &self.paper {
-                Some(paper) => format!("{label} on {}", paper.label),
-                None => label,
-            };
             h_flex()
                 .gap_2()
                 .justify_end()
@@ -1964,10 +1926,7 @@ impl Portfolio {
                 )
                 .into_any_element()
         };
-        let title = match &self.paper {
-            Some(_) => format!("PAPER \u{b7} Place an order \u{b7} {}", t.label()),
-            None => format!("Place an order \u{b7} {}", t.label()),
-        };
+        let title = format!("Place an order \u{b7} {}", t.label());
         (title, body.into_any_element(), buttons)
     }
 }
@@ -1983,25 +1942,6 @@ pub struct Stored {
     pub strategy: String,
     /// `None` while it is being stored.
     pub outcome: std::rc::Rc<std::cell::RefCell<Option<Result<(), String>>>>,
-}
-
-/// The paper account an order goes to, marked as paper.
-fn paper_badge(label: &str) -> AnyElement {
-    h_flex()
-        .gap_1()
-        .child(
-            div()
-                .id("ticket-paper-badge")
-                .px_1()
-                .rounded(px(4.))
-                .bg(Palette::amber().opacity(0.16))
-                .text_color(Palette::amber())
-                .text_size(px(11.))
-                .child("PAPER")
-                .test_support(),
-        )
-        .child(div().font_family(MONO).child(label.to_string()))
-        .into_any_element()
 }
 
 /// What a sent order was, to say what came of it.
@@ -2333,23 +2273,6 @@ impl Portfolio {
 
 #[cfg(test)]
 impl Portfolio {
-    /// Whether an action could be taken now, and who it is shown as acting
-    /// for: the signing wallet, or a paper account.
-    pub fn acting_as(&self) -> (bool, Option<String>) {
-        (
-            self.actions.availability.is_ok(),
-            self.actions.wallet.clone(),
-        )
-    }
-
-    /// The ticket's strategy field, as typed.
-    pub fn ticket_strategy_text(&self, cx: &App) -> Option<String> {
-        self.actions
-            .ticket
-            .as_ref()
-            .map(|t| t.strategy.read(cx).value().to_string())
-    }
-
     /// Type into the ticket's strategy field.
     pub fn type_ticket_strategy(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = &self.actions.ticket {
