@@ -61,22 +61,26 @@ impl Dialog {
 pub(super) struct Acts {
     /// The desk's own open orders, by account, as the execution route
     /// lists them.
-    own: HashMap<(String, String), Vec<OpenOrder>>,
+    pub(super) own: HashMap<(String, String), Vec<OpenOrder>>,
     /// Each algo's number and name: an algo's order names it.
-    algos: Vec<(u16, String)>,
+    pub(super) algos: Vec<(u16, String)>,
     /// The open environment's name, and whether it trades real accounts.
-    environment: Option<(String, Option<bool>)>,
-    dialog: Option<Dialog>,
+    pub(super) environment: Option<(String, Option<bool>)>,
+    pub(super) dialog: Option<Dialog>,
     /// The order an action was sent for and not yet answered.
-    pending: Option<u64>,
+    pub(super) pending: Option<u64>,
     /// What the last action came to, and whether that is a problem.
-    report: Option<(String, bool)>,
+    pub(super) report: Option<(String, bool)>,
     /// What stands in for galata-markets in a test.
-    actor: Option<Actor>,
-    task: Option<Task<()>>,
+    pub(super) actor: Option<Actor>,
+    pub(super) task: Option<Task<()>>,
     /// How many times the lists were asked for again after an action.
-    reloads: usize,
-    _read: Option<Task<()>>,
+    pub(super) reloads: usize,
+    pub(super) _read: Option<Task<()>>,
+    /// The confirmation of a cancel of several orders.
+    pub(super) many: Option<super::cancel_many::Many>,
+    /// The orders a cancel of several was sent for and not yet answered.
+    pub(super) pending_many: Vec<u64>,
 }
 
 /// What a confirmation says, and whether it can be sent.
@@ -90,7 +94,7 @@ pub struct Confirming {
 }
 
 /// `Buy 12 NVDA at 154.20`.
-fn describe(o: &OrderRow) -> String {
+pub(super) fn describe(o: &OrderRow) -> String {
     let side = match o.side {
         Side::Buy => "Buy",
         Side::Sell => "Sell",
@@ -111,7 +115,7 @@ fn describe(o: &OrderRow) -> String {
     text
 }
 
-fn waits(o: &OrderRow) -> bool {
+pub(super) fn waits(o: &OrderRow) -> bool {
     o.trigger.is_some() || o.trigger_px.is_some()
 }
 
@@ -119,6 +123,23 @@ impl Book {
     /// The open environment, for a confirmation to name.
     pub fn set_environment(&mut self, name: String, real: Option<bool>) {
         self.acts.environment = Some((name, real));
+    }
+
+    /// An action was sent and is not yet answered: no other can start.
+    pub(super) fn acting(&self) -> bool {
+        self.acts.pending.is_some() || !self.acts.pending_many.is_empty()
+    }
+
+    /// The open environment, as a confirmation names it.
+    pub(super) fn environment_words(&self) -> String {
+        match &self.acts.environment {
+            Some((name, Some(true))) => format!("{name}, which trades real accounts"),
+            Some((name, Some(false))) => format!("{name}, which trades no real account"),
+            Some((name, None)) => {
+                format!("{name}, which does not say whether it trades real accounts")
+            }
+            None => "unknown".into(),
+        }
     }
 
     fn order(&self, oid: u64) -> Option<&OrderRow> {
@@ -131,7 +152,7 @@ impl Book {
     }
 
     /// Whose an open order is.
-    fn whose(&self, o: &OrderRow) -> Whose {
+    pub(super) fn whose(&self, o: &OrderRow) -> Whose {
         let own = o
             .account
             .as_ref()
@@ -147,8 +168,8 @@ impl Book {
         let whose = self.whose(o);
         let mut buttons = Vec::new();
         if matches!(whose, Whose::Desk { .. }) {
-            let mine = self.acts.pending == Some(o.oid);
-            let off = self.acts.pending.is_some();
+            let mine = self.acts.pending == Some(o.oid) || self.acts.pending_many.contains(&o.oid);
+            let off = self.acting();
             let name = |idle: &str, busy: &str| -> gpui_kit::SharedString {
                 if mine { busy } else { idle }.to_string().into()
             };
@@ -203,7 +224,7 @@ impl Book {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.acts.pending.is_some() {
+        if self.acting() {
             return;
         }
         let Some(order) = self.order(oid).cloned() else {
@@ -282,14 +303,7 @@ impl Book {
             .account
             .as_ref()
             .map_or_else(|| "unknown".to_string(), |a| a.label());
-        let environment = match &self.acts.environment {
-            Some((name, Some(true))) => format!("{name}, which trades real accounts"),
-            Some((name, Some(false))) => format!("{name}, which trades no real account"),
-            Some((name, None)) => {
-                format!("{name}, which does not say whether it trades real accounts")
-            }
-            None => "unknown".into(),
-        };
+        let environment = self.environment_words();
         let mut lines = vec![
             describe(order),
             format!("Account: {account}"),
@@ -327,7 +341,7 @@ impl Book {
         cx.notify();
     }
 
-    fn the_actor(&self, cx: &gpui_kit::App) -> Option<Actor> {
+    pub(super) fn the_actor(&self, cx: &gpui_kit::App) -> Option<Actor> {
         if let Some(actor) = &self.acts.actor {
             return Some(actor.clone());
         }
@@ -433,7 +447,7 @@ impl Book {
         }));
     }
 
-    fn reload_after_action(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_after_action(&mut self, cx: &mut Context<Self>) {
         #[cfg(not(test))]
         {
             if let Some(feed) = &self.feed {

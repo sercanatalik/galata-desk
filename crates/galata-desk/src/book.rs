@@ -32,6 +32,7 @@ use crate::theme::{MONO, Palette};
 use crate::ui;
 
 mod actions;
+mod cancel_many;
 #[cfg(test)]
 pub use actions::Actor;
 
@@ -799,7 +800,15 @@ impl Book {
         ui::panel()
             .flex_1()
             .min_h_0()
-            .child(h_flex().px_2().pt_1().flex_shrink_0().child(tabs))
+            .child(
+                h_flex()
+                    .px_2()
+                    .pt_1()
+                    .flex_shrink_0()
+                    .child(tabs)
+                    .child(div().flex_1())
+                    .children((self.tab == Tab::Orders).then(|| self.cancel_many_button(cx))),
+            )
             .children(self.order_report().filter(|_| self.tab == Tab::Orders))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -852,6 +861,7 @@ impl Render for Book {
             // A confirmation, over everything else here.
             .children(
                 self.order_dialog(cx)
+                    .or_else(|| self.many_dialog(cx))
                     .map(|dialog| gpui_kit::deferred(dialog).with_priority(3)),
             )
             .test_support()

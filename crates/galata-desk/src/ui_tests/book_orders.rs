@@ -111,8 +111,14 @@ type Opened = (
     tempfile::TempDir,
 );
 
-/// Production open on its Orders tab.
+/// Production open on its Orders tab, listing the usual orders.
 fn open(cx: &mut TestAppContext) -> Opened {
+    open_listing(cx, orders(), own())
+}
+
+/// Production open on its Orders tab, listing `listed`, of which the
+/// execution route lists `mine` as the desk's own.
+fn open_listing(cx: &mut TestAppContext, listed: Vec<OrderRow>, mine: Vec<OpenOrder>) -> Opened {
     let (window, desk, dir) = super::environment::open(cx, false);
     super::environment::list(cx, &desk);
     cx.update_window(window.into(), |_, window, cx| {
@@ -139,14 +145,14 @@ fn open(cx: &mut TestAppContext) -> Opened {
         book.update(cx, |view, cx| {
             let snapshot = Snapshot {
                 orders: Section {
-                    data: Some(orders()),
+                    data: Some(listed),
                     fetched_at: None,
                     error: None,
                 },
                 ..Snapshot::default()
             };
             view.set_snapshot(snapshot, cx);
-            view.set_own_orders("hyperliquid", "acct", own(), cx);
+            view.set_own_orders("hyperliquid", "acct", mine, cx);
             view.set_algo_numbers(&[(7, "trend-bot")], cx);
             view.set_actor(actor);
             view.set_tab(Tab::Orders, cx);
@@ -394,4 +400,201 @@ fn a_refusal_names_who_refused_and_a_silence_says_the_outcome_is_unknown(cx: &mu
         assert_eq!(cx.update(|cx| book.read(cx).order_reloads()), n + 1);
         assert_eq!(cx.update(|cx| book.read(cx).order_pending()), None);
     }
+}
+
+/// A limit order of the desk's in `market`, known by `d-<oid>`.
+fn limit(oid: u64, market: &str) -> (OrderRow, serde_json::Value) {
+    let cloid = format!("0x{:032x}", 0xb0 + oid);
+    let mut row = order(oid, "acct", Some(&cloid));
+    row.market = market.into();
+    (
+        row,
+        serde_json::json!({"client_order_id": format!("d-{oid}"), "cloid": cloid,
+                           "coin": market, "side": "bid"}),
+    )
+}
+
+/// The same, a stop-loss.
+fn stop(oid: u64, market: &str) -> (OrderRow, serde_json::Value) {
+    let (mut row, own) = limit(oid, market);
+    row.kind = "Stop Market".into();
+    row.side = Side::Sell;
+    row.trigger = Some("Price below 140".into());
+    row.trigger_px = Some(d("140"));
+    row.reduce_only = true;
+    (row, own)
+}
+
+fn open_with(cx: &mut TestAppContext, listed: Vec<(OrderRow, serde_json::Value)>) -> Opened {
+    let (rows, own): (Vec<_>, Vec<_>) = listed.into_iter().unzip();
+    open_listing(
+        cx,
+        rows,
+        serde_json::from_value(serde_json::Value::Array(own)).unwrap(),
+    )
+}
+
+fn sent_ids(staged: &Staged) -> Vec<String> {
+    staged
+        .sent
+        .borrow()
+        .iter()
+        .map(|change| {
+            assert_eq!(change.act, Act::Cancel);
+            assert_eq!(
+                (change.venue.as_str(), change.alias.as_str()),
+                ("hyperliquid", "acct")
+            );
+            change.id.clone()
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn cancel_all_leaves_a_stop_resting_unless_it_is_included(cx: &mut TestAppContext) {
+    // Two limit orders and a stop-loss of the desk's are listed.
+    let (window, book, staged, _dir) =
+        open_with(cx, vec![limit(1, "NVDA"), limit(2, "ETH"), stop(3, "NVDA")]);
+    cx.update(|cx| book.update(cx, |view, cx| view.open_cancel_many(cx)));
+    // The confirmation says how many it covers and lists them, the
+    // protective order apart; nothing is sent yet.
+    let said = cx.update(|cx| book.read(cx).cancelling_many()).unwrap();
+    assert_eq!(said.title, "Cancel all orders?");
+    assert_eq!(
+        said.lines,
+        [
+            "2 orders of the desk\u{2019}s on hyperliquid/acct",
+            "Buy 12 NVDA at 154.20",
+            "Buy 12 ETH at 154.20",
+            "Take-profit and stop-loss orders, left resting:",
+            "Sell 12 NVDA at 154.20 (Stop Market, Price below 140)",
+            "Account: hyperliquid/acct",
+            "Environment: production, which trades real accounts",
+        ]
+    );
+    assert!(staged.sent.borrow().is_empty());
+
+    click(cx, window, "dialog-confirm");
+    // The two are cancelled, each by its id; the stop-loss rests.
+    assert_eq!(sent_ids(&staged), ["d-1", "d-2"]);
+    assert_eq!(
+        cx.update(|cx| book.read(cx).order_reported()),
+        Some((
+            "Cancelled 2 orders. 1 protective order was left resting.".to_string(),
+            false
+        ))
+    );
+    assert_eq!(cx.update(|cx| book.read(cx).order_reloads()), 1);
+
+    // Included: all three, and the confirmation says so.
+    staged.sent.borrow_mut().clear();
+    cx.update(|cx| {
+        book.update(cx, |view, cx| {
+            view.open_cancel_many(cx);
+            view.include_protective(true, cx);
+        })
+    });
+    let said = cx.update(|cx| book.read(cx).cancelling_many()).unwrap();
+    assert_eq!(
+        said.lines[0],
+        "3 orders of the desk\u{2019}s on hyperliquid/acct"
+    );
+    assert!(
+        said.lines
+            .contains(&"Take-profit and stop-loss orders, included:".to_string())
+    );
+    click(cx, window, "dialog-confirm");
+    assert_eq!(sent_ids(&staged), ["d-1", "d-2", "d-3"]);
+    assert_eq!(
+        cx.update(|cx| book.read(cx).order_reported()),
+        Some(("Cancelled 3 orders.".to_string(), false))
+    );
+}
+
+#[gpui_kit::test]
+fn cancelling_one_markets_orders_cancels_only_that_market(cx: &mut TestAppContext) {
+    // Two ETH orders and one BTC order of the desk's are listed.
+    let (window, book, staged, _dir) =
+        open_with(cx, vec![limit(1, "ETH"), limit(2, "BTC"), limit(3, "ETH")]);
+    cx.update(|cx| book.update(cx, |view, cx| view.open_cancel_many(cx)));
+    // Only markets with an order of the desk's own are offered.
+    assert_eq!(
+        cx.update(|cx| book.read(cx).many_markets()),
+        [
+            ("ETH".to_string(), String::new()),
+            ("BTC".to_string(), String::new())
+        ]
+    );
+    // ETH is the first market offered.
+    click(cx, window, "dialog-keep");
+    cx.update(|cx| book.update(cx, |view, cx| view.open_cancel_many(cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("cancel-scope", 0usize), cx);
+    })
+    .unwrap();
+    // The confirmation names the market, says how many and lists them.
+    let said = cx.update(|cx| book.read(cx).cancelling_many()).unwrap();
+    assert_eq!(said.title, "Cancel ETH\u{2019}s orders?");
+    assert_eq!(
+        said.lines[..3],
+        [
+            "2 orders of the desk\u{2019}s on hyperliquid/acct in ETH",
+            "Buy 12 ETH at 154.20",
+            "Buy 12 ETH at 154.20",
+        ]
+    );
+    click(cx, window, "dialog-confirm");
+    assert_eq!(sent_ids(&staged), ["d-1", "d-3"], "the BTC order is not");
+    assert_eq!(
+        cx.update(|cx| book.read(cx).order_reported()),
+        Some(("Cancelled 2 orders.".to_string(), false))
+    );
+}
+
+#[gpui_kit::test]
+fn an_order_that_was_not_cancelled_is_named_with_the_reason(cx: &mut TestAppContext) {
+    let (window, book, staged, _dir) =
+        open_with(cx, vec![limit(1, "NVDA"), limit(2, "ETH"), limit(3, "BTC")]);
+    // The third fills before its cancel is handled.
+    staged.answers.borrow_mut().extend([
+        Acted::Done,
+        Acted::Done,
+        Acted::Refused {
+            by: Refuser::Venue,
+            reason: "the order was already filled".into(),
+        },
+    ]);
+    cx.update(|cx| book.update(cx, |view, cx| view.open_cancel_many(cx)));
+    click(cx, window, "dialog-confirm");
+    assert_eq!(
+        cx.update(|cx| book.read(cx).order_reported()),
+        Some((
+            "Cancelled 2 orders. Not cancelled: Buy 12 BTC at 154.20: The venue refused the cancel: the order was already filled."
+                .to_string(),
+            true
+        ))
+    );
+    assert_eq!(cx.update(|cx| book.read(cx).order_pending()), None);
+}
+
+#[gpui_kit::test]
+fn with_no_order_of_the_desks_own_cancel_all_cannot_be_used(cx: &mut TestAppContext) {
+    // An order placed at the venue and an algo's: none of the desk's.
+    let listed = vec![order(3, "acct", None), order(4, "acct_s3", Some(ALGOS))];
+    let (window, book, staged, _dir) = open_listing(cx, listed, Vec::new());
+    assert!(!cx.update(|cx| book.read(cx).can_cancel_many()));
+    cx.update(|cx| book.update(cx, |view, cx| view.open_cancel_many(cx)));
+    assert_eq!(cx.update(|cx| book.read(cx).cancelling_many()), None);
+    let _ = window;
+    assert!(staged.sent.borrow().is_empty());
+
+    // A market holding only a protective order covers nothing until it is
+    // included, and cannot be sent.
+    let (window, book, staged, _dir) = open_with(cx, vec![stop(1, "NVDA")]);
+    cx.update(|cx| book.update(cx, |view, cx| view.open_cancel_many(cx)));
+    let said = cx.update(|cx| book.read(cx).cancelling_many()).unwrap();
+    assert!(!said.can_send);
+    click(cx, window, "dialog-confirm");
+    assert!(staged.sent.borrow().is_empty());
 }
