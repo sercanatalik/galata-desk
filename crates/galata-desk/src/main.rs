@@ -3,6 +3,7 @@
 mod choosing;
 mod connect;
 mod desk;
+mod environment;
 mod funding;
 mod grid;
 mod history;
@@ -218,7 +219,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| desk::Desk::new(window, cx))
+                cx.new(|cx| desk::Desk::with_environments(window, cx))
             })
             .expect("the main window opens");
             #[cfg(feature = "shot")]

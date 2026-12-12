@@ -60,6 +60,18 @@ fn open_at(
     remembered: bool,
     window_size: gpui_kit::Size<gpui_kit::Pixels>,
 ) -> (WindowHandle<Root>, Entity<Desk>) {
+    open_at_as(cx, dir, remembered, window_size, false)
+}
+
+/// The same; with `environments`, as the app itself opens: on the choosing
+/// screen, with no section until an environment is opened.
+fn open_at_as(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    remembered: bool,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    environments: bool,
+) -> (WindowHandle<Root>, Entity<Desk>) {
     let store = Store::at(dir);
     if remembered {
         store
@@ -102,7 +114,15 @@ fn open_at(
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| Desk::new(window, cx)),
+            |window, cx| {
+                cx.new(|cx| {
+                    if environments {
+                        Desk::with_environments(window, cx)
+                    } else {
+                        Desk::new(window, cx)
+                    }
+                })
+            },
         )
         .unwrap();
         (window.downcast::<Root>().unwrap(), desk)
@@ -4799,6 +4819,7 @@ fn the_ticket_offers_the_quick_sizes_chosen_in_settings(cx: &mut TestAppContext)
 // ---- The History section -------------------------------------------------
 
 mod choosing;
+mod environment;
 mod option_workspace;
 mod paper;
 mod real_strategies;

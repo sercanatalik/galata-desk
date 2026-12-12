@@ -6,9 +6,6 @@
 //! user chooses one. Where none can be opened it says why, each cause in
 //! its own words (`desk-connection`).
 
-// Shown by the window once the desk opens environments (task 3.4).
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::sync::Arc;
 
 use galata_desk_core::discovery::{self, Discovery, Environment, Standing};
@@ -55,6 +52,15 @@ impl Choosing {
             last,
             read_once: false,
             _reading: Self::keep_reading(cx),
+        }
+    }
+
+    /// The screen after the user left an environment: the one left is
+    /// offered first, and nothing opens by itself.
+    pub fn after_leaving(last: Option<String>, cx: &mut Context<Self>) -> Self {
+        Self {
+            read_once: true,
+            ..Self::new(last, cx)
         }
     }
 
@@ -152,12 +158,14 @@ impl Choosing {
     }
 
     /// The environments listed, in order.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn list(&self) -> &[Environment] {
         &self.list
     }
 
     /// What one row says: the environment's own name, what it trades and
     /// how it stands.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn row_says(environment: &Environment) -> String {
         let trades = match environment.trades_real_accounts {
             Some(true) => "trades real accounts",

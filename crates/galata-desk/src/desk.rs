@@ -12,7 +12,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Subscription, Task, TestSupportExt, Window, deferred, div};
 
 use crate::Core;
+use crate::choosing::{Choosing, ChoosingEvent};
 use crate::connect::{self, ConnectState};
+use crate::environment::Environment;
 use crate::funding::Funding;
 use crate::history::History;
 use crate::markets::Markets;
@@ -60,7 +62,29 @@ enum Screen {
     },
 }
 
+/// Where the window stands with environments (`desk-connection`).
+enum Stage {
+    /// No environment layer: the sections that still read the venue for a
+    /// wallet, as their own window tests open them. It goes with the wallet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Without,
+    /// No environment is open: the choosing screen, and no section.
+    Choosing {
+        view: Entity<Choosing>,
+        _chosen: Subscription,
+    },
+    /// One environment is open, and everything shown is its.
+    Open {
+        environment: Entity<Environment>,
+        /// The user asked to switch while an order action awaited its
+        /// answer, and has not yet confirmed leaving it.
+        leaving: bool,
+        _changes: Subscription,
+    },
+}
+
 pub struct Desk {
+    stage: Stage,
     screen: Screen,
     /// The settings page, while it is open over the current screen. The
     /// screen underneath is kept, so closing settings returns to it as it was.
@@ -81,6 +105,9 @@ pub struct Desk {
 }
 
 impl Desk {
+    /// The window with no environment layer, as the sections' own window
+    /// tests open it until each section reads through galata-markets.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // A remembered account opens straight to its portfolio.
         let screen = match Core::get(cx).store.account() {
@@ -89,6 +116,7 @@ impl Desk {
         };
         #[allow(unused_mut)]
         let mut this = Self {
+            stage: Stage::Without,
             screen,
             settings: None,
             watcher: None,
@@ -108,6 +136,189 @@ impl Desk {
             this.open_settings(window, cx);
         }
         this
+    }
+
+    /// The window as the app opens it: the choosing screen, and no section
+    /// until the user opens an environment.
+    pub fn with_environments(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let last = Core::get(cx).store.last_environment();
+        let choosing = cx.new(|cx| Choosing::new(last, cx));
+        let stage = Self::choosing_stage(choosing, window, cx);
+        Self {
+            stage,
+            screen: Screen::Connect(ConnectState::Idle { notice: None }),
+            settings: None,
+            watcher: None,
+            watcher_section: None,
+            paper_accounts: Vec::new(),
+            paper_shown: None,
+            _paper_list: Task::ready(()),
+        }
+    }
+
+    fn choosing_stage(
+        choosing: Entity<Choosing>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stage {
+        let chosen = cx.subscribe_in(&choosing, window, |this, _, event, window, cx| {
+            let ChoosingEvent::Chosen(found) = event;
+            this.open_environment(found.clone(), window, cx);
+        });
+        Stage::Choosing {
+            view: choosing,
+            _chosen: chosen,
+        }
+    }
+
+    /// Open the environment the user chose, and remember it by its name.
+    fn open_environment(
+        &mut self,
+        found: galata_desk_core::discovery::Environment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(name) = &found.name {
+            // A choice that could not be saved is still opened.
+            let _ = Core::get(cx).store.remember_environment(name);
+        }
+        let environment = cx.new(|cx| Environment::new(found, cx));
+        let _changes = cx.observe(&environment, |_, _, cx| cx.notify());
+        self.stage = Stage::Open {
+            environment,
+            leaving: false,
+            _changes,
+        };
+        // The sections are built only now: nothing reads before a choice.
+        self.screen = match Core::get(cx).store.account() {
+            Some(account) => Self::portfolio(account, None, window, cx),
+            None => Screen::Connect(ConnectState::Idle { notice: None }),
+        };
+        self.reconnect_watcher(window, cx);
+        self.reload_paper(cx);
+        cx.notify();
+    }
+
+    /// The user asked to switch environment. With an order action awaiting
+    /// its answer the desk says so, and leaves only once it is answered or
+    /// the user confirms leaving it.
+    pub fn ask_to_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Stage::Open {
+            environment,
+            leaving,
+            ..
+        } = &mut self.stage
+        else {
+            return;
+        };
+        if environment.read(cx).action_in_progress() && !*leaving {
+            *leaving = true;
+            cx.notify();
+            return;
+        }
+        self.leave_environment(window, cx);
+    }
+
+    /// Stay in the environment after all.
+    fn stay(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Open { leaving, .. } = &mut self.stage {
+            *leaving = false;
+            cx.notify();
+        }
+    }
+
+    /// Drop the open environment and everything of its, then show the
+    /// choosing screen. Nothing of the one left is shown again.
+    fn leave_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Stage::Open { environment, .. } = &self.stage else {
+            return;
+        };
+        let left = environment.read(cx).name();
+        // Every section, stream and connection first; then the environment.
+        self.settings = None;
+        self.paper_shown = None;
+        self.paper_accounts.clear();
+        self._paper_list = Task::ready(());
+        self.screen = Screen::Connect(ConnectState::Idle { notice: None });
+        self.set_watcher_link(None, None, cx);
+        let choosing = cx.new(|cx| Choosing::after_leaving(Some(left), cx));
+        self.stage = Self::choosing_stage(choosing, window, cx);
+        cx.notify();
+    }
+
+    /// The open environment's marker for the top bar: its name and, where
+    /// it trades real accounts, a shape and a word as well as a colour.
+    fn environment_marker(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let Stage::Open {
+            environment,
+            leaving,
+            ..
+        } = &self.stage
+        else {
+            return None;
+        };
+        let (name, real, answering) = {
+            let e = environment.read(cx);
+            (e.name(), e.trades_real_accounts(), e.answering())
+        };
+        let tone = if real {
+            Palette::amber()
+        } else {
+            Palette::muted()
+        };
+        let mut marker = h_flex()
+            .id("environment-marker")
+            .gap_1()
+            .px_2()
+            .rounded(gpui_kit::px(5.))
+            .bg(tone.opacity(0.16))
+            .text_color(tone)
+            .text_size(gpui_kit::px(11.5))
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD);
+        if real {
+            marker = marker.child("\u{25B2}").child("REAL ACCOUNTS");
+        }
+        marker = marker.child(gpui_kit::SharedString::from(name.clone()));
+        if !answering {
+            marker = marker.child("NOT ANSWERING");
+        }
+        let mut row = h_flex().gap_2().child(marker.test_support()).child(
+            Button::new("switch-environment")
+                .ghost()
+                .small()
+                .label("Switch")
+                .tooltip("Leave this environment and choose another")
+                .on_click(cx.listener(|this, _, window, cx| this.ask_to_switch(window, cx))),
+        );
+        if *leaving {
+            row = row
+                .child(
+                    div()
+                        .id("switch-in-progress")
+                        .text_size(gpui_kit::px(12.))
+                        .text_color(Palette::amber())
+                        .child(gpui_kit::SharedString::from(format!(
+                            "An order action on {name} is awaiting its answer."
+                        )))
+                        .test_support(),
+                )
+                .child(
+                    Button::new("switch-anyway")
+                        .small()
+                        .label("Leave it and switch")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.leave_environment(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("switch-stay")
+                        .ghost()
+                        .small()
+                        .label("Stay")
+                        .on_click(cx.listener(|this, _, _, cx| this.stay(cx))),
+                );
+        }
+        Some(row.into_any_element())
     }
 
     /// Show the settings page over the current screen.
@@ -853,6 +1064,13 @@ impl Render for Desk {
             }
         };
 
+        // Until an environment is open the choosing screen is all there is.
+        let (switch, bar_end, body, footer) = match &self.stage {
+            Stage::Choosing { view, .. } => (None, None, view.clone().into_any_element(), None),
+            _ => (switch, bar_end, body, footer),
+        };
+        let marker = self.environment_marker(cx);
+
         // Settings is drawn over whichever screen is current, which stays as
         // it is underneath.
         let (switch, body) = match &self.settings {
@@ -866,7 +1084,13 @@ impl Render for Desk {
             .text_color(cx.theme().foreground)
             .child(
                 TitleBar::new()
-                    .child(h_flex().gap_4().child(title).children(switch))
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .child(title)
+                            .children(marker)
+                            .children(switch),
+                    )
                     .child(div().flex_1())
                     .children(bar_end)
                     .child(settings_button),
@@ -878,6 +1102,22 @@ impl Render for Desk {
 
 #[cfg(test)]
 impl Desk {
+    /// The choosing screen, while no environment is open.
+    pub fn choosing_view(&self) -> Option<Entity<Choosing>> {
+        match &self.stage {
+            Stage::Choosing { view, .. } => Some(view.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open environment.
+    pub fn environment(&self) -> Option<Entity<Environment>> {
+        match &self.stage {
+            Stage::Open { environment, .. } => Some(environment.clone()),
+            _ => None,
+        }
+    }
+
     /// The settings page, while it is open.
     pub fn settings_view(&self) -> Option<Entity<Settings>> {
         self.settings.as_ref().map(|(view, _)| view.clone())
