@@ -225,3 +225,131 @@ async fn an_account_that_cannot_be_read_is_said_and_the_other_is_still_shown() {
         "the section says a read failed"
     );
 }
+
+mod history {
+    use galata_desk_core::book_history::{self, Point};
+    use galata_desk_core::model::{AccountRef, Period};
+    use galata_desk_core::rust_decimal::Decimal;
+    use galata_desk_core::standin::StandIn;
+    use serde_json::json;
+
+    fn accounts() -> Vec<AccountRef> {
+        vec![
+            AccountRef::new("hyperliquid", "acct"),
+            AccountRef::new("hyperliquid", "acct_s2"),
+        ]
+    }
+
+    fn figures(points: &[Point]) -> Vec<(i64, Decimal)> {
+        points.iter().map(|p| (p.at_micros, p.value)).collect()
+    }
+
+    #[tokio::test]
+    async fn the_books_value_and_pnl_are_the_accounts_together_from_where_each_has_a_point() {
+        let lab = StandIn::start("lab").await;
+        let history = book_history::read(&lab.client(), &accounts(), 100).await;
+        assert_eq!(history.reaches_micros(), Some(10));
+        assert!(history.unread().is_empty());
+
+        // No point at 10: the second account has none yet, and a sum
+        // without it would not be the book.
+        let value = history.value(Period::Day);
+        assert_eq!(
+            figures(&value.points),
+            vec![
+                (20, Decimal::from(18_800)),
+                (50, Decimal::from(19_300)),
+                (90, Decimal::from(20_000)),
+            ]
+        );
+        assert!(value.without.is_empty());
+
+        // The change in each account's PnL since the period's first point.
+        // The restarting window's figure at 50 is not read as PnL.
+        let pnl = history.pnl(Period::Day);
+        assert_eq!(
+            figures(&pnl.points),
+            vec![
+                (20, Decimal::ZERO),
+                (50, Decimal::from(500)),
+                (90, Decimal::from(1_200)),
+            ]
+        );
+
+        // It asked for 31 days of each real account, and nothing else.
+        let asked: Vec<String> = lab.asked().into_iter().map(|a| a.path).collect();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[0].starts_with("/v1/accounts/hyperliquid/acct/pnl_history?from="));
+        assert!(asked[0].ends_with("&to=100"), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn an_account_with_no_history_is_named_and_a_ledger_with_none_reaches_nowhere() {
+        let lab = StandIn::start("lab").await;
+        let none = json!({"kind": "pnl_history", "bound_micros": 90, "position": 9, "rows": []});
+        lab.answers(
+            "GET",
+            "/v1/accounts/hyperliquid/acct_s2/pnl_history",
+            200,
+            none.clone(),
+        );
+        let history = book_history::read(&lab.client(), &accounts(), 100).await;
+        let value = history.value(Period::Week);
+        assert_eq!(value.without, vec!["hyperliquid/acct_s2"]);
+        assert_eq!(value.points.len(), 3, "the other account's is still shown");
+
+        lab.answers(
+            "GET",
+            "/v1/accounts/hyperliquid/acct/pnl_history",
+            200,
+            none,
+        );
+        let history = book_history::read(&lab.client(), &accounts(), 100).await;
+        assert_eq!(history.reaches_micros(), None);
+        assert!(history.value(Period::Month).points.is_empty());
+        assert!(history.pnl(Period::Month).points.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_history_that_cannot_be_read_is_a_problem_and_not_an_empty_one() {
+        let lab = StandIn::start("lab").await;
+        lab.answers(
+            "GET",
+            "/v1/accounts/hyperliquid/acct/pnl_history",
+            503,
+            json!({"error": "the ledger is not answering"}),
+        );
+        let history = book_history::read(&lab.client(), &accounts(), 100).await;
+        assert_eq!(history.unread(), vec!["hyperliquid/acct"]);
+    }
+
+    #[test]
+    fn a_period_shows_only_its_own_points() {
+        use galata_desk_core::book_history::{AccountSeries, History};
+        const DAY: i64 = 86_400_000_000;
+        let at = |days_ago: i64, value: i64| Point {
+            at_micros: 40 * DAY - days_ago * DAY,
+            value: Decimal::from(value),
+        };
+        let history = History {
+            accounts: vec![AccountSeries {
+                account: AccountRef::new("venue", "a"),
+                value: vec![at(20, 1), at(5, 2), at(0, 3)],
+                pnl: vec![at(20, 10), at(5, 25), at(0, 40)],
+                problem: None,
+            }],
+            read_micros: 40 * DAY,
+        };
+        assert_eq!(history.value(Period::Day).points.len(), 1);
+        assert_eq!(history.value(Period::Week).points.len(), 2);
+        assert_eq!(history.value(Period::Month).points.len(), 3);
+        // PnL is the change since the period's own first point.
+        let week: Vec<Decimal> = history
+            .pnl(Period::Week)
+            .points
+            .iter()
+            .map(|p| p.value)
+            .collect();
+        assert_eq!(week, vec![Decimal::ZERO, Decimal::from(15)]);
+    }
+}

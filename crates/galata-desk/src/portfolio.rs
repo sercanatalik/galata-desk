@@ -1393,7 +1393,7 @@ struct Point {
     value: f64,
 }
 
-fn history_chart(
+pub(crate) fn history_chart(
     history: &[(u64, Decimal)],
     series: Series,
     scope: Scope,

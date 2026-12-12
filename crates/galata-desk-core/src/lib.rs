@@ -6,6 +6,7 @@
 pub mod algos;
 pub mod api_key;
 pub mod book;
+pub mod book_history;
 pub mod connect;
 pub mod discovery;
 pub mod drawdown;

@@ -524,6 +524,34 @@ fn history(venue: &str, alias: &str, kind: &str) -> Value {
             85,
             json!({"amount": "-0.12", "rate": "0.0000125"}),
         )],
+        // Value and PnL since the account's start, and one point of a
+        // window that restarts, stating the same moment.
+        "pnl_history" => {
+            let point = |window: &str, at: i64, value: &str, pnl: &str| {
+                row(
+                    venue,
+                    alias,
+                    None,
+                    at,
+                    json!({
+                    "window": window, "account_value": value, "pnl": pnl,
+                    "initial_margin": null, "maintenance_margin": null}),
+                )
+            };
+            if alias == "acct" {
+                vec![
+                    point("allTime", 10, "9000", "100"),
+                    point("allTime", 50, "9500", "600"),
+                    point("day", 50, "9500", "500"),
+                    point("allTime", 90, "10000", "1100"),
+                ]
+            } else {
+                vec![
+                    point("allTime", 20, "9800", "-200"),
+                    point("allTime", 90, "10000", "0"),
+                ]
+            }
+        }
         _ => vec![],
     };
     json!({"venue": venue, "alias": alias, "kind": kind, "from": 0, "to": 100,

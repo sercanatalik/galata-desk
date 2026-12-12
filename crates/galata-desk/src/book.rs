@@ -11,21 +11,22 @@ use std::cell::RefCell;
 #[cfg(not(test))]
 use galata_desk_core::book::BookFeed;
 use galata_desk_core::book::{AccountState, Book as Accounts};
+use galata_desk_core::book_history::{History, PERIODS};
 use galata_desk_core::feed::Snapshot;
 use galata_desk_core::format as f;
 use galata_desk_core::markets::Client;
-use galata_desk_core::model::{AccountRef, OrderRow, PositionRow};
-use gpui_kit::component::h_flex;
+use galata_desk_core::model::{AccountRef, OrderRow, Period, PositionRow, Scope, Series};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::v_flex;
+use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, SharedString, Task, TestSupportExt, Window, div, px};
 
 #[cfg(not(test))]
 use crate::Core;
 use crate::grid::{Cell, Col, Grid, Key};
-use crate::portfolio::{balance_row, order_row, position_keys, position_row};
+use crate::portfolio::{balance_row, history_chart, order_row, position_keys, position_row};
 use crate::theme::{MONO, Palette};
 use crate::ui;
 
@@ -51,6 +52,12 @@ pub struct Drawn {
     pub margin: String,
     /// What the section says above its tables, each on its own line.
     pub notices: Vec<String>,
+    /// The chart: `loading`, `unread`, `none` or `shown`.
+    pub chart: &'static str,
+    /// The chart's points: when, in microseconds, and the figure.
+    pub chart_points: Vec<(i64, String)>,
+    /// What the chart says of itself, each on its own line.
+    pub chart_notes: Vec<String>,
 }
 
 pub struct Book {
@@ -64,7 +71,31 @@ pub struct Book {
     positions: Entity<TableState<Grid>>,
     orders: Entity<TableState<Grid>>,
     balances: Entity<TableState<Grid>>,
+    /// The accounts' PnL history, once read.
+    history: Option<History>,
+    period: Period,
+    series: Series,
+    /// The accounts the history was last asked for, and when.
+    #[cfg(not(test))]
+    history_asked: Option<(Vec<AccountRef>, std::time::Instant)>,
+    _history: Task<()>,
     drawn: RefCell<Drawn>,
+}
+
+/// How often the history is read again: the ledger writes a point per read
+/// of the account, which is far slower than its state changes.
+#[cfg(not(test))]
+const HISTORY_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A moment, as the chart's notes write it.
+fn moment(at_micros: i64) -> String {
+    chrono::DateTime::from_timestamp_micros(at_micros)
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%b %-d %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "an unknown time".into())
 }
 
 fn table(grid: Grid, window: &mut Window, cx: &mut Context<Book>) -> Entity<TableState<Grid>> {
@@ -161,6 +192,12 @@ impl Book {
             positions: table(positions, window, cx),
             orders: table(orders, window, cx),
             balances: table(balances, window, cx),
+            history: None,
+            period: Period::Week,
+            series: Series::Pnl,
+            #[cfg(not(test))]
+            history_asked: None,
+            _history: Task::ready(()),
             drawn: RefCell::default(),
         };
         this.start(cx);
@@ -227,7 +264,213 @@ impl Book {
                 t.refresh(cx);
             });
         }
+        #[cfg(not(test))]
+        self.read_history_when_due(cx);
         cx.notify();
+    }
+
+    /// Ask for the accounts' history when the accounts changed, or it was
+    /// last asked long enough ago.
+    #[cfg(not(test))]
+    fn read_history_when_due(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let accounts: Vec<AccountRef> = self
+            .accounts()
+            .map(|book| book.accounts.iter().map(|a| a.account.clone()).collect())
+            .unwrap_or_default();
+        if accounts.is_empty() {
+            return;
+        }
+        let due = self
+            .history_asked
+            .as_ref()
+            .is_none_or(|(of, at)| *of != accounts || at.elapsed() >= HISTORY_EVERY);
+        if !due {
+            return;
+        }
+        self.history_asked = Some((accounts.clone(), std::time::Instant::now()));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as i64);
+        let read = Core::get(cx).runtime.spawn(async move {
+            galata_desk_core::book_history::read(&client, &accounts, now).await
+        });
+        self._history = cx.spawn(async move |this, cx| {
+            if let Ok(history) = read.await {
+                let _ = this.update(cx, |this: &mut Self, cx| this.set_history(history, cx));
+            }
+        });
+    }
+
+    /// What a read of the accounts' history returned.
+    pub fn set_history(&mut self, history: History, cx: &mut Context<Self>) {
+        self.history = Some(history);
+        cx.notify();
+    }
+
+    pub fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
+        self.period = period;
+        cx.notify();
+    }
+
+    pub fn set_series(&mut self, series: Series, cx: &mut Context<Self>) {
+        self.series = series;
+        cx.notify();
+    }
+
+    /// The chart's state, points and notes, into `drawn`.
+    fn describe_chart(&self, drawn: &mut Drawn) {
+        let Some(history) = &self.history else {
+            drawn.chart = "loading";
+            return;
+        };
+        let unread = history.unread();
+        if !unread.is_empty() && unread.len() == history.accounts.len() {
+            drawn.chart = "unread";
+            drawn
+                .chart_notes
+                .push("The accounts' history could not be read from galata-markets.".into());
+            return;
+        }
+        let pnl = self.series == Series::Pnl;
+        let series = match pnl {
+            true => history.pnl(self.period),
+            false => history.value(self.period),
+        };
+        let reaches = history.reaches_micros();
+        // A line needs two points; one is a figure, not a history.
+        if series.points.len() < 2 {
+            drawn.chart = "none";
+            drawn.chart_notes.push(match reaches {
+                None => "The ledger holds no PnL history of these accounts in the last 31 days, \
+                         which is as far back as it can be asked."
+                    .into(),
+                Some(at) => format!(
+                    "Not enough history in this period to draw. The ledger's history begins {}.",
+                    moment(at)
+                ),
+            });
+        } else {
+            drawn.chart = "shown";
+            drawn.chart_points = series
+                .points
+                .iter()
+                .map(|p| (p.at_micros, p.value.normalize().to_string()))
+                .collect();
+            // The period asked for more than the ledger holds: say where
+            // the line begins, so a short line is not read as a short period.
+            let first = series.points[0].at_micros;
+            let wanted = history.read_micros
+                - match self.period {
+                    Period::Day => 86_400_000_000,
+                    Period::Week => 7 * 86_400_000_000,
+                    _ => 30 * 86_400_000_000,
+                };
+            if reaches.is_some_and(|at| at > wanted) {
+                drawn.chart_notes.push(format!(
+                    "History begins {}: the ledger reads no further back.",
+                    moment(first)
+                ));
+            }
+        }
+        // Where every account is left out there is nothing to leave them out of.
+        if !series.without.is_empty() && series.without.len() < history.accounts.len() {
+            drawn.chart_notes.push(match pnl {
+                true => format!(
+                    "Leaves out {}: no PnL since the account's start is stated for it in this period.",
+                    series.without.join(", ")
+                ),
+                false => format!(
+                    "Leaves out {}: no history of it in this period.",
+                    series.without.join(", ")
+                ),
+            });
+        }
+        for label in unread {
+            drawn
+                .chart_notes
+                .push(format!("{label}'s history could not be read."));
+        }
+    }
+
+    fn chart(&self, drawn: &Drawn, cx: &mut Context<Self>) -> AnyElement {
+        let series = TabBar::new("book-series")
+            .segmented()
+            .xsmall()
+            .selected_index(if self.series == Series::Pnl { 0 } else { 1 })
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                this.set_series([Series::Pnl, Series::AccountValue][*ix], cx);
+            }))
+            .children(["PNL", "Value"]);
+        let periods = TabBar::new("book-period")
+            .segmented()
+            .xsmall()
+            .selected_index(PERIODS.iter().position(|p| *p == self.period).unwrap_or(0))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                this.set_period(PERIODS[*ix], cx);
+            }))
+            .children(PERIODS.map(Period::label));
+        let notes = drawn.chart_notes.iter().enumerate().map(|(ix, note)| {
+            div()
+                .id(SharedString::from(format!("book-chart-note-{ix}")))
+                .text_size(px(12.))
+                .text_color(Palette::muted())
+                .child(SharedString::from(note.clone()))
+                .test_support()
+        });
+        let body: AnyElement = match drawn.chart {
+            "shown" => {
+                let points: Vec<(u64, galata_desk_core::rust_decimal::Decimal)> = self
+                    .history
+                    .as_ref()
+                    .map(|h| match self.series {
+                        Series::Pnl => h.pnl(self.period),
+                        Series::AccountValue => h.value(self.period),
+                    })
+                    .unwrap_or_default()
+                    .points
+                    .iter()
+                    .map(|p| ((p.at_micros / 1_000).max(0) as u64, p.value))
+                    .collect();
+                div()
+                    .id("book-chart")
+                    .size_full()
+                    .child(history_chart(&points, self.series, Scope::All, self.period))
+                    .test_support()
+                    .into_any_element()
+            }
+            "loading" => v_flex()
+                .id("book-chart-loading")
+                .size_full()
+                .justify_center()
+                .child(ui::placeholder(px(9999.), px(120.)))
+                .test_support()
+                .into_any_element(),
+            // Nothing to draw: the notes below say why. Never a flat line.
+            _ => div()
+                .id("book-chart-none")
+                .size_full()
+                .test_support()
+                .into_any_element(),
+        };
+        ui::panel()
+            .flex_1()
+            .min_w_0()
+            .px_4()
+            .py_3()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(series)
+                    .child(div().flex_1())
+                    .child(periods),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .children(notes)
+            .into_any_element()
     }
 
     fn accounts(&self) -> Option<&Accounts> {
@@ -316,6 +559,7 @@ impl Book {
             return drawn;
         }
         drawn.state = "shown";
+        self.describe_chart(&mut drawn);
         drawn.accounts = book.accounts.iter().map(Self::account_line).collect();
         drawn.total = book.equity().map_or("unknown".into(), f::usd);
         drawn.margin = book.margin_used().map_or("unknown".into(), f::usd);
@@ -422,6 +666,8 @@ impl Book {
                 .test_support()
         });
         ui::panel()
+            .w(px(520.))
+            .flex_shrink_0()
             .px_5()
             .py_4()
             .gap_3()
@@ -520,7 +766,15 @@ impl Render for Book {
                         .child(ui::notice(SharedString::from(text.clone())))
                         .test_support()
                 }))
-                .child(div().flex_shrink_0().child(self.summary(&drawn, book)))
+                .child(
+                    h_flex()
+                        .h(px(324.))
+                        .flex_shrink_0()
+                        .gap_3()
+                        .items_stretch()
+                        .child(self.summary(&drawn, book))
+                        .child(self.chart(&drawn, cx)),
+                )
                 .child(self.tables(cx))
                 .into_any_element(),
             (_, None) => div().into_any_element(),
@@ -616,5 +870,36 @@ impl Book {
             ..Snapshot::default()
         };
         self.set_snapshot(snapshot, cx);
+
+        // Five days of invented history, a point every six hours.
+        use galata_desk_core::book_history::{AccountSeries, Point};
+        use galata_desk_core::rust_decimal::Decimal;
+        const HOUR: i64 = 3_600_000_000;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as i64);
+        let series = |alias: &str, start: i64, step: i64| {
+            let points = |base: i64| {
+                (0..20)
+                    .map(|ix: i64| Point {
+                        at_micros: now - (19 - ix) * 6 * HOUR,
+                        value: Decimal::from(base + ix * step + (ix % 4 - 2) * 35),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            AccountSeries {
+                account: AccountRef::new("venue", alias),
+                value: points(start),
+                pnl: points(0),
+                problem: None,
+            }
+        };
+        self.set_history(
+            History {
+                accounts: vec![series("acct_a", 11_600, 20), series("acct_b", 7_900, 5)],
+                read_micros: now,
+            },
+            cx,
+        );
     }
 }

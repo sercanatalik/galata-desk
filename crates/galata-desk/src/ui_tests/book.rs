@@ -9,7 +9,9 @@
 use std::time::Duration;
 
 use galata_desk_core::book::BookFeed;
+use galata_desk_core::book_history::History;
 use galata_desk_core::feed::Snapshot;
+use galata_desk_core::model::{AccountRef, Period, Series};
 use galata_desk_core::standin::StandIn;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
@@ -44,6 +46,29 @@ fn read(arrange: impl FnOnce(&StandIn)) -> (Snapshot, Vec<String>) {
         let asked = lab.asked().into_iter().map(|a| a.path).collect();
         (snapshot, asked)
     })
+}
+
+/// What the history's reader reads off a stand-in galata-markets for its
+/// two real accounts, after `arrange`.
+fn read_history(arrange: impl FnOnce(&StandIn)) -> History {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let lab = StandIn::start("development").await;
+        arrange(&lab);
+        let accounts = [
+            AccountRef::new("hyperliquid", "acct"),
+            AccountRef::new("hyperliquid", "acct_s2"),
+        ];
+        galata_desk_core::book_history::read(&lab.client(), &accounts, 100).await
+    })
+}
+
+fn drawn(cx: &mut TestAppContext, desk: &Entity<Desk>) -> crate::book::Drawn {
+    cx.update(|cx| desk.read(cx).book_view().read(cx).drawn())
 }
 
 /// The development environment open, its Portfolio given `snapshot`.
@@ -249,4 +274,145 @@ fn leaving_the_environment_drops_its_book(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!found(cx, window, "book"));
     assert!(cx.update(|cx| desk.read(cx).environment().is_none()));
+}
+
+#[gpui_kit::test]
+fn the_chart_is_drawn_from_the_accounts_history_as_pnl_or_value(cx: &mut TestAppContext) {
+    let (snapshot, _) = read(|_| {});
+    let (window, desk, _dir) = open_with(cx, snapshot);
+    // Until the history is read the chart is a placeholder, not a line.
+    assert!(found(cx, window, "book-chart-loading"));
+    assert_eq!(drawn(cx, &desk).chart, "loading");
+
+    let history = read_history(|_| {});
+    cx.update(|cx| {
+        let book = desk.read(cx).book_view();
+        book.update(cx, |view, cx| view.set_history(history, cx));
+    });
+    render(cx, window);
+    assert!(found(cx, window, "book-chart"));
+    let pnl = drawn(cx, &desk);
+    assert_eq!(pnl.chart, "shown");
+    // PnL first: the change in the two accounts' PnL together.
+    assert_eq!(
+        pnl.chart_points,
+        vec![(20, "0".into()), (50, "500".into()), (90, "1200".into())]
+    );
+
+    cx.update(|cx| {
+        let book = desk.read(cx).book_view();
+        book.update(cx, |view, cx| view.set_series(Series::AccountValue, cx));
+    });
+    render(cx, window);
+    assert_eq!(
+        drawn(cx, &desk).chart_points,
+        vec![
+            (20, "18800".into()),
+            (50, "19300".into()),
+            (90, "20000".into())
+        ]
+    );
+    // The stand-in's history begins inside every period: the chart says
+    // where its line begins.
+    let notes = drawn(cx, &desk).chart_notes;
+    assert!(notes[0].starts_with("History begins "), "{notes:?}");
+    assert!(
+        notes[0].ends_with("the ledger reads no further back."),
+        "{notes:?}"
+    );
+    assert!(found(cx, window, "book-chart-note-0"));
+}
+
+#[gpui_kit::test]
+fn with_no_history_the_chart_says_how_far_back_the_ledger_reads(cx: &mut TestAppContext) {
+    let (snapshot, _) = read(|_| {});
+    let (window, desk, _dir) = open_with(cx, snapshot);
+    let none = json!({"kind": "pnl_history", "bound_micros": 90, "position": 9, "rows": []});
+    let history = read_history(|lab| {
+        for alias in ["acct", "acct_s2"] {
+            lab.answers(
+                "GET",
+                &format!("/v1/accounts/hyperliquid/{alias}/pnl_history"),
+                200,
+                none.clone(),
+            );
+        }
+    });
+    cx.update(|cx| {
+        let book = desk.read(cx).book_view();
+        book.update(cx, |view, cx| view.set_history(history, cx));
+    });
+    render(cx, window);
+    // No line and no zero: the reason, and the ledger's reach.
+    assert!(found(cx, window, "book-chart-none"));
+    assert!(!found(cx, window, "book-chart"));
+    let said = drawn(cx, &desk);
+    assert_eq!(said.chart, "none");
+    assert!(said.chart_points.is_empty());
+    assert_eq!(
+        said.chart_notes,
+        vec![
+            "The ledger holds no PnL history of these accounts in the last 31 days, which is \
+             as far back as it can be asked."
+        ]
+    );
+
+    // History that begins inside the period, with too little to draw: the
+    // note says when it begins.
+    let one = json!({"kind": "pnl_history", "rows": [
+        {"window": "allTime", "at_micros": 60, "account_value": "9000", "pnl": "5"}]});
+    let history = read_history(|lab| {
+        lab.answers("GET", "/v1/accounts/hyperliquid/acct/pnl_history", 200, one);
+        lab.answers(
+            "GET",
+            "/v1/accounts/hyperliquid/acct_s2/pnl_history",
+            200,
+            none,
+        );
+    });
+    cx.update(|cx| {
+        let book = desk.read(cx).book_view();
+        book.update(cx, |view, cx| {
+            view.set_history(history, cx);
+            view.set_period(Period::Day, cx);
+        });
+    });
+    render(cx, window);
+    let said = drawn(cx, &desk);
+    assert_eq!(said.chart, "none");
+    assert!(
+        said.chart_notes[0]
+            .starts_with("Not enough history in this period to draw. The ledger's history begins "),
+        "{:?}",
+        said.chart_notes
+    );
+    assert!(said.chart_notes[1].starts_with("Leaves out hyperliquid/acct_s2"));
+}
+
+#[gpui_kit::test]
+fn a_history_that_could_not_be_read_is_said_and_nothing_is_drawn(cx: &mut TestAppContext) {
+    let (snapshot, _) = read(|_| {});
+    let (window, desk, _dir) = open_with(cx, snapshot);
+    let history = read_history(|lab| {
+        for alias in ["acct", "acct_s2"] {
+            lab.answers(
+                "GET",
+                &format!("/v1/accounts/hyperliquid/{alias}/pnl_history"),
+                503,
+                json!({"error": "the ledger is not answering"}),
+            );
+        }
+    });
+    cx.update(|cx| {
+        let book = desk.read(cx).book_view();
+        book.update(cx, |view, cx| view.set_history(history, cx));
+    });
+    render(cx, window);
+    assert!(!found(cx, window, "book-chart"));
+    let said = drawn(cx, &desk);
+    assert_eq!(said.chart, "unread");
+    assert_eq!(
+        said.chart_notes,
+        vec!["The accounts' history could not be read from galata-markets."]
+    );
 }
