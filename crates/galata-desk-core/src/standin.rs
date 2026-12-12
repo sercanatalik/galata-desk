@@ -1,0 +1,728 @@
+//! **A stand-in galata-markets, for tests** (`merge-controlroom-into-desk`,
+//! design D8). One stand-in is one environment: it answers every route
+//! family the desk reads and acts through, in galata-markets' own shapes,
+//! with invented names and figures (`acct`, `acct_s2`, `p1`, `a1`, `s1`).
+//!
+//! It keeps what it was asked, holds the orders placed on it, and counts
+//! the live streams open on it, so a test can assert what a section sent
+//! and that a switch of environment closed every stream.
+//!
+//! Built only with the `stand-in` feature: nothing here ships in the app.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use futures_util::stream;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+
+use crate::markets::{Address, Client};
+
+/// One request the stand-in was sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    pub method: String,
+    /// The path, with its query.
+    pub path: String,
+    pub body: Option<Value>,
+}
+
+impl Asked {
+    /// Whether it asked for a change.
+    pub fn is_write(&self) -> bool {
+        self.method != "GET"
+    }
+}
+
+/// One order held by the stand-in.
+#[derive(Debug, Clone)]
+struct Held {
+    venue: String,
+    alias: String,
+    id: String,
+    body: Value,
+    status: String,
+}
+
+struct World {
+    environment: Option<String>,
+    trades_real_accounts: bool,
+    /// Canned answers, by `METHOD path` without the query.
+    canned: BTreeMap<String, (u16, Value)>,
+    asked: Vec<Asked>,
+    orders: Vec<Held>,
+    halted: bool,
+    /// The paths of the streams open now.
+    open: Vec<String>,
+    closed: usize,
+}
+
+struct Shared {
+    world: Mutex<World>,
+    events: broadcast::Sender<(String, String)>,
+}
+
+/// A running stand-in. Dropping it stops it: nothing answers at its address.
+pub struct StandIn {
+    address: Address,
+    shared: Arc<Shared>,
+    server: JoinHandle<()>,
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl StandIn {
+    /// An environment named `environment` that trades no real account.
+    pub async fn start(environment: &str) -> Self {
+        Self::build(Some(environment), false).await
+    }
+
+    /// An environment that says its orders reach real accounts.
+    pub async fn trading_real_accounts(environment: &str) -> Self {
+        Self::build(Some(environment), true).await
+    }
+
+    /// Something that answers its health route and names no environment:
+    /// a galata-markets from before environments, or another service.
+    pub async fn unnamed() -> Self {
+        Self::build(None, false).await
+    }
+
+    async fn build(environment: Option<&str>, trades_real_accounts: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port = listener.local_addr().expect("its address").port();
+        let (events, _) = broadcast::channel(256);
+        let shared = Arc::new(Shared {
+            world: Mutex::new(World {
+                environment: environment.map(str::to_string),
+                trades_real_accounts,
+                canned: BTreeMap::new(),
+                asked: Vec::new(),
+                orders: Vec::new(),
+                halted: false,
+                open: Vec::new(),
+                closed: 0,
+            }),
+            events,
+        });
+        let app = Router::new().fallback(answer).with_state(shared.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            address: Address::on_this_mac(port),
+            shared,
+            server,
+        }
+    }
+
+    pub fn address(&self) -> Address {
+        self.address.clone()
+    }
+
+    /// The desk's client, at this environment.
+    pub fn client(&self) -> Client {
+        Client::new(self.address())
+    }
+
+    /// Answer `method path` (no query) with `status` and `body` from now on,
+    /// in place of what the stand-in would say.
+    pub fn answers(&self, method: &str, path: &str, status: u16, body: Value) {
+        self.world()
+            .canned
+            .insert(format!("{method} {path}"), (status, body));
+    }
+
+    /// Halt, or resume, the shared account: its orders are refused.
+    pub fn halt(&self, halted: bool) {
+        self.world().halted = halted;
+    }
+
+    /// Everything asked so far, in order.
+    pub fn asked(&self) -> Vec<Asked> {
+        self.world().asked.clone()
+    }
+
+    /// The changes asked so far, in order.
+    pub fn writes(&self) -> Vec<Asked> {
+        self.asked().into_iter().filter(Asked::is_write).collect()
+    }
+
+    /// The paths of the live streams open now.
+    pub fn open_streams(&self) -> Vec<String> {
+        self.world().open.clone()
+    }
+
+    /// How many live streams were opened and have since closed.
+    pub fn closed_streams(&self) -> usize {
+        self.world().closed
+    }
+
+    /// Send one event on every open stream whose path starts with `stream`
+    /// (`/v1/accounts/live`, `/v1/live`, `/v1/risk/live`,
+    /// `/v1/watchlist/live`).
+    pub fn send(&self, stream: &str, id: Option<u64>, event: Option<&str>, data: Value) {
+        let mut text = String::new();
+        if let Some(id) = id {
+            text.push_str(&format!("id: {id}\n"));
+        }
+        if let Some(event) = event {
+            text.push_str(&format!("event: {event}\n"));
+        }
+        text.push_str(&format!("data: {data}\n\n"));
+        let _ = self.shared.events.send((stream.to_string(), text));
+    }
+
+    /// The status of the order placed under `id`, as the stand-in holds it.
+    pub fn order_status(&self, id: &str) -> Option<String> {
+        self.world()
+            .orders
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.status.clone())
+    }
+
+    /// Set an order's status, as the venue's word would: `filled`,
+    /// `cancelled`, `rejected`.
+    pub fn set_order_status(&self, id: &str, status: &str) {
+        if let Some(order) = self.world().orders.iter_mut().find(|o| o.id == id) {
+            order.status = status.to_string();
+        }
+    }
+
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.shared.world.lock().expect("the stand-in's state")
+    }
+}
+
+/// Removes its stream from the open ones when the connection is dropped.
+struct Open {
+    shared: Arc<Shared>,
+    path: String,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let mut world = self.shared.world.lock().expect("the stand-in's state");
+        if let Some(at) = world.open.iter().position(|p| *p == self.path) {
+            world.open.remove(at);
+        }
+        world.closed += 1;
+    }
+}
+
+fn said(status: u16, body: Value) -> Response {
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        axum::Json(body),
+    )
+        .into_response()
+}
+
+fn refuse(status: u16, why: &str) -> Response {
+    said(status, json!({ "error": why }))
+}
+
+async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response {
+    let method = request.method().clone();
+    let full = request.uri().path_and_query().map_or_else(
+        || request.uri().path().to_string(),
+        |p| p.as_str().to_string(),
+    );
+    let path = request.uri().path().to_string();
+    let query: BTreeMap<String, String> = request
+        .uri()
+        .query()
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let bytes = axum::body::to_bytes(request.into_body(), 1 << 20)
+        .await
+        .unwrap_or_default();
+    let body: Option<Value> = serde_json::from_slice(&bytes).ok();
+
+    {
+        let mut world = shared.world.lock().expect("the stand-in's state");
+        world.asked.push(Asked {
+            method: method.to_string(),
+            path: full.clone(),
+            body: body.clone(),
+        });
+        if let Some((status, body)) = world.canned.get(&format!("{method} {path}")) {
+            return said(*status, body.clone());
+        }
+    }
+
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if method == Method::GET && path.ends_with("/live") {
+        return live(shared, &path, full);
+    }
+    let mut world = shared.world.lock().expect("the stand-in's state");
+    match (method.as_str(), parts.as_slice()) {
+        ("GET", ["health"]) => match &world.environment {
+            Some(name) => said(
+                200,
+                json!({"service": "galata-markets", "environment": name,
+                       "trades_real_accounts": world.trades_real_accounts}),
+            ),
+            None => (StatusCode::OK, "ok\n").into_response(),
+        },
+        ("GET", ["v1", "accounts"]) => said(200, accounts()),
+        ("GET", ["v1", "accounts", venue, alias, "now"]) => said(200, now(venue, alias)),
+        ("GET", ["v1", "accounts", venue, alias, kind]) => said(200, history(venue, alias, kind)),
+        ("GET", ["v1", "prices"]) => said(200, prices(&query)),
+        ("GET", ["v1", "candles"]) => said(200, candles(&query)),
+        ("GET", ["v1", "instruments"]) => said(200, instruments(&query)),
+        ("GET", ["v1", "venues"]) => said(
+            200,
+            json!({"venues": [{"venue": "hyperliquid", "dexes": ["main"],
+                               "health": {"current": true}}]}),
+        ),
+        ("GET", ["v1", "watchlist"]) => said(200, json!({"entries": [watched("BTC", true)]})),
+        ("POST", ["v1", "watchlist"]) => {
+            let ticker = body
+                .as_ref()
+                .and_then(|b| b["ticker"].as_str())
+                .unwrap_or("");
+            match ticker {
+                "" => refuse(422, "name a ticker"),
+                "BTC" => said(
+                    200,
+                    json!({"entry": watched("BTC", true), "already_watched": true}),
+                ),
+                "DELISTED" => refuse(422, "DELISTED is not listed on hyperliquid"),
+                other => said(201, json!({"entry": watched(other, false)})),
+            }
+        }
+        ("DELETE", ["v1", "watchlist", _, _, name]) => match *name {
+            "BTC" => refuse(409, "BTC is pinned by the deployment"),
+            name => said(200, json!({"removed": name == "ETH"})),
+        },
+        ("GET", ["v1", "watchlist", "candidates", _]) => said(
+            200,
+            json!({"perpetuals": [{"dex": null, "ticker": "BTC", "active": true, "watched": true},
+                                  {"dex": null, "ticker": "ETH", "active": true, "watched": false}],
+                   "underlyings": []}),
+        ),
+        ("GET", ["v1", "risk"]) => said(
+            200,
+            json!({"position": 42, "measurement": {"schema": 1, "measured_at": 1,
+                                                    "var_99_usd": 10.0}}),
+        ),
+        ("GET", ["v1", "risk", "paper", alias]) => match *alias {
+            "p1" => said(
+                200,
+                json!({"position": 7, "measurement": {"schema": 1, "measured_at": 1,
+                                                       "var_99_usd": 1.0}}),
+            ),
+            _ => refuse(404, "nothing measured"),
+        },
+        ("GET", ["v1", "strategies", venue, alias]) => said(200, strategies(venue, alias, &query)),
+        ("GET", ["v1", "strategies", _, _, strategy]) => match *strategy {
+            "s1" => said(
+                200,
+                json!({"strategy": "s1", "instruments": [
+                    {"ticker": "BTC", "leg": "perp", "size": "0.05", "entry": "1001",
+                     "mark": "1000.5", "unrealised": "-0.025"}]}),
+            ),
+            _ => refuse(404, "no strategy"),
+        },
+        ("GET", ["v1", "strategies", _, _, _, "fills"]) => said(
+            200,
+            json!({"strategy": "s1", "rows": [
+                {"at_micros": 30, "ticker": "BTC", "side": "ask", "size": "0.05",
+                 "price": "1010", "fee": "0.02", "closed_pnl": "0.45", "order_id": "a1-r1-2"},
+                {"at_micros": 1, "ticker": "BTC", "side": "bid", "size": "1",
+                 "order_id": "opening:BTC"}]}),
+        ),
+        ("GET", ["v1", "algos"]) => said(200, algos()),
+        ("GET", ["v1", "algos", name, "activity"]) => match *name {
+            "a1" => said(
+                200,
+                json!({"name": "a1", "epoch": 3, "periods": {
+                    "24h": {"from_micros": 10, "fills": 2, "orders_placed": 3,
+                            "orders_refused": 1, "counters": {"stops": 1}}}}),
+            ),
+            _ => refuse(404, "nothing"),
+        },
+        ("GET", ["v1", "algos", _, "changes"]) => said(
+            200,
+            json!({"changes": [{"action": "enable", "by": "desk", "at": 2},
+                               {"action": "create", "by": "operator", "at": 1}]}),
+        ),
+        ("POST", ["v1", "algos", name, verb]) => match (*name, *verb) {
+            ("a1", "enable" | "resume") => said(200, json!({"changed": true})),
+            ("a1", "disable" | "pause") => said(
+                200,
+                json!({"changed": true, "cancelled": 2, "unacknowledged": []}),
+            ),
+            _ => refuse(404, "no algo by that name"),
+        },
+        ("POST", ["v1", "paper", "accounts", alias, "reset"]) => match *alias {
+            "p1" => said(200, json!({"epoch": 4})),
+            _ => refuse(404, "no paper account by that name"),
+        },
+        ("GET", ["v1", "exec", "accounts"]) => said(200, exec_accounts(world.halted)),
+        (_, ["v1", "exec", venue, alias, "orders", rest @ ..]) => {
+            orders(&mut world, &method, venue, alias, rest, &query, body)
+        }
+        _ => refuse(404, "the stand-in serves no such route"),
+    }
+}
+
+/// A live stream: open until the reader drops it.
+fn live(shared: Arc<Shared>, path: &str, full: String) -> Response {
+    let events = shared.events.subscribe();
+    shared
+        .world
+        .lock()
+        .expect("the stand-in's state")
+        .open
+        .push(full.clone());
+    let open = Open { shared, path: full };
+    let prefix = path.to_string();
+    let body = stream::unfold(
+        (events, open, prefix, true),
+        |(mut events, open, prefix, first)| async move {
+            if first {
+                // A comment, so the answer's headers and first bytes go out.
+                let hello = Bytes::from_static(b": open\n\n");
+                return Some((
+                    Ok::<_, std::io::Error>(hello),
+                    (events, open, prefix, false),
+                ));
+            }
+            loop {
+                match events.recv().await {
+                    Ok((stream, text)) if prefix.starts_with(&stream) => {
+                        return Some((Ok(Bytes::from(text)), (events, open, prefix, false)));
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from_stream(body))
+        .expect("a stream answer")
+}
+
+fn accounts() -> Value {
+    json!({"stream_reached": true, "accounts": [
+        {"venue": "hyperliquid", "alias": "acct", "name": null, "paper": false,
+         "kinds": {"margin": 100, "positions": 100, "orders": 100, "fills": 90}},
+        {"venue": "hyperliquid", "alias": "acct_s2", "name": null, "paper": false,
+         "kinds": {"margin": 100, "positions": 100, "orders": null, "fills": null}},
+        {"venue": "paper", "alias": "p1", "name": null, "paper": true, "epoch": 3,
+         "kinds": {"positions": 100}}]})
+}
+
+fn row(venue: &str, alias: &str, ticker: Option<&str>, at: i64, own: Value) -> Value {
+    let mut row = json!({"venue": venue, "account": alias, "dex": null, "ticker": ticker,
+                         "at_micros": at, "recv_micros": at + 1});
+    for (k, v) in own.as_object().expect("a row's own columns") {
+        row[k] = v.clone();
+    }
+    row
+}
+
+fn now(venue: &str, alias: &str) -> Value {
+    let set = |rows: Vec<Value>| {
+        json!({"read_micros": 100, "source": "stream",
+                                         "position": 9, "rows": rows})
+    };
+    json!({"venue": venue, "alias": alias, "stream_reached": true,
+    "absent": ["portfolio_margin"],
+    "kinds": {
+        "margin": set(vec![row(venue, alias, None, 100, json!({
+            "account_value": "10000", "margin_used": "500",
+            "maintenance_margin_used": "250", "withdrawable": "9500",
+            "total_notional": "5000", "mode": "cross"}))]),
+        "positions": set(vec![row(venue, alias, Some("BTC"), 100, json!({
+            "size": "0.05", "entry_price": "99000", "mark": null,
+            "position_value": "5000", "unrealised_pnl": "50",
+            "liquidation_price": "60000", "leverage": "10"}))]),
+        "orders": set(vec![]),
+        "balances": set(vec![]),
+    }})
+}
+
+fn history(venue: &str, alias: &str, kind: &str) -> Value {
+    let rows = match kind {
+        "fills" => vec![row(
+            venue,
+            alias,
+            Some("BTC"),
+            80,
+            json!({
+                "side": "bid", "size": "0.05", "price": "99000", "fee": "0.4",
+                "closed_pnl": "0", "order_id": "501", "trade_id": "t1"}),
+        )],
+        "funding_payments" => vec![row(
+            venue,
+            alias,
+            Some("BTC"),
+            85,
+            json!({"amount": "-0.12", "rate": "0.0000125"}),
+        )],
+        _ => vec![],
+    };
+    json!({"venue": venue, "alias": alias, "kind": kind, "from": 0, "to": 100,
+           "bound_micros": 90, "position": 9, "rows": rows})
+}
+
+fn prices(query: &BTreeMap<String, String>) -> Value {
+    let (mut prices, mut absent) = (serde_json::Map::new(), Vec::new());
+    for ticker in query.get("tickers").map_or("", String::as_str).split(',') {
+        let value = match ticker {
+            "BTC" => "100000",
+            "ETH" => "4000",
+            "" => continue,
+            other => {
+                absent.push(other.to_string());
+                continue;
+            }
+        };
+        let timed = json!({"value": value, "at_micros": 99});
+        prices.insert(
+            ticker.to_string(),
+            json!({"price": timed, "mid": timed, "mark": timed,
+                   "book": {"bid": value, "bid_size": "1", "ask": value, "ask_size": "1",
+                            "at_micros": 99},
+                   "index": null, "open_interest": "1000"}),
+        );
+    }
+    json!({"venue": query.get("venue"), "since": null, "prices": prices, "absent": absent})
+}
+
+fn candles(query: &BTreeMap<String, String>) -> Value {
+    let from: i64 = query.get("from").and_then(|f| f.parse().ok()).unwrap_or(0);
+    let bar = |start: i64, open: &str, close: &str, last: bool| {
+        json!({"venue": query.get("venue"), "ticker": query.get("ticker"),
+               "start_micros": start, "period": query.get("period"),
+               "open": open, "high": "101000", "low": "99000", "close": close,
+               "volume": "12.5", "complete": !last, "gap": false, "is_final": !last})
+    };
+    json!({"venue": query.get("venue"), "ticker": query.get("ticker"),
+           "period": query.get("period"), "bound": 9, "unsourced": [],
+           "bars": [bar(from, "100000", "100500", false),
+                    bar(from + 60_000_000, "100500", "100250", true)]})
+}
+
+fn instruments(query: &BTreeMap<String, String>) -> Value {
+    let venue = query.get("venue").map_or("hyperliquid", String::as_str);
+    let one = |ticker: &str, tick: &str| {
+        json!({"venue": venue, "ticker": ticker, "datasets": ["candles", "quotes"],
+               "reference": {"tick_size": tick, "lot_size": "0.001", "min_size": "0.001",
+                             "contract_type": "perp", "base": ticker, "quote": "USDC",
+                             "hours": "24/7", "active": true, "price_figures": 5,
+                             "min_notional": "10", "max_leverage": 40}})
+    };
+    json!([one("BTC", "1"), one("ETH", "0.1")])
+}
+
+fn watched(ticker: &str, pinned: bool) -> Value {
+    json!({"key": format!("hyperliquid.main.{ticker}"), "venue": "hyperliquid", "dex": null,
+           "ticker": ticker, "venue_name": ticker, "kind": "perpetual", "pinned": pinned})
+}
+
+fn strategies(venue: &str, alias: &str, query: &BTreeMap<String, String>) -> Value {
+    let period = query.get("period").map_or("all", String::as_str);
+    json!({"venue": venue, "alias": alias, "period": period,
+           "epoch": if venue == "paper" { json!(3) } else { json!(null) },
+           "total_includes_unrealised": period == "all",
+           "strategies": [
+               {"strategy": "s1", "realised": "12.5", "unrealised": "-0.25", "fees": "0.4",
+                "funding": "-0.1", "total": "11.75", "stale": false}]})
+}
+
+fn algos() -> Value {
+    json!({"algos": [
+        {"name": "a1", "strategy": "s1", "venue": "paper", "alias": "p1", "enabled": true,
+         "paused": false, "changed_by": "desk", "changed_at": 5, "scope": [], "limits": null,
+         "status": {"freshness": "fresh", "follows": "yes", "written_at_micros": 9,
+                    "run": "r1", "phase": "running", "enabled": true, "paused": false,
+                    "starts": [{"at_micros": 1, "outcome": "started"}]}},
+        {"name": "a2", "strategy": "s2", "venue": "hyperliquid", "alias": "acct_s2",
+         "enabled": false, "changed_by": "operator", "changed_at": 4,
+         "status": {"freshness": "never", "follows": "unknown", "starts": []}}]})
+}
+
+fn exec_accounts(halted: bool) -> Value {
+    json!({"client": "desk", "accounts": [
+        {"venue": "hyperliquid", "alias": "acct", "kind": "shared", "named": true,
+         "halted": halted,
+         "limits": {"order_usd": "1000", "instrument_usd": "5000", "price_band_pct": "5",
+                    "orders_per_minute": 60, "missing": []}},
+        {"venue": "hyperliquid", "alias": "acct_s2", "kind": "algo", "named": false,
+         "halted": false}]})
+}
+
+fn protective(order: &Held) -> bool {
+    matches!(
+        order.body["type"].as_str(),
+        Some("take_profit" | "stop_loss")
+    )
+}
+
+fn resting(order: &Held) -> bool {
+    matches!(order.status.as_str(), "open" | "waiting")
+}
+
+fn outcome(order: &Held) -> Value {
+    let kind = order.body["type"].as_str().unwrap_or("limit");
+    json!({"client": "desk", "client_order_id": order.id,
+           "cloid": format!("0x{:0>32}", order.id.len()), "status": order.status,
+           "type": kind, "order_id": "501", "coin": order.body["ticker"],
+           // As the window states it; a trigger closes the long the stand-in holds.
+           "side": match order.body["side"].as_str() {
+               Some("buy" | "bid") => "bid",
+               _ => "ask",
+           },
+           "size": order.body["size"],
+           "price": if kind == "limit" { order.body["price"].clone() }
+                    else { order.body["trigger_price"].clone() },
+           "trigger_price": order.body["trigger_price"],
+           "remaining": order.body["size"],
+           "reduce_only": order.body["reduce_only"].as_bool().unwrap_or(kind != "limit"),
+           "filled": "0", "average_price": null, "cancelled_by": null,
+           "cancel_reason": null, "refused_by": null, "reason": null,
+           "last_refusal": null, "updated_ms": 14})
+}
+
+/// The execution routes of one account: `rest` is what follows `orders`.
+fn orders(
+    world: &mut World,
+    method: &Method,
+    venue: &str,
+    alias: &str,
+    rest: &[&str],
+    query: &BTreeMap<String, String>,
+    body: Option<Value>,
+) -> Response {
+    if alias != "acct" {
+        return refuse(403, "the desk is not named on that account");
+    }
+    let here = |o: &Held| o.venue == venue && o.alias == alias;
+    match (method.as_str(), rest) {
+        ("POST", []) => {
+            let Some(body) = body else {
+                return refuse(422, "an order is JSON");
+            };
+            let Some(id) = body["client_order_id"].as_str().map(str::to_string) else {
+                return refuse(422, "an order names its `client_order_id`");
+            };
+            if let Some(first) = world.orders.iter().find(|o| here(o) && o.id == id) {
+                return said(
+                    202,
+                    json!({"cloid": id, "stored": true, "repeat": true, "status": first.status}),
+                );
+            }
+            if world.halted {
+                return refuse(409, "halted: hyperliquid/acct is halted");
+            }
+            let trigger = matches!(body["type"].as_str(), Some("take_profit" | "stop_loss"));
+            world.orders.push(Held {
+                venue: venue.to_string(),
+                alias: alias.to_string(),
+                id: id.clone(),
+                status: if trigger { "waiting" } else { "open" }.to_string(),
+                body,
+            });
+            said(202, json!({"cloid": id, "stored": true, "repeat": false}))
+        }
+        ("GET", []) => {
+            let listed: Vec<Value> = world
+                .orders
+                .iter()
+                .filter(|o| here(o) && resting(o))
+                .map(|o| {
+                    let all = outcome(o);
+                    json!({"client": "desk", "client_order_id": o.id, "cloid": all["cloid"],
+                           "order_id": all["order_id"], "coin": all["coin"],
+                           "side": all["side"], "remaining": all["remaining"],
+                           "price": all["price"], "type": all["type"],
+                           "trigger_price": all["trigger_price"]})
+                })
+                .collect();
+            said(
+                200,
+                json!({"venue": venue, "alias": alias, "as_of_ms": 20, "orders": listed}),
+            )
+        }
+        ("DELETE", []) => {
+            let include = query.get("protective").is_some_and(|p| p == "true");
+            let mut left = 0;
+            for order in world.orders.iter_mut().filter(|o| here(o) && resting(o)) {
+                if protective(order) && !include {
+                    left += 1;
+                } else {
+                    order.status = "cancelled".into();
+                }
+            }
+            said(
+                202,
+                json!({"cloid": null, "stored": true, "repeat": false,
+                       "protective_included": include, "protective_left": left}),
+            )
+        }
+        (verb, [id]) => {
+            let halted = world.halted;
+            let Some(order) = world.orders.iter_mut().find(|o| here(o) && o.id == *id) else {
+                return refuse(404, "no order of the desk's by that id");
+            };
+            match verb {
+                "GET" => said(200, outcome(order)),
+                "DELETE" => {
+                    if !resting(order) {
+                        return refuse(409, &format!("the order is {}", order.status));
+                    }
+                    order.status = "cancelled".into();
+                    said(202, json!({"cloid": id, "stored": true, "repeat": false}))
+                }
+                "PATCH" => {
+                    if halted {
+                        return refuse(409, "halted: hyperliquid/acct is halted");
+                    }
+                    if !resting(order) {
+                        return refuse(409, &format!("the order is {}", order.status));
+                    }
+                    let change = body.unwrap_or_default();
+                    let price = if protective(order) {
+                        "trigger_price"
+                    } else {
+                        "price"
+                    };
+                    if let Some(new) = change["price"].as_str() {
+                        order.body[price] = json!(new);
+                    }
+                    if let Some(new) = change["size"].as_str() {
+                        if protective(order) {
+                            return refuse(422, "it covers the whole position: no `size`");
+                        }
+                        order.body["size"] = json!(new);
+                    }
+                    said(202, json!({"cloid": id, "stored": true, "repeat": false}))
+                }
+                _ => refuse(405, "not a method of an order"),
+            }
+        }
+        _ => refuse(404, "the stand-in serves no such route"),
+    }
+}

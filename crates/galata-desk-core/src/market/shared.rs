@@ -21,12 +21,13 @@ use std::fmt;
 use std::time::Duration;
 
 use reqwest::header::AUTHORIZATION;
-use reqwest::{StatusCode, redirect};
+use reqwest::{Method, StatusCode, redirect};
 use serde::Deserialize;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::{MarketId, OPTIONS_VENUE, PERPS_VENUE};
+use crate::markets::MarketsError;
 use crate::risk::MarketsUrl;
 
 /// How often the list is read.
@@ -631,6 +632,174 @@ impl Client {
             .await?;
         Self::parsed(body["strikes"].clone())
     }
+}
+
+/// **The same requests on the desk's one galata-markets client**
+/// (`merge-controlroom-into-desk`, design D4): no token, and
+/// [`MarketsError`] for what went wrong. The client above goes when the
+/// Markets section reads through this one.
+impl crate::markets::Client {
+    /// `GET /v1/watchlist`: every entry, pinned first.
+    pub async fn watchlist(&self) -> Result<Vec<Row>, MarketsError> {
+        let body = self.json(Method::GET, "/v1/watchlist", None).await?;
+        Ok(parsed::<ListAnswer>(body)?.entries)
+    }
+
+    /// `POST /v1/watchlist`.
+    pub async fn watch(&self, add: &Add) -> Result<Added, MarketsError> {
+        let body = self
+            .json(Method::POST, "/v1/watchlist", Some(add.body()))
+            .await?;
+        let row: Row = parsed(body["entry"].clone())?;
+        Ok(if body["already_watched"].as_bool().unwrap_or(false) {
+            Added::AlreadyWatched(row)
+        } else {
+            Added::New(row)
+        })
+    }
+
+    /// `DELETE /v1/watchlist/{venue}/{dex}/{name}`: whether it was there.
+    pub async fn unwatch(&self, market: &MarketId) -> Result<bool, MarketsError> {
+        let dex = if market.is_option() || market.dex().is_empty() {
+            "main"
+        } else {
+            market.dex()
+        };
+        let path = format!(
+            "/v1/watchlist/{}/{dex}/{}",
+            market.venue(),
+            market.venue_name()
+        );
+        let body = self.json(Method::DELETE, &path, None).await?;
+        Ok(body["removed"].as_bool().unwrap_or(false))
+    }
+
+    /// Hyperliquid's perpetuals, by dex. Searched here, as the venue's own
+    /// list is searched in the add action: a few hundred rows.
+    pub async fn perpetuals(&self) -> Result<Vec<Perpetual>, MarketsError> {
+        let body = self
+            .json(
+                Method::GET,
+                &format!("/v1/watchlist/candidates/{PERPS_VENUE}"),
+                None,
+            )
+            .await?;
+        parsed(body["perpetuals"].clone())
+    }
+
+    /// Each option's mid and mark now, by its venue name. One the window
+    /// holds nothing of is left out.
+    pub async fn option_quotes(
+        &self,
+        names: &[String],
+    ) -> Result<std::collections::BTreeMap<String, OptionQuote>, MarketsError> {
+        if names.is_empty() {
+            return Ok(Default::default());
+        }
+        // Venue names are letters, digits, `-` and `_`: nothing to escape.
+        let path = format!(
+            "/v1/prices?venue={OPTIONS_VENUE}&tickers={}",
+            names.join(",")
+        );
+        let body = self.json(Method::GET, &path, None).await?;
+        let rows: std::collections::BTreeMap<String, PriceRow> = parsed(body["prices"].clone())?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, row)| (name, row.quote()))
+            .collect())
+    }
+
+    /// **An option's bars of a sampled series** (`market-periods`): its mark
+    /// as candles, or its implied volatility, at `interval` over
+    /// `[from_ms, to_ms)`, oldest first, from `GET /v1/candles`. galata-markets
+    /// offers no three-day bars, so those are folded here from daily ones.
+    pub async fn sampled_candles(
+        &self,
+        market: &MarketId,
+        series: Sampled,
+        interval: super::Interval,
+        from_ms: u64,
+        to_ms: u64,
+    ) -> Result<Vec<super::candles::Candle>, MarketsError> {
+        let (period, fold) = match interval {
+            super::Interval::D3 => ("1d", 3),
+            other => (other.as_str(), 1),
+        };
+        // Venue names are letters, digits, `-` and `_`: nothing to escape.
+        let path = format!(
+            "/v1/candles?venue={}&ticker={}&period={period}&series={}&from={}&to={}&format=json",
+            market.venue(),
+            market.venue_name(),
+            series.as_str(),
+            from_ms.saturating_mul(1_000),
+            to_ms.saturating_mul(1_000),
+        );
+        let body = self.json(Method::GET, &path, None).await?;
+        let bars: Vec<SampledBar> = parsed(body["bars"].clone())?;
+        let mut candles = Vec::with_capacity(bars.len());
+        for bar in bars {
+            let price = |s: &str| {
+                s.parse::<rust_decimal::Decimal>()
+                    .map_err(|_| MarketsError::Unexpected { status: 200 })
+            };
+            candles.push(super::candles::Candle {
+                open_ms: (bar.start_micros / 1_000) as u64,
+                open: price(&bar.open)?,
+                high: price(&bar.high)?,
+                low: price(&bar.low)?,
+                close: price(&bar.close)?,
+            });
+        }
+        Ok(if fold > 1 {
+            fold_candles(candles, interval.millis())
+        } else {
+            candles
+        })
+    }
+
+    /// Derive's underlyings with options.
+    pub async fn underlyings(&self) -> Result<Vec<Underlying>, MarketsError> {
+        let body = self
+            .json(
+                Method::GET,
+                &format!("/v1/watchlist/candidates/{OPTIONS_VENUE}"),
+                None,
+            )
+            .await?;
+        parsed(body["underlyings"].clone())
+    }
+
+    /// An underlying's expiries.
+    pub async fn expiries(&self, underlying: &str) -> Result<Vec<Expiry>, MarketsError> {
+        let body = self
+            .json(
+                Method::GET,
+                &format!("/v1/watchlist/candidates/{OPTIONS_VENUE}/{underlying}"),
+                None,
+            )
+            .await?;
+        parsed(body["expiries"].clone())
+    }
+
+    /// One expiry's strikes, each with its call and put.
+    pub async fn strikes(
+        &self,
+        underlying: &str,
+        expiry: &str,
+    ) -> Result<Vec<Strike>, MarketsError> {
+        let body = self
+            .json(
+                Method::GET,
+                &format!("/v1/watchlist/candidates/{OPTIONS_VENUE}/{underlying}/{expiry}"),
+                None,
+            )
+            .await?;
+        parsed(body["strikes"].clone())
+    }
+}
+
+fn parsed<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, MarketsError> {
+    serde_json::from_value(value).map_err(|_| MarketsError::Unexpected { status: 200 })
 }
 
 /// The shared watchlist as last read.

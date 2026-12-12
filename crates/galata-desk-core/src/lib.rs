@@ -11,13 +11,17 @@ pub mod format;
 pub mod funding;
 pub mod history;
 pub mod market;
+pub mod markets;
 pub mod model;
 pub mod network;
 pub mod paper;
 pub mod risk;
 pub mod secrets;
+#[cfg(feature = "stand-in")]
+pub mod standin;
 pub mod store;
 pub mod trade;
+pub mod tuning;
 pub mod venue;
 pub mod watcher;
 pub use rust_decimal;

@@ -2243,6 +2243,7 @@ dependencies = [
  "axum",
  "dirs 7.0.0",
  "futures-util",
+ "galata-desk-core",
  "getrandom 0.4.3",
  "hex",
  "k256",
