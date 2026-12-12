@@ -13,14 +13,17 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync"] }
 
 # The Dock icon, set when the app starts, so it shows the Galata Tower even
 # when run straight from `cargo run` with no app bundle around it.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSError"] }
+# Squawk's clips are played with AVAudioPlayer, from memory: no clip is
+# written to disk.
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioPlayer"] }
 
 [dev-dependencies]
 gpui-kit = { version = "=0.10.0", features = ["test-support"] }

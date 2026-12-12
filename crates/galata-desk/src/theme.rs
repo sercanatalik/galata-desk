@@ -107,6 +107,15 @@ impl Palette {
     pub fn loss() -> Hsla {
         hex(0xe8843f)
     }
+    /// An algo running as its record says. With amber and rose, a state
+    /// colour: never the only sign of a state, which has a shape of its own.
+    pub fn mint() -> Hsla {
+        hex(0x6fd0b0)
+    }
+    /// An algo that failed.
+    pub fn rose() -> Hsla {
+        hex(0xf58aa0)
+    }
 }
 
 fn hex(value: u32) -> Hsla {

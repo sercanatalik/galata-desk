@@ -1,10 +1,11 @@
 //! Small pieces every screen is built from.
 
+use galata_desk_core::algos::state::State;
 use galata_desk_core::venue::VenueError;
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, Hsla, Pixels, SharedString, div, px};
+use gpui_kit::{AnyElement, Div, Hsla, Pixels, SharedString, div, px};
 
 use crate::theme::{MONO, Palette};
 
@@ -104,4 +105,117 @@ pub fn download_icon() -> gpui_kit::component::Icon {
 /// A list with a cross: cancel all.
 pub fn list_cross_icon() -> gpui_kit::component::Icon {
     gpui_kit::component::Icon::default().data(include_bytes!("../../../assets/icons/list-x.svg"))
+}
+
+// ---- the Algos section's pieces (from galata-controlroom) -------------------
+
+/// A section's heading inside a panel: small capitals.
+pub fn heading(text: &'static str) -> Div {
+    div()
+        .text_size(px(11.5))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(Palette::faint())
+        .child(text)
+}
+
+fn icon(data: &'static [u8]) -> Icon {
+    Icon::default().data(data)
+}
+
+/// Two bars: pause. From the Lucide set, as the kit's own icons are.
+pub fn pause_icon() -> Icon {
+    icon(include_bytes!("../../../assets/icons/pause.svg"))
+}
+
+/// A triangle pointing right: resume.
+pub fn resume_icon() -> Icon {
+    icon(include_bytes!("../../../assets/icons/play.svg"))
+}
+
+/// A broken ring with a stroke: enable, disable.
+pub fn power_icon() -> Icon {
+    icon(include_bytes!("../../../assets/icons/power.svg"))
+}
+
+/// An arrow turning back: reset.
+pub fn reset_icon() -> Icon {
+    icon(include_bytes!("../../../assets/icons/rotate-ccw.svg"))
+}
+
+/// A triangle with a stroke: attention.
+pub fn attention_icon() -> Icon {
+    icon(include_bytes!("../../../assets/icons/triangle-alert.svg"))
+}
+
+/// A state's colour. Never the only sign of it: see [`state_mark`].
+pub fn state_colour(state: State) -> Hsla {
+    match state {
+        State::Running | State::Starting => Palette::mint(),
+        State::Paused | State::NotReporting => Palette::amber(),
+        State::Failed => Palette::rose(),
+        State::Disabled | State::Unknown => Palette::muted(),
+    }
+}
+
+/// **A state's mark: a shape of its own, in its colour**, so that no state
+/// is told from another by colour alone.
+///
+/// ```text
+///   running        a filled circle       mint
+///   starting       a ring                mint
+///   paused         two bars              amber
+///   disabled       a ring                grey
+///   not reporting  a triangle            amber
+///   failed         a filled square       rose
+///   unknown        a dash                grey
+/// ```
+pub fn state_mark(state: State) -> AnyElement {
+    let colour = state_colour(state);
+    let frame = || {
+        div()
+            .size(px(12.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+    };
+    match state {
+        State::Running => frame()
+            .child(div().size(px(10.)).rounded_full().bg(colour))
+            .into_any_element(),
+        State::Starting | State::Disabled => frame()
+            .child(
+                div()
+                    .size(px(10.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(colour),
+            )
+            .into_any_element(),
+        State::Paused => frame()
+            .gap(px(2.))
+            .child(div().w(px(3.)).h(px(10.)).rounded(px(1.)).bg(colour))
+            .child(div().w(px(3.)).h(px(10.)).rounded(px(1.)).bg(colour))
+            .into_any_element(),
+        State::NotReporting => frame()
+            .child(attention_icon().size(px(13.)).text_color(colour))
+            .into_any_element(),
+        State::Failed => frame()
+            .child(div().size(px(9.)).rounded(px(1.5)).bg(colour))
+            .into_any_element(),
+        State::Unknown => frame()
+            .child(div().w(px(9.)).h(px(2.)).bg(colour))
+            .into_any_element(),
+    }
+}
+
+/// A state's mark and its name together.
+pub fn state_badge(state: State) -> Div {
+    h_flex().gap(px(6.)).child(state_mark(state)).child(
+        div()
+            .text_size(px(12.5))
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .text_color(state_colour(state))
+            .child(state.label()),
+    )
 }

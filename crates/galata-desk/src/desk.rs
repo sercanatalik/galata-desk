@@ -12,6 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Subscription, Task, TestSupportExt, Window, deferred, div};
 
 use crate::Core;
+use crate::algos::Algos;
 use crate::choosing::{Choosing, ChoosingEvent};
 use crate::connect::{self, ConnectState};
 use crate::environment::Environment;
@@ -21,6 +22,7 @@ use crate::markets::Markets;
 use crate::portfolio::{Portfolio, PortfolioEvent};
 use crate::risk::Risk;
 use crate::settings::{Settings, SettingsEvent};
+use crate::squawk::Squawk;
 use crate::theme::Palette;
 use crate::watcher::WatcherSection;
 use crate::watcher_link::WatcherLink;
@@ -76,11 +78,49 @@ enum Stage {
     /// One environment is open, and everything shown is its.
     Open {
         environment: Entity<Environment>,
+        /// The environment's algos, read for as long as it is open.
+        algos: Entity<Algos>,
+        /// Squawk lives as long as the environment is open, so its clips
+        /// play whichever section is showing.
+        squawk: Entity<Squawk>,
+        /// Which of the two is showing; `None` while a section that still
+        /// reads the venue for the wallet is.
+        room: Option<Room>,
         /// The user asked to switch while an order action awaited its
         /// answer, and has not yet confirmed leaving it.
         leaving: bool,
         _changes: Subscription,
     },
+}
+
+/// The sections that came from galata-controlroom.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Room {
+    Algos,
+    Squawk,
+}
+
+impl Room {
+    /// The section's name on its tab.
+    pub fn name(self) -> &'static str {
+        match self {
+            Room::Algos => "Algos",
+            Room::Squawk => "Squawk",
+        }
+    }
+}
+
+/// What plays Squawk's clips: this Mac's audio, or nothing in a headless
+/// test or a screenshot run.
+fn player() -> Box<dyn crate::player::Player> {
+    #[cfg(all(target_os = "macos", not(test), not(feature = "shot")))]
+    {
+        Box::new(crate::player::AvPlayer::default())
+    }
+    #[cfg(not(all(target_os = "macos", not(test), not(feature = "shot"))))]
+    {
+        Box::new(crate::player::Silent)
+    }
 }
 
 pub struct Desk {
@@ -144,7 +184,8 @@ impl Desk {
         let last = Core::get(cx).store.last_environment();
         let choosing = cx.new(|cx| Choosing::new(last, cx));
         let stage = Self::choosing_stage(choosing, window, cx);
-        Self {
+        #[allow(unused_mut)]
+        let mut this = Self {
             stage,
             screen: Screen::Connect(ConnectState::Idle { notice: None }),
             settings: None,
@@ -153,6 +194,47 @@ impl Desk {
             paper_accounts: Vec::new(),
             paper_shown: None,
             _paper_list: Task::ready(()),
+        };
+        #[cfg(feature = "shot")]
+        this.stage_for_shot(window, cx);
+        this
+    }
+
+    /// `GALATA_DESK_SHOT_STATE`, comma-separated: `demo` opens an invented
+    /// environment on its Algos section, with the algos that section stages
+    /// for itself; `squawk=1` opens it on Squawk, with invented entries;
+    /// `real=1` makes it one that trades real accounts. A screenshot run
+    /// reads no galata-markets and remembers nothing.
+    #[cfg(feature = "shot")]
+    fn stage_for_shot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use galata_desk_core::discovery::{Environment as Found, Standing};
+        use galata_desk_core::markets::Address;
+        let state = std::env::var("GALATA_DESK_SHOT_STATE").unwrap_or_default();
+        let has = |key: &str| state.split(',').any(|kv| kv == key);
+        if !has("demo") && !has("squawk=1") {
+            return;
+        }
+        let real = has("real=1");
+        self.enter_environment(
+            Found {
+                device: "mac-one".into(),
+                address: Address::on_this_mac(9),
+                name: Some(if real { "production" } else { "development" }.into()),
+                trades_real_accounts: Some(real),
+                standing: Standing::Open {
+                    state: Some("well".into()),
+                },
+            },
+            window,
+            cx,
+        );
+        if has("squawk=1") {
+            self.show_room(Room::Squawk, cx);
+            if let Stage::Open { squawk, .. } = &self.stage {
+                squawk.update(cx, |view, cx| view.stage_for_shot(cx));
+            }
+        } else {
+            self.show_room(Room::Algos, cx);
         }
     }
 
@@ -182,21 +264,88 @@ impl Desk {
             // A choice that could not be saved is still opened.
             let _ = Core::get(cx).store.remember_environment(name);
         }
+        self.enter_environment(found, window, cx);
+    }
+
+    /// Build the environment and its sections.
+    fn enter_environment(
+        &mut self,
+        found: galata_desk_core::discovery::Environment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let environment = cx.new(|cx| Environment::new(found, cx));
         let _changes = cx.observe(&environment, |_, _, cx| cx.notify());
+        // The sections are built only now: nothing reads before a choice.
+        // A screenshot run is given what it shows, and reads nothing.
+        let client = (!cfg!(feature = "shot")).then(|| environment.read(cx).client());
+        let algos = cx.new(|cx| Algos::new(client.clone(), window, cx));
+        let squawk = cx.new(|cx| Squawk::new(player(), client, cx));
+        let account = Core::get(cx).store.account();
         self.stage = Stage::Open {
             environment,
+            algos,
+            squawk,
+            // With no wallet remembered there is nothing else to show yet.
+            room: account.is_none().then_some(Room::Algos),
             leaving: false,
             _changes,
         };
-        // The sections are built only now: nothing reads before a choice.
-        self.screen = match Core::get(cx).store.account() {
+        self.screen = match account {
             Some(account) => Self::portfolio(account, None, window, cx),
             None => Screen::Connect(ConnectState::Idle { notice: None }),
         };
         self.reconnect_watcher(window, cx);
         self.reload_paper(cx);
         cx.notify();
+    }
+
+    /// The sections that still read the venue for the wallet, in the top
+    /// bar's order; none while no wallet is connected.
+    fn wallet_sections(&self) -> Vec<Section> {
+        if !matches!(self.screen, Screen::Connected { .. }) {
+            return Vec::new();
+        }
+        // A paper account has no venue history: History reads the connected
+        // wallet's, so it is not offered beside one.
+        let mut sections = vec![Section::Portfolio, Section::Markets, Section::Funding];
+        if self.paper_shown.is_none() {
+            sections.push(Section::History);
+        }
+        sections.push(Section::Risk);
+        if self.watcher_section.is_some() {
+            sections.push(Section::Watcher);
+        }
+        sections
+    }
+
+    /// Show Algos or Squawk.
+    pub fn show_room(&mut self, to: Room, cx: &mut Context<Self>) {
+        if let Stage::Open { room, .. } = &mut self.stage {
+            *room = Some(to);
+            cx.notify();
+        }
+    }
+
+    /// The top bar's tab at `ix` was chosen: the wallet's sections first
+    /// (one tab for the wallet while none is connected), then Algos and
+    /// Squawk.
+    pub(crate) fn show_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let wallet = self.wallet_sections();
+        let first_room = wallet.len().max(1);
+        match ix.checked_sub(first_room) {
+            Some(0) => self.show_room(Room::Algos, cx),
+            Some(_) => self.show_room(Room::Squawk, cx),
+            None => {
+                if let Stage::Open { room, .. } = &mut self.stage {
+                    *room = None;
+                }
+                match wallet.get(ix) {
+                    Some(section) => self.show(*section, window, cx),
+                    None => cx.notify(),
+                }
+            }
+        }
     }
 
     /// The user asked to switch environment. With an order action awaiting
@@ -989,17 +1138,7 @@ impl Render for Desk {
                 markets,
                 ..
             } => {
-                // A paper account has no venue history: History reads the
-                // connected wallet's, so it is not offered beside one.
-                let paper_shown = self.paper_shown.is_some();
-                let mut sections = vec![Section::Portfolio, Section::Markets, Section::Funding];
-                if !paper_shown {
-                    sections.push(Section::History);
-                }
-                sections.push(Section::Risk);
-                if self.watcher_section.is_some() {
-                    sections.push(Section::Watcher);
-                }
+                let sections = self.wallet_sections();
                 let names: Vec<&'static str> = sections.iter().map(|s| s.name()).collect();
                 let chosen = sections.iter().position(|s| s == section).unwrap_or(0);
                 let switch = TabBar::new("sections")
@@ -1065,9 +1204,68 @@ impl Render for Desk {
         };
 
         // Until an environment is open the choosing screen is all there is.
+        // Once one is, Algos and Squawk sit beside the wallet's sections.
         let (switch, bar_end, body, footer) = match &self.stage {
             Stage::Choosing { view, .. } => (None, None, view.clone().into_any_element(), None),
-            _ => (switch, bar_end, body, footer),
+            Stage::Open {
+                algos,
+                squawk,
+                room,
+                ..
+            } => {
+                let wallet = self.wallet_sections();
+                let mut names: Vec<&'static str> = match wallet.is_empty() {
+                    true => vec!["Wallet"],
+                    false => wallet.iter().map(|s| s.name()).collect(),
+                };
+                let first_room = names.len();
+                names.extend([Room::Algos.name(), Room::Squawk.name()]);
+                let chosen = match (room, &self.screen) {
+                    (Some(Room::Algos), _) => first_room,
+                    (Some(Room::Squawk), _) => first_room + 1,
+                    (None, Screen::Connected { section, .. }) => {
+                        wallet.iter().position(|s| s == section).unwrap_or(0)
+                    }
+                    (None, Screen::Connect(_)) => 0,
+                };
+                let tabs = TabBar::new("sections")
+                    .segmented()
+                    .small()
+                    .selected_index(chosen)
+                    .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                        this.show_tab(*ix, window, cx);
+                    }))
+                    .children(names);
+                match room {
+                    None => (Some(tabs), bar_end, body, footer),
+                    Some(shown) => {
+                        let status = algos.read(cx).status();
+                        let last_read = algos.read(cx).last_read();
+                        let voice = squawk.read(cx).status();
+                        let footer = h_flex()
+                            .id("footer")
+                            .h(gpui_kit::px(30.))
+                            .px_4()
+                            .gap_4()
+                            .border_t_1()
+                            .border_color(Palette::line())
+                            .text_size(gpui_kit::px(12.))
+                            .text_color(Palette::muted())
+                            .child(div().font_family(crate::theme::MONO).child(last_read))
+                            // The voice service's connection, apart from
+                            // galata-markets'.
+                            .child(div().id("voice-status").child(voice).test_support())
+                            .test_support()
+                            .into_any_element();
+                        let body = match shown {
+                            Room::Algos => algos.clone().into_any_element(),
+                            Room::Squawk => squawk.clone().into_any_element(),
+                        };
+                        (Some(tabs), Some(status), body, Some(footer))
+                    }
+                }
+            }
+            Stage::Without => (switch, bar_end, body, footer),
         };
         let marker = self.environment_marker(cx);
 
@@ -1106,6 +1304,30 @@ impl Desk {
     pub fn choosing_view(&self) -> Option<Entity<Choosing>> {
         match &self.stage {
             Stage::Choosing { view, .. } => Some(view.clone()),
+            _ => None,
+        }
+    }
+
+    /// The Algos section of the open environment.
+    pub fn algos_view(&self) -> Entity<Algos> {
+        match &self.stage {
+            Stage::Open { algos, .. } => algos.clone(),
+            _ => panic!("no environment is open"),
+        }
+    }
+
+    /// Squawk of the open environment.
+    pub fn squawk_view(&self) -> Entity<Squawk> {
+        match &self.stage {
+            Stage::Open { squawk, .. } => squawk.clone(),
+            _ => panic!("no environment is open"),
+        }
+    }
+
+    /// Which of Algos and Squawk is showing.
+    pub fn room(&self) -> Option<Room> {
+        match &self.stage {
+            Stage::Open { room, .. } => *room,
             _ => None,
         }
     }

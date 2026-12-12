@@ -1,8 +1,10 @@
 //! galata-desk: a native, read-only view of a Hyperliquid account's portfolio.
 
+mod algos;
 mod choosing;
 mod connect;
 mod desk;
+mod dialog;
 mod environment;
 mod funding;
 mod grid;
@@ -12,11 +14,13 @@ mod market_about;
 mod market_position;
 mod market_tile;
 mod markets;
+mod player;
 mod portfolio;
 mod risk;
 mod settings;
 #[cfg(feature = "shot")]
 mod shot;
+mod squawk;
 mod theme;
 mod ui;
 #[cfg(test)]
@@ -110,6 +114,8 @@ impl Core {
             quick_sizes: self.quick_sizes.clone(),
             watcher_url: self.watcher_url.clone(),
             markets_url: self.markets_url.clone(),
+            // Squawk writes its own part; every other save keeps it.
+            squawk: self.store.settings().squawk,
         }
     }
 }

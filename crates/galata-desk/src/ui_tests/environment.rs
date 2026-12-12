@@ -10,9 +10,9 @@ use galata_desk_core::tailscale::{Device, Tailnet, Tailscale};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root, px, size};
 
-use crate::desk::{Desk, Section};
+use crate::desk::{Desk, Room, Section};
 
-fn running() -> Tailscale {
+pub(super) fn running() -> Tailscale {
     let device = |short: &str| Device {
         name: format!("{short}.example-net.ts.net"),
         short: short.to_string(),
@@ -37,7 +37,7 @@ fn found(name: &str, device: &str, real: bool) -> Found {
     }
 }
 
-fn both() -> Vec<Found> {
+pub(super) fn both() -> Vec<Found> {
     vec![
         found("development", "mac-one", false),
         found("production", "mac-two", true),
@@ -60,6 +60,25 @@ fn open(
         ),
         true,
     );
+    (window, desk, dir)
+}
+
+/// The app with the development environment open and no wallet remembered,
+/// so Algos is showing; in a window this tall.
+pub(super) fn open_in_development(
+    cx: &mut TestAppContext,
+    height: f32,
+) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, desk) = super::open_at_as(
+        cx,
+        dir.path(),
+        false,
+        size(px(crate::DEFAULT_WINDOW_WIDTH), px(height)),
+        true,
+    );
+    list(cx, &desk);
+    click(cx, window, "environment-0");
     (window, desk, dir)
 }
 
@@ -290,5 +309,47 @@ fn a_switch_with_an_action_in_progress_waits_for_its_answer_or_the_users_word(
     cx.update(|cx| {
         assert!(desk.read(cx).environment().is_none());
         assert!(desk.read(cx).choosing_view().is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
+    cx: &mut TestAppContext,
+) {
+    // With a wallet remembered the window opens on its sections.
+    let (window, desk, _dir) = open(cx, true);
+    list(cx, &desk);
+    click(cx, window, "environment-1");
+    cx.update(|cx| assert_eq!(desk.read(cx).room(), None));
+    for room in [Room::Algos, Room::Squawk] {
+        cx.update(|cx| desk.update(cx, |desk, cx| desk.show_room(room, cx)));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(desk.read(cx).room(), Some(room));
+            assert!(
+                window.try_find("environment-marker").is_some(),
+                "{room:?} does not name the environment"
+            );
+            assert!(window.try_find("footer").is_some(), "{room:?}");
+        })
+        .unwrap();
+    }
+    // Back to a section of the wallet's.
+    cx.update_window(window.into(), |_, window, cx| {
+        desk.update(cx, |desk, cx| desk.show_tab(0, window, cx));
+        assert_eq!(desk.read(cx).room(), None);
+        assert_eq!(desk.read(cx).section(), Some(Section::Portfolio));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn with_no_wallet_the_environment_opens_on_its_algos(cx: &mut TestAppContext) {
+    let (_window, desk, _dir) = open_in_development(cx, crate::DEFAULT_WINDOW_HEIGHT);
+    cx.update(|cx| {
+        assert_eq!(desk.read(cx).room(), Some(Room::Algos));
+        // The section reads the environment's galata-markets: nothing to set.
+        assert!(desk.read(cx).algos_view().read(cx).connected());
     });
 }

@@ -47,7 +47,7 @@ impl Environment {
     /// Ask its health every few seconds for as long as it is open. A test
     /// says whether it answers itself, through [`Environment::set_answering`].
     fn keep_asking(client: Client, cx: &mut Context<Self>) -> Task<()> {
-        if cfg!(test) {
+        if cfg!(test) || cfg!(feature = "shot") {
             return Task::ready(());
         }
         let runtime = Core::get(cx).runtime.clone();

@@ -4,4 +4,5 @@
 //! ([`feed`]). What may be tuned is in [`crate::tuning`].
 
 pub mod feed;
+pub mod format;
 pub mod state;

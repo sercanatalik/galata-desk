@@ -12,6 +12,7 @@ use crate::connect::Address;
 use crate::market::MarketId;
 use crate::market::watchlist::Watchlist;
 use crate::network::Network;
+use crate::squawk::{Kept, Topic};
 
 /// The environment variable that names the WalletConnect relay project.
 pub const PROJECT_ID_ENV: &str = "GALATA_DESK_REOWN_PROJECT_ID";
@@ -211,6 +212,9 @@ pub struct Settings {
     /// Where galata-markets answers, for the Risk section. Its token is in
     /// the keychain, never here.
     pub markets_url: Option<WatcherUrl>,
+    /// Where Squawk left off: its switches, its volume and the last entry
+    /// it handled.
+    pub squawk: Kept,
 }
 
 /// The order ticket's quick sizes: one to four whole US dollar amounts, each
@@ -357,6 +361,25 @@ struct SettingsRecord {
     /// the retired Risk computation is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     markets_url: Option<String>,
+    /// Absent until Squawk is changed from how it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    squawk: Option<SquawkRecord>,
+}
+
+/// Squawk's part of the file: switches, volume and a number.
+#[derive(Serialize, Deserialize)]
+struct SquawkRecord {
+    /// The topics switched off, by name.
+    #[serde(default)]
+    off: Vec<String>,
+    #[serde(default = "full_volume")]
+    volume: u8,
+    #[serde(default)]
+    last_entry: u64,
+}
+
+fn full_volume() -> u8 {
+    100
 }
 
 fn amounts_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<u64>>, D::Error> {
@@ -536,6 +559,14 @@ impl Store {
                     .markets_url
                     .as_deref()
                     .and_then(|u| WatcherUrl::parse(u).ok()),
+                squawk: record.squawk.map_or_else(Kept::default, |kept| Kept {
+                    off: Topic::ALL
+                        .into_iter()
+                        .filter(|t| kept.off.iter().any(|name| name == t.name()))
+                        .collect(),
+                    volume: kept.volume.min(100),
+                    last_entry: kept.last_entry,
+                }),
             })
             .unwrap_or_default()
     }
@@ -554,6 +585,16 @@ impl Store {
                 .markets_url
                 .as_ref()
                 .map(|u| u.as_str().to_string()),
+            squawk: (settings.squawk != Kept::default()).then(|| SquawkRecord {
+                off: settings
+                    .squawk
+                    .off
+                    .iter()
+                    .map(|t| t.name().to_string())
+                    .collect(),
+                volume: settings.squawk.volume,
+                last_entry: settings.squawk.last_entry,
+            }),
         };
         let text = serde_json::to_string_pretty(&record).expect("the record serialises");
         self.write_whole(SETTINGS_FILE, &text)
@@ -927,6 +968,7 @@ mod tests {
                 quick_sizes: QuickSizes::default(),
                 watcher_url: None,
                 markets_url: None,
+                squawk: Kept::default(),
             }
         );
         let on = Settings {
@@ -1181,6 +1223,7 @@ mod tests {
                 quick_sizes: QuickSizes::default(),
                 watcher_url: None,
                 markets_url: None,
+                squawk: Kept::default(),
             }
         );
     }
@@ -1223,6 +1266,7 @@ mod tests {
             quick_sizes: QuickSizes::check(&["20000", "2000"]).unwrap(),
             watcher_url: None,
             markets_url: None,
+            squawk: Kept::default(),
         };
         store.save_settings(&settings).unwrap();
         assert_eq!(store.settings(), settings);
@@ -1248,6 +1292,7 @@ mod tests {
                 quick_sizes: QuickSizes::check(&["2000"]).unwrap(),
                 watcher_url: None,
                 markets_url: None,
+                squawk: Kept::default(),
             })
             .unwrap();
         let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
@@ -1263,5 +1308,50 @@ mod tests {
         let store = Store::at(dir.path());
         std::fs::write(dir.path().join(CONFIG_FILE), "reown_project_id = ").unwrap();
         assert_eq!(store.project_id_with(None), None);
+    }
+
+    #[test]
+    fn where_squawk_left_off_is_remembered_beside_the_rest_and_holds_no_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        let settings = Settings {
+            squawk: Kept {
+                off: vec![Topic::Book],
+                volume: 60,
+                last_entry: 300,
+            },
+            ..Settings::default()
+        };
+        store.save_settings(&settings).unwrap();
+        assert_eq!(Store::at(dir.path()).settings(), settings);
+        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            record["squawk"],
+            serde_json::json!({"off": ["book"], "volume": 60, "last_entry": 300}),
+            "the switches, the volume and a number"
+        );
+        assert!(
+            !text.to_lowercase().contains("token") && !text.contains("voice"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_file_from_before_squawk_reads_with_every_topic_on() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"v":1,"network":"testnet"}"#,
+        )
+        .unwrap();
+        let settings = Store::at(dir.path()).settings();
+        assert_eq!(settings.network, Network::Testnet, "the rest is unaffected");
+        assert_eq!(settings.squawk, Kept::default());
+        assert_eq!(Kept::default().volume, 100);
+        // Saved again without Squawk ever used, the file names no Squawk.
+        Store::at(dir.path()).save_settings(&settings).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        assert!(!text.contains("squawk"), "{text}");
     }
 }
