@@ -24,6 +24,7 @@ const CONFIG_FILE: &str = "config.toml";
 const WATCHLIST_FILE: &str = "watchlist.json";
 const SETTINGS_FILE: &str = "settings.json";
 const ENVIRONMENT_FILE: &str = "environment.json";
+const TICKET_ACCOUNTS_FILE: &str = "ticket-accounts.json";
 const WORKSPACE_FILE: &str = "workspace.json";
 /// When this machine's watchlist was copied to the shared one: once, ever.
 const SHARED_FILE: &str = "shared-watchlist.json";
@@ -633,6 +634,33 @@ impl Store {
         self.write_whole(ENVIRONMENT_FILE, &text)
     }
 
+    /// The account the order ticket last traded `venue` from, by its alias.
+    pub fn ticket_account(&self, venue: &str) -> Option<String> {
+        self.ticket_accounts()
+            .get(venue)
+            .and_then(|alias| alias.as_str())
+            .filter(|alias| !alias.is_empty())
+            .map(str::to_string)
+    }
+
+    /// Remember the account the ticket trades `venue` from; the other
+    /// venues' are kept.
+    pub fn remember_ticket_account(&self, venue: &str, alias: &str) -> std::io::Result<()> {
+        let mut by_venue = self.ticket_accounts();
+        by_venue.insert(venue.to_string(), alias.into());
+        let record = serde_json::json!({ "v": 1, "by_venue": by_venue });
+        let text = serde_json::to_string_pretty(&record).expect("the record serialises");
+        self.write_whole(TICKET_ACCOUNTS_FILE, &text)
+    }
+
+    fn ticket_accounts(&self) -> serde_json::Map<String, serde_json::Value> {
+        std::fs::read_to_string(self.dir.join(TICKET_ACCOUNTS_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|record| record["by_venue"].as_object().cloned())
+            .unwrap_or_default()
+    }
+
     /// Write a file under another name and rename it into place, readable by
     /// its owner only, so a reader never sees half of it.
     fn write_whole(&self, name: &str, text: &str) -> std::io::Result<()> {
@@ -695,6 +723,23 @@ mod tests {
         // A file that is not one is no choice.
         std::fs::write(dir.path().join(ENVIRONMENT_FILE), "not json").unwrap();
         assert_eq!(store.last_environment(), None);
+    }
+
+    #[test]
+    fn the_tickets_account_is_remembered_for_each_venue_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        assert_eq!(store.ticket_account("venue-a"), None);
+        store.remember_ticket_account("venue-a", "acct_s2").unwrap();
+        store.remember_ticket_account("venue-b", "acct").unwrap();
+        let again = Store::at(dir.path());
+        assert_eq!(again.ticket_account("venue-a").as_deref(), Some("acct_s2"));
+        assert_eq!(again.ticket_account("venue-b").as_deref(), Some("acct"));
+        store.remember_ticket_account("venue-a", "acct").unwrap();
+        assert_eq!(again.ticket_account("venue-a").as_deref(), Some("acct"));
+        assert_eq!(again.ticket_account("venue-b").as_deref(), Some("acct"));
+        std::fs::write(dir.path().join(TICKET_ACCOUNTS_FILE), "not json").unwrap();
+        assert_eq!(store.ticket_account("venue-a"), None);
     }
 
     const ADDRESS: &str = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303";

@@ -6,7 +6,8 @@
 //! Its checks are `rules::check_order`; the figures it shows come from the
 //! venue (`activeAssetData`, the mid) wherever the venue has them.
 
-use galata_desk_core::market::MarketId;
+use galata_desk_core::market::{MarketId, PERPS_VENUE};
+use galata_desk_core::markets::{TicketAccount, ticket_accounts};
 use galata_desk_core::store::QuickSizes;
 use galata_desk_core::trade::assets::Asset;
 use galata_desk_core::trade::rules::{
@@ -44,6 +45,11 @@ impl<T> Fetch<T> {
 }
 
 pub(super) struct Ticket {
+    /// The venue of the market shown: the ticket's venue.
+    venue: String,
+    /// The account chosen in this ticket; until one is, the one remembered
+    /// for the venue, or the first that takes orders by hand.
+    account: Option<String>,
     market: MarketId,
     buy: bool,
     /// At market; otherwise a resting limit order.
@@ -81,6 +87,14 @@ impl Ticket {
         }
     }
 }
+
+/// A venue's accounts as the ticket lists them, and the one it trades from.
+type Listed = (Vec<TicketAccount>, Option<String>);
+
+/// An account as a test reads it off the ticket: alias, why it cannot be
+/// chosen, and whether it is the one traded from.
+#[cfg(test)]
+pub type ListedForTest = (String, Option<String>, bool);
 
 /// One Quick button as the ticket draws it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,11 +142,26 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_ticket(market, buy, true, window, cx);
+        self.start_ticket(PERPS_VENUE.to_string(), market, buy, true, window, cx);
+    }
+
+    /// The same, for a market of `venue`. Markets shows one venue's markets
+    /// today, so only the tests open a ticket on another.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn open_ticket_on(
+        &mut self,
+        venue: &str,
+        market: MarketId,
+        buy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_ticket(venue.to_string(), market, buy, true, window, cx);
     }
 
     fn start_ticket(
         &mut self,
+        venue: String,
         market: MarketId,
         buy: bool,
         focus: bool,
@@ -162,6 +191,8 @@ impl Portfolio {
         let stop_loss = input("", window, cx);
         let strategy = input("", window, cx);
         let ticket = Ticket {
+            venue,
+            account: None,
             market: market.clone(),
             buy,
             at_market: true,
@@ -192,7 +223,143 @@ impl Portfolio {
             window.focus(&self.actions.focus, cx);
         }
         self.fetch_ticket_facts(market, cx);
+        self.read_exec_accounts(cx);
         cx.notify();
+    }
+
+    /// Read the environment's accounts again: which take orders by hand
+    /// changes with a halt. The headless tests hand them in.
+    fn read_exec_accounts(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
+        if let Some(client) = self.actions.exec_client.clone() {
+            let runtime = Core::get(cx).runtime.clone();
+            self.actions.exec_read = Some(cx.spawn(async move |this, cx| {
+                let read = runtime
+                    .spawn(async move { client.exec_accounts().await })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.actions.exec = Some(match read {
+                        Ok(Ok(accounts)) => Ok(accounts),
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err("the read was interrupted".into()),
+                    });
+                    cx.notify();
+                });
+            }));
+        }
+        #[cfg(test)]
+        let _ = (&self.actions.exec_client, &self.actions.exec_read, &cx);
+    }
+
+    /// The accounts the ticket lists on its venue and the one it trades
+    /// from, once they are read.
+    fn ticket_accounts(&self, t: &Ticket, cx: &App) -> Option<Result<Listed, String>> {
+        let read = self.actions.exec.as_ref()?;
+        Some(read.clone().map(|all| {
+            let remembered = t
+                .account
+                .clone()
+                .or_else(|| Core::get(cx).store.ticket_account(&t.venue));
+            ticket_accounts(&all, &t.venue, remembered.as_deref())
+        }))
+    }
+
+    /// Why the ticket cannot send for want of an account, and whether that
+    /// is a problem rather than something still loading. `None` where it
+    /// has one, or where this portfolio's orders do not go through
+    /// galata-markets.
+    fn ticket_account_problem(&self, t: &Ticket, cx: &App) -> Option<(String, bool)> {
+        if !self.actions.through {
+            return None;
+        }
+        match self.ticket_accounts(t, cx) {
+            None => Some(("Reading the accounts\u{2026}".into(), false)),
+            Some(Err(why)) => Some((format!("The accounts could not be read: {why}."), true)),
+            Some(Ok((_, None))) => Some((
+                format!(
+                    "No account on {} takes this login\u{2019}s orders by hand.",
+                    t.venue
+                ),
+                true,
+            )),
+            Some(Ok((_, Some(_)))) => None,
+        }
+    }
+
+    /// Trade the ticket's venue from `alias`, and start from it next time.
+    fn choose_account(&mut self, alias: String, cx: &mut Context<Self>) {
+        let Some(t) = self.ticket_mut() else {
+            return;
+        };
+        let venue = t.venue.clone();
+        t.account = Some(alias.clone());
+        let _ = Core::get(cx).store.remember_ticket_account(&venue, &alias);
+        cx.notify();
+    }
+
+    /// The ticket's account list: each account of the venue, the one traded
+    /// from marked, and one that cannot be chosen with its reason.
+    fn ticket_account_rows(&self, t: &Ticket, cx: &mut Context<Self>) -> AnyElement {
+        let caption = div()
+            .text_size(px(11.5))
+            .text_color(Palette::muted())
+            .child(format!("Account on {}", t.venue));
+        let rows = v_flex().gap(px(6.)).child(caption);
+        let (listed, start) = match self.ticket_accounts(t, cx) {
+            Some(Ok(read)) => read,
+            _ => {
+                let (text, problem) = self.ticket_account_problem(t, cx).unwrap_or_default();
+                return rows
+                    .child(message_line("ticket-accounts-unread", text, problem))
+                    .into_any_element();
+            }
+        };
+        let mut choosable = h_flex().gap_1().flex_wrap();
+        let mut refused = Vec::new();
+        for (ix, account) in listed.iter().enumerate() {
+            match account.reason {
+                None => {
+                    let alias = account.alias.clone();
+                    let button = Button::new(("ticket-account", ix))
+                        .small()
+                        .label(account.alias.clone());
+                    let button = if start.as_deref() == Some(account.alias.as_str()) {
+                        button.primary()
+                    } else {
+                        button.ghost()
+                    };
+                    choosable = choosable.child(button.disabled(t.sent).on_click(
+                        cx.listener(move |this, _, _, cx| this.choose_account(alias.clone(), cx)),
+                    ));
+                }
+                Some(reason) => {
+                    let says = format!("{}: {reason}", account.alias);
+                    refused.push(
+                        div()
+                            .id(SharedString::from(format!("ticket-account-refused-{ix}")))
+                            .aria_label(says.clone())
+                            .text_size(px(12.))
+                            .text_color(Palette::muted())
+                            .child(says)
+                            .test_support(),
+                    )
+                }
+            }
+        }
+        let rows = rows.child(choosable).children(refused);
+        match self.ticket_account_problem(t, cx) {
+            Some((text, _)) => rows.child(
+                div()
+                    .id("ticket-no-account")
+                    .aria_label(text.clone())
+                    .text_size(px(12.5))
+                    .text_color(Palette::amber_text())
+                    .child(text)
+                    .test_support(),
+            ),
+            None => rows,
+        }
+        .into_any_element()
     }
 
     /// Buy or Sell pressed on `market`: a docked ticket is filled and
@@ -253,7 +420,7 @@ impl Portfolio {
             Some(t) if t.market == market && !t.sent => {}
             other => {
                 let buy = other.as_ref().is_none_or(|t| t.buy);
-                self.start_ticket(market, buy, false, window, cx);
+                self.start_ticket(PERPS_VENUE.to_string(), market, buy, false, window, cx);
             }
         }
     }
@@ -462,6 +629,9 @@ impl Portfolio {
 
     /// Check the ticket's form as it stands.
     pub(super) fn ticket_check(&self, t: &Ticket, cx: &App) -> TicketCheck {
+        if let Some(problem) = self.ticket_account_problem(t, cx) {
+            return Err(problem);
+        }
         let Some(asset) = t.asset.got().copied() else {
             return Err(match &t.asset {
                 Fetch::Failed(why) => (format!("The market could not be read: {why}."), true),
@@ -992,6 +1162,11 @@ impl Portfolio {
                     .gap_1()
                     .child(mode_button("ticket-market", "Market", t.at_market, cx))
                     .child(mode_button("ticket-limit", "Limit", !t.at_market, cx)),
+            )
+            .children(
+                self.actions
+                    .through
+                    .then(|| self.ticket_account_rows(t, cx)),
             )
             .child(facts(vec![
                 ("Available", mono(available)),
@@ -1645,6 +1820,33 @@ impl Portfolio {
             .map(|t| t.price.read(cx).value().to_string())
     }
 
+    /// Hand the ticket the environment's execution accounts, as a read does.
+    pub fn set_exec_accounts(
+        &mut self,
+        accounts: Vec<galata_desk_core::markets::ExecAccount>,
+        cx: &mut Context<Self>,
+    ) {
+        self.actions.exec = Some(Ok(accounts));
+        cx.notify();
+    }
+
+    /// The ticket's venue, and its accounts as listed: alias, why it cannot
+    /// be chosen, and whether it is the one traded from.
+    pub fn ticket_account_list(&self, cx: &App) -> Option<(String, Vec<ListedForTest>)> {
+        let t = self.actions.ticket.as_ref()?;
+        let (listed, start) = self.ticket_accounts(t, cx)?.ok()?;
+        Some((
+            t.venue.clone(),
+            listed
+                .into_iter()
+                .map(|a| {
+                    let chosen = start.as_deref() == Some(a.alias.as_str());
+                    (a.alias, a.reason.map(str::to_string), chosen)
+                })
+                .collect(),
+        ))
+    }
+
     /// Whether the ticket is open, and on which side and type.
     pub fn ticket_open(&self) -> Option<(String, bool, bool)> {
         self.actions
@@ -1668,6 +1870,9 @@ impl Portfolio {
         let Some(t) = &self.actions.ticket else {
             return None;
         };
+        if let Some((text, _)) = self.ticket_account_problem(t, cx) {
+            return Some((text, false));
+        }
         if let Some(why) = self.actions.availability.as_ref().err() {
             return Some((explain(why, Acting::Placing).0, false));
         }

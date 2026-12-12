@@ -239,7 +239,9 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let actions = orders::Actions::with(std::rc::Rc::new(orders::ReadOnly), true, cx);
+        let mut actions = orders::Actions::with(std::rc::Rc::new(orders::ReadOnly), true, cx);
+        actions.through = true;
+        actions.exec_client = client.clone();
         // The headless tests give the views that read it their figures.
         let (source, snapshots) = match client.filter(|_| !cfg!(test)) {
             Some(client) => {

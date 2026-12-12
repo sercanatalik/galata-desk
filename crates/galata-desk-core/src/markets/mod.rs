@@ -498,6 +498,123 @@ impl ExecAccount {
     }
 }
 
+/// One account as the order ticket lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketAccount {
+    pub alias: String,
+    /// Why it cannot be chosen; `None` where it takes this login's orders
+    /// by hand.
+    pub reason: Option<&'static str>,
+}
+
+/// The accounts the order ticket lists on `venue`, in the environment's
+/// order, and the one it starts from: the one remembered where that still
+/// takes orders by hand, otherwise the first that does. `None` where none
+/// does: the ticket then cannot send (`order-actions`, "The ticket chooses
+/// the sub-account to trade from").
+pub fn ticket_accounts(
+    all: &[ExecAccount],
+    venue: &str,
+    remembered: Option<&str>,
+) -> (Vec<TicketAccount>, Option<String>) {
+    let listed: Vec<TicketAccount> = all
+        .iter()
+        .filter(|account| account.venue == venue)
+        .map(|account| TicketAccount {
+            alias: account.alias.clone(),
+            reason: account.takes_hand_orders().err(),
+        })
+        .collect();
+    let choosable = |alias: &str| {
+        listed
+            .iter()
+            .any(|account| account.alias == alias && account.reason.is_none())
+    };
+    let start = remembered
+        .filter(|alias| choosable(alias))
+        .map(str::to_string)
+        .or_else(|| {
+            listed
+                .iter()
+                .find(|account| account.reason.is_none())
+                .map(|account| account.alias.clone())
+        });
+    (listed, start)
+}
+
+#[cfg(test)]
+mod ticket_account_tests {
+    use super::*;
+
+    fn account(venue: &str, alias: &str, kind: &str, halted: Option<bool>) -> ExecAccount {
+        let shared = kind == "shared";
+        ExecAccount {
+            venue: venue.into(),
+            alias: alias.into(),
+            kind: kind.into(),
+            named: shared,
+            halted,
+            limits: shared.then(OrderLimits::default),
+        }
+    }
+
+    #[test]
+    fn a_venues_accounts_are_listed_and_only_those_taking_hand_orders_can_be_chosen() {
+        let all = [
+            account("venue-a", "acct", "shared", Some(false)),
+            account("venue-a", "acct_s2", "shared", Some(false)),
+            account("venue-a", "acct_s3", "algo", Some(false)),
+            account("venue-b", "other", "shared", Some(false)),
+        ];
+        let (listed, start) = ticket_accounts(&all, "venue-a", None);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|a| (a.alias.as_str(), a.reason))
+                .collect::<Vec<_>>(),
+            [
+                ("acct", None),
+                ("acct_s2", None),
+                ("acct_s3", Some("Only its algos trade this account.")),
+            ]
+        );
+        assert_eq!(start.as_deref(), Some("acct"), "the first that can");
+
+        // The one remembered, while it still takes orders by hand.
+        let (_, start) = ticket_accounts(&all, "venue-a", Some("acct_s2"));
+        assert_eq!(start.as_deref(), Some("acct_s2"));
+        let (_, start) = ticket_accounts(&all, "venue-a", Some("acct_s3"));
+        assert_eq!(
+            start.as_deref(),
+            Some("acct"),
+            "an algo's is never started from"
+        );
+        let (_, start) = ticket_accounts(&all, "venue-a", Some("gone"));
+        assert_eq!(start.as_deref(), Some("acct"));
+    }
+
+    #[test]
+    fn a_venue_where_no_account_takes_hand_orders_has_nothing_to_start_from() {
+        let all = [
+            account("venue-a", "acct", "shared", Some(true)),
+            account("venue-a", "acct_s2", "shared", None),
+            account("venue-a", "acct_s3", "algo", Some(false)),
+        ];
+        let (listed, start) = ticket_accounts(&all, "venue-a", Some("acct"));
+        assert_eq!(start, None);
+        assert_eq!(
+            listed.iter().map(|a| a.reason).collect::<Vec<_>>(),
+            [
+                Some("The account is halted."),
+                Some("Whether the account is halted cannot be read."),
+                Some("Only its algos trade this account."),
+            ]
+        );
+        // And a venue with no account at all.
+        assert_eq!(ticket_accounts(&all, "venue-c", None), (Vec::new(), None));
+    }
+}
+
 #[derive(Deserialize)]
 struct ExecAccounts {
     #[serde(default)]

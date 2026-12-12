@@ -679,6 +679,15 @@ pub struct Actions {
     /// Fetching what the ticket needs: its market, the account's limits in
     /// it, and its mid.
     pub(super) ticket_pricing: Option<Task<()>>,
+    /// An environment's portfolio: the ticket lists the venue's accounts
+    /// and the order goes through galata-markets.
+    pub(super) through: bool,
+    /// Where the environment's accounts are read from.
+    pub(super) exec_client: Option<galata_desk_core::markets::Client>,
+    /// The environment's execution accounts: `None` until read, or why
+    /// they could not be.
+    pub(super) exec: Option<Result<Vec<galata_desk_core::markets::ExecAccount>, String>>,
+    pub(super) exec_read: Option<Task<()>>,
     pub(super) pending: Option<Pending>,
     pub(super) report: Option<Report>,
     pub(super) task: Option<Task<()>>,
@@ -719,6 +728,10 @@ impl Actions {
             ticket_panels: 0,
             ticket_panels_shown: true,
             ticket_pricing: None,
+            through: false,
+            exec_client: None,
+            exec: None,
+            exec_read: None,
             pending: None,
             report: None,
             task: None,
