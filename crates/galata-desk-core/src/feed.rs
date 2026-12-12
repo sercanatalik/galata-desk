@@ -102,6 +102,9 @@ pub struct Snapshot {
     /// A paper account's strategies (`add-strategy-attribution`); never
     /// filled for the connected account.
     pub strategies: Section<crate::paper::Strategies>,
+    /// The accounts the rows are of, where they are the whole book's
+    /// (`desk-data-source`); `None` for one wallet's or one paper account's.
+    pub book: Option<crate::book::Book>,
     /// The venue has asked the app to slow down and it has not yet recovered.
     pub slowed: bool,
 }

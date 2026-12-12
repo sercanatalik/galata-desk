@@ -562,13 +562,7 @@ fn a_clip_that_arrives_while_portfolio_is_shown_plays(cx: &mut TestAppContext) {
     let (window, desk, _dir) = super::environment::open(cx, true);
     super::environment::list(cx, &desk);
     click(cx, window, "environment-0");
-    cx.update(|cx| {
-        assert_eq!(desk.read(cx).room(), None);
-        assert_eq!(
-            desk.read(cx).section(),
-            Some(crate::desk::Section::Portfolio)
-        );
-    });
+    cx.update(|cx| assert_eq!(desk.read(cx).room(), Some(crate::desk::Room::Portfolio)));
     let (view, heard) = listen(cx, window, &desk);
     arrive(cx, window, &view, vec![entry(1, Topic::Markets)]);
     assert_eq!(heard.borrow().calls, vec!["play 1 @1"]);

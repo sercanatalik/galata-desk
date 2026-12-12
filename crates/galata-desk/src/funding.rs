@@ -1409,6 +1409,7 @@ impl Funding {
         let d = |s: &str| s.parse::<Decimal>().expect("a number");
         let position =
             |market: &str, dex: &str, leverage, size: &str, value: &str, paid: &str| PositionRow {
+                account: None,
                 asset: None,
                 market: market.into(),
                 dex: dex.into(),

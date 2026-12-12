@@ -21,7 +21,7 @@ use gpui_kit::{AppContext, Entity, Task, TestAppContext, WindowHandle, base::Roo
 use serde_json::{Value, json};
 
 use crate::algos::{Algos, Drawn, TRADES_AT_ONCE, Write, Wrote};
-use crate::desk::Desk;
+use crate::desk::{Desk, Room};
 
 /// The time every test is at, in milliseconds.
 const NOW: u64 = 1_800_000_000_000;
@@ -43,7 +43,11 @@ fn open_tall(
     cx: &mut TestAppContext,
     height: f32,
 ) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
-    super::environment::open_in_development(cx, height)
+    let (window, desk, dir) = super::environment::open_in_development(cx, height);
+    // An environment opens on its Portfolio.
+    cx.update(|cx| desk.update(cx, |desk, cx| desk.show_room(Room::Algos, cx)));
+    cx.run_until_parked();
+    (window, desk, dir)
 }
 
 /// The writes the section sent, in order.

@@ -481,8 +481,28 @@ fn now(venue: &str, alias: &str) -> Value {
             "size": "0.05", "entry_price": "99000", "mark": null,
             "position_value": "5000", "unrealised_pnl": "50",
             "liquidation_price": "60000", "leverage": "10"}))]),
-        "orders": set(vec![]),
-        "balances": set(vec![]),
+        // The first account rests a limit order and a stop on its position.
+        "orders": set(if alias == "acct" {
+            vec![
+                row(venue, alias, Some("BTC"), 100, json!({
+                    "market": "BTC", "side": "bid", "order_id": "7001", "client_id": null,
+                    "order_type": "Limit", "is_trigger": false, "size": "0.02",
+                    "remaining": "0.02", "limit_price": "95000", "trigger_price": null,
+                    "trigger_condition": null, "reduce_only": false,
+                    "time_in_force": "Gtc", "status": "open", "placed_micros": 90})),
+                row(venue, alias, Some("BTC"), 100, json!({
+                    "market": "BTC", "side": "ask", "order_id": "7002", "client_id": null,
+                    "order_type": "Stop Market", "is_trigger": true, "position_tpsl": true,
+                    "size": "0.05", "remaining": "0.05", "limit_price": "89000",
+                    "trigger_price": "90000", "trigger_condition": "Price below 90000",
+                    "reduce_only": true, "time_in_force": null, "status": "open",
+                    "placed_micros": 95})),
+            ]
+        } else {
+            vec![]
+        }),
+        "balances": set(vec![row(venue, alias, None, 100, json!({
+            "asset": "USDC", "total": "10000", "hold": "500"}))]),
     }})
 }
 

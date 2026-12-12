@@ -14,9 +14,33 @@ use crate::venue::{
     SpotMeta, SpotState, UserFees, VaultEquity,
 };
 
+/// One of the accounts galata-markets serves, by its venue and alias.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AccountRef {
+    pub venue: String,
+    pub alias: String,
+}
+
+impl AccountRef {
+    pub fn new(venue: impl Into<String>, alias: impl Into<String>) -> Self {
+        Self {
+            venue: venue.into(),
+            alias: alias.into(),
+        }
+    }
+
+    /// `venue/alias`, as every screen names an account.
+    pub fn label(&self) -> String {
+        format!("{}/{}", self.venue, self.alias)
+    }
+}
+
 /// One open perpetual position.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PositionRow {
+    /// The account it is held in, where the rows of several are shown
+    /// together; `None` where one account is all there is.
+    pub account: Option<AccountRef>,
     /// The asset, without any dex prefix: `NVDA`.
     pub market: String,
     /// The builder dex it trades on; empty for the main dex.
@@ -67,6 +91,8 @@ pub enum Wallet {
 /// One balance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BalanceRow {
+    /// The account it belongs to, where several are shown together.
+    pub account: Option<AccountRef>,
     pub asset: String,
     pub wallet: Wallet,
     pub total: Decimal,
@@ -81,6 +107,8 @@ pub struct BalanceRow {
 /// One resting order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderRow {
+    /// The account it belongs to, where several are shown together.
+    pub account: Option<AccountRef>,
     /// Milliseconds since the epoch.
     pub placed_ms: u64,
     pub market: String,
@@ -208,6 +236,7 @@ pub fn positions(dexes: &[DexState<'_>]) -> Vec<PositionRow> {
             d.state.asset_positions.iter().map(|ap| {
                 let p = &ap.position;
                 PositionRow {
+                    account: None,
                     market: market_name(&p.coin, d.dex),
                     dex: d.dex.to_string(),
                     leverage: p.leverage.value,
@@ -269,6 +298,7 @@ pub fn holdings(
     let mut balances = Vec::new();
     if !perps_equity.is_zero() && collateral != Collateral::InSpot {
         balances.push(BalanceRow {
+            account: None,
             asset: "USDC".into(),
             wallet: Wallet::Perps,
             total: perps_equity,
@@ -282,6 +312,7 @@ pub fn holdings(
         let usd = spot_price(b.token, meta, mids).map(|px| px * b.total);
         spot_equity += usd.unwrap_or_default();
         balances.push(BalanceRow {
+            account: None,
             asset: b.coin.clone(),
             wallet: Wallet::Spot,
             total: b.total,
@@ -313,6 +344,7 @@ pub fn orders(
     orders
         .iter()
         .map(|o| OrderRow {
+            account: None,
             placed_ms: o.timestamp,
             market: spot_pair_name(&o.coin, meta).unwrap_or_else(|| market_name(&o.coin, dex)),
             dex: dex.to_string(),

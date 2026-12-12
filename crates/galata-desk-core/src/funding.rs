@@ -184,6 +184,7 @@ mod tests {
 
     fn position(market: &str, dex: &str, size: &str, value: &str, funding: &str) -> PositionRow {
         PositionRow {
+            account: None,
             asset: None,
             market: market.into(),
             dex: dex.into(),

@@ -275,6 +275,7 @@ fn go_to_markets(
 
 fn position(market: &str, dex: &str, value: i64) -> PositionRow {
     PositionRow {
+        account: None,
         asset: None,
         market: market.into(),
         dex: dex.into(),
@@ -2064,6 +2065,7 @@ const NVDA: Asset = Asset {
 /// A resting limit order.
 fn a_limit(oid: u64, market: &str, side: Side, size: &str, price: &str) -> OrderRow {
     OrderRow {
+        account: None,
         placed_ms: 1_794_900_000_000 + oid,
         market: market.into(),
         dex: String::new(),
@@ -4819,6 +4821,7 @@ fn the_ticket_offers_the_quick_sizes_chosen_in_settings(cx: &mut TestAppContext)
 // ---- The History section -------------------------------------------------
 
 mod algos;
+mod book;
 mod choosing;
 mod environment;
 mod option_workspace;
@@ -5651,6 +5654,7 @@ const ETH_ASSET: Asset = Asset {
 /// 13.6429 ETH long at 5x cross, as the spec's examples have it.
 fn eth_long_row() -> PositionRow {
     PositionRow {
+        account: None,
         asset: Some(ETH_ASSET),
         market: "ETH".into(),
         dex: String::new(),

@@ -1284,7 +1284,7 @@ fn clock(at: SystemTime) -> String {
     DateTime::<Local>::from(at).format("%H:%M:%S").to_string()
 }
 
-fn position_row(p: &PositionRow, buttons: Cell, tpsl: Cell) -> Vec<Cell> {
+pub(crate) fn position_row(p: &PositionRow, buttons: Cell, tpsl: Cell) -> Vec<Cell> {
     let side = if p.is_long() { Tone::Gain } else { Tone::Loss };
     let mut market = Cell::text(p.market.clone()).and(format!("{}x", p.leverage), Tone::Muted);
     if !p.dex.is_empty() {
@@ -1321,7 +1321,7 @@ fn position_row(p: &PositionRow, buttons: Cell, tpsl: Cell) -> Vec<Cell> {
 
 /// What a position's row is sorted by, column by column: the figures
 /// themselves, not their text.
-fn position_keys(p: &PositionRow) -> Vec<Key> {
+pub(crate) fn position_keys(p: &PositionRow) -> Vec<Key> {
     vec![
         Key::Text(p.market.clone()),
         Key::Num(p.size),
@@ -1337,7 +1337,7 @@ fn position_keys(p: &PositionRow) -> Vec<Key> {
     ]
 }
 
-fn balance_row(b: &BalanceRow) -> Vec<Cell> {
+pub(crate) fn balance_row(b: &BalanceRow) -> Vec<Cell> {
     // Balances are shown to six decimals: enough for any token, without the
     // eighteen a raw amount can carry.
     let qty = |v: Decimal| f::amount(v.round_dp(6));
@@ -1356,7 +1356,7 @@ fn balance_row(b: &BalanceRow) -> Vec<Cell> {
     ]
 }
 
-fn order_row(o: &OrderRow, buttons: Cell) -> Vec<Cell> {
+pub(crate) fn order_row(o: &OrderRow, buttons: Cell) -> Vec<Cell> {
     let (side, tone) = match o.side {
         Side::Buy => ("Buy", Tone::Gain),
         Side::Sell => ("Sell", Tone::Loss),

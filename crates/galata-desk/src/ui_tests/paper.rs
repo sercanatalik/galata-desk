@@ -279,6 +279,7 @@ fn cancelling_a_paper_order_sends_it_and_says_so(cx: &mut TestAppContext) {
     let staged = std::rc::Rc::new(crate::portfolio::Staged::new(Ok(())));
     let (window, _desk, view, _dir) = paper_with(cx, &staged);
     let order = OrderRow {
+        account: None,
         placed_ms: 1_794_900_000_001,
         market: "BTC".into(),
         dex: String::new(),

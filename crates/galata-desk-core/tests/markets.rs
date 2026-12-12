@@ -86,8 +86,10 @@ async fn the_accounts_their_state_now_and_their_history_are_read() {
     let now = client.account_now("hyperliquid", "acct").await.unwrap();
     assert_eq!(now.rows("positions").unwrap()[0]["ticker"], "BTC");
     assert_eq!(now.rows("margin").unwrap()[0]["account_value"], "10000");
+    assert_eq!(now.rows("orders").unwrap().len(), 2);
     // Read and empty is not the same as not held.
-    assert_eq!(now.rows("orders"), Some(&[][..]));
+    let other = client.account_now("hyperliquid", "acct_s2").await.unwrap();
+    assert_eq!(other.rows("orders"), Some(&[][..]));
     assert_eq!(now.rows("portfolio_margin"), None);
     assert_eq!(now.absent, ["portfolio_margin"]);
 

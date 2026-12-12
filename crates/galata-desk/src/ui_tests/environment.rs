@@ -64,7 +64,7 @@ pub(super) fn open(
 }
 
 /// The app with the development environment open and no wallet remembered,
-/// so Algos is showing; in a window this tall.
+/// on its Portfolio; in a window this tall.
 pub(super) fn open_in_development(
     cx: &mut TestAppContext,
     height: f32,
@@ -316,12 +316,12 @@ fn a_switch_with_an_action_in_progress_waits_for_its_answer_or_the_users_word(
 fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
     cx: &mut TestAppContext,
 ) {
-    // With a wallet remembered the window opens on its sections.
+    // An environment opens on its book, a wallet remembered or not.
     let (window, desk, _dir) = open(cx, true);
     list(cx, &desk);
     click(cx, window, "environment-1");
-    cx.update(|cx| assert_eq!(desk.read(cx).room(), None));
-    for room in [Room::Algos, Room::Squawk] {
+    cx.update(|cx| assert_eq!(desk.read(cx).room(), Some(Room::Portfolio)));
+    for room in [Room::Portfolio, Room::Algos, Room::Squawk] {
         cx.update(|cx| desk.update(cx, |desk, cx| desk.show_room(room, cx)));
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
@@ -335,20 +335,25 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
         })
         .unwrap();
     }
-    // Back to a section of the wallet's.
+    // To a section of the wallet's, which sit after the book, and back to
+    // the book, the first tab.
     cx.update_window(window.into(), |_, window, cx| {
-        desk.update(cx, |desk, cx| desk.show_tab(0, window, cx));
+        desk.update(cx, |desk, cx| desk.show_tab(1, window, cx));
         assert_eq!(desk.read(cx).room(), None);
         assert_eq!(desk.read(cx).section(), Some(Section::Portfolio));
+        desk.update(cx, |desk, cx| desk.show_tab(0, window, cx));
+        assert_eq!(desk.read(cx).room(), Some(Room::Portfolio));
     })
     .unwrap();
 }
 
 #[gpui_kit::test]
-fn with_no_wallet_the_environment_opens_on_its_algos(cx: &mut TestAppContext) {
+fn with_no_wallet_the_environment_opens_on_its_book_and_its_algos_are_connected(
+    cx: &mut TestAppContext,
+) {
     let (_window, desk, _dir) = open_in_development(cx, crate::DEFAULT_WINDOW_HEIGHT);
     cx.update(|cx| {
-        assert_eq!(desk.read(cx).room(), Some(Room::Algos));
+        assert_eq!(desk.read(cx).room(), Some(Room::Portfolio));
         // The section reads the environment's galata-markets: nothing to set.
         assert!(desk.read(cx).algos_view().read(cx).connected());
     });

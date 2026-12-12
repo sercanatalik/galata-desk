@@ -27,6 +27,8 @@ objc2-avf-audio = { version = "0.3", default-features = false, features = ["std"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.10.0", features = ["test-support"] }
+# The stand-in galata-markets the window tests read from.
+galata-desk-core = { workspace = true, features = ["stand-in"] }
 tempfile = "3"
 
 [features]

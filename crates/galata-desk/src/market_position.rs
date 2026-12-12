@@ -320,6 +320,7 @@ mod tests {
 
     fn eth_long() -> PositionRow {
         PositionRow {
+            account: None,
             asset: None,
             market: "ETH".into(),
             dex: String::new(),
@@ -346,6 +347,7 @@ mod tests {
         px: &str,
     ) -> OrderRow {
         OrderRow {
+            account: None,
             placed_ms: 0,
             market: "ETH".into(),
             dex: String::new(),

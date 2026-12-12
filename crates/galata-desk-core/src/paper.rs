@@ -245,6 +245,7 @@ pub fn holdings_of(now: &Value, ids: &PaperIds) -> (Holdings, Vec<OrderRow>) {
             let value = dec(row, "position_value").unwrap_or_else(|| (size * entry).abs());
             let pnl = dec(row, "unrealised_pnl").unwrap_or_default();
             PositionRow {
+                account: None,
                 market: market_of(row),
                 dex: text(row, "dex").unwrap_or_default().to_string(),
                 leverage: if margin > Decimal::ZERO {
@@ -279,6 +280,7 @@ pub fn holdings_of(now: &Value, ids: &PaperIds) -> (Holdings, Vec<OrderRow>) {
             let hold = dec(row, "hold").unwrap_or_default();
             let usdc = asset == "USDC";
             BalanceRow {
+                account: None,
                 wallet: if usdc { Wallet::Perps } else { Wallet::Spot },
                 usd: usdc.then_some(total),
                 asset,
@@ -312,6 +314,7 @@ pub fn holdings_of(now: &Value, ids: &PaperIds) -> (Holdings, Vec<OrderRow>) {
 fn order_row(row: &Value, ids: &PaperIds) -> OrderRow {
     let kind = text(row, "order_type").unwrap_or("limit");
     OrderRow {
+        account: None,
         placed_ms: row["placed_micros"]
             .as_i64()
             .map_or(0, |m| (m / 1000) as u64),

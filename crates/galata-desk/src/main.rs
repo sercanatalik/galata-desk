@@ -1,6 +1,7 @@
 //! galata-desk: a native, read-only view of a Hyperliquid account's portfolio.
 
 mod algos;
+mod book;
 mod choosing;
 mod connect;
 mod desk;
