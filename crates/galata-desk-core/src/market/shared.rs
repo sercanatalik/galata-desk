@@ -411,14 +411,16 @@ fn fold_candles(
 #[derive(Clone)]
 pub struct Client {
     pub(super) http: reqwest::Client,
-    url: MarketsUrl,
-    token: String,
+    /// The full URL of the API, with no trailing slash.
+    url: String,
+    /// The token sent with each request; `None` through an open
+    /// environment, which admits the login and takes none.
+    token: Option<String>,
 }
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
-            .field("url", &self.url)
             .field("token", &"<hidden>")
             .finish()
     }
@@ -435,21 +437,35 @@ impl Client {
             .expect("the HTTP client builds with static settings");
         Self {
             http,
-            url,
-            token: token.into().trim().to_string(),
+            url: url.as_str().to_string(),
+            token: Some(token.into().trim().to_string()),
+        }
+    }
+
+    /// The shared watchlist of an open environment: asked of its
+    /// galata-markets as the desk's one client asks, with no address and no
+    /// token of its own (`desk-data-source`).
+    pub fn through(markets: &crate::markets::Client) -> Self {
+        Self {
+            http: markets.http(),
+            url: markets.route(""),
+            token: None,
         }
     }
 
     pub(super) fn at(&self, path: &str) -> String {
-        format!("{}{path}", self.url.as_str())
+        format!("{}{path}", self.url)
     }
 
     pub(super) async fn answer(
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<serde_json::Value, SharedError> {
+        let request = match &self.token {
+            Some(token) => request.header(AUTHORIZATION, format!("Bearer {token}")),
+            None => request,
+        };
         let r = request
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
             .send()
             .await
             // The library's error names the URL; it is dropped here.

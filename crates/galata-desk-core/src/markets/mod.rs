@@ -584,6 +584,16 @@ impl Client {
 
     /// A request to one of galata-markets' routes, not yet sent: for the
     /// clients of what galata-markets forwards to another service.
+    /// The HTTP client the desk's requests are sent with.
+    pub(crate) fn http(&self) -> reqwest::Client {
+        self.http.clone()
+    }
+
+    /// The full URL of a route of this environment.
+    pub(crate) fn route(&self, path: &str) -> String {
+        self.url.route(path)
+    }
+
     pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         self.http.request(method, self.url.route(path))
     }

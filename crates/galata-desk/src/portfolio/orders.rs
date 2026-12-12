@@ -283,6 +283,68 @@ impl Paper {
     }
 }
 
+/// **The book's accounts, shown and not acted on**: every action is refused
+/// before anything is sent, and nothing is asked of a venue. Orders for the
+/// accounts galata-markets serves go through galata-markets, which the
+/// order ticket does when it is built on its execution routes.
+pub struct ReadOnly;
+
+impl ReadOnly {
+    fn refused() -> Reply {
+        Box::pin(std::future::ready(Err(Unavailable::ReadOnly)))
+    }
+}
+
+impl Trading for ReadOnly {
+    fn availability(&self) -> Result<(), Unavailable> {
+        Err(Unavailable::ReadOnly)
+    }
+
+    fn wallet(&self) -> Option<String> {
+        None
+    }
+
+    fn cancel(&self, _orders: Vec<Target>) -> Reply {
+        Self::refused()
+    }
+
+    fn amend(&self, _order: Target, _to: Checked, _kept: Kept) -> Reply {
+        Self::refused()
+    }
+
+    fn mid(&self, _dex: String, _coin: String) -> MidReply {
+        Box::pin(std::future::ready(Err(Unavailable::ReadOnly.to_string())))
+    }
+
+    fn close(&self, _position: Holding, _size: Decimal, _pricing: Pricing) -> Reply {
+        Self::refused()
+    }
+
+    fn close_all(&self, _positions: Vec<(Holding, Decimal)>) -> Reply {
+        Self::refused()
+    }
+
+    fn set_tpsl(&self, _position: Holding, _now: TpslNow, _tp: Level, _sl: Level) -> TpslReply {
+        Box::pin(std::future::ready(vec![TpslStep {
+            kind: TpslRequest::Place,
+            levels: Vec::new(),
+            answer: Err(Unavailable::ReadOnly),
+        }]))
+    }
+
+    fn place(&self, _order: NewOrder) -> Reply {
+        Self::refused()
+    }
+
+    fn active_asset(&self, _coin: String) -> ActiveReply {
+        Box::pin(std::future::ready(Err(Unavailable::ReadOnly.to_string())))
+    }
+
+    fn market(&self, _dex: String, _coin: String) -> MarketReply {
+        Box::pin(std::future::ready(Err(Unavailable::ReadOnly.to_string())))
+    }
+}
+
 impl Trading for Paper {
     fn availability(&self) -> Result<(), Unavailable> {
         Ok(())
@@ -758,6 +820,13 @@ pub(super) fn explain(unavailable: &Unavailable, acting: Acting) -> (String, Str
             "The venue's addresses are set by the development environment, so the app is read-only.".into(),
             false,
         ),
+        Unavailable::ReadOnly => (
+            format!("This view cannot {verb} yet"),
+            "These are the accounts galata-markets serves. Orders for them will be sent \
+             through galata-markets; this view sends none."
+                .into(),
+            false,
+        ),
         Unavailable::Keychain(why) => (
             "The saved API key could not be read".into(),
             format!("The keychain said: {why}. Remove the key in Settings and save it again."),
@@ -775,8 +844,11 @@ impl Portfolio {
     /// Look again at whether orders can be acted on: after a key is saved or
     /// removed, or the mainnet switch is flipped.
     pub fn reconsider_trading(&mut self, cx: &mut Context<Self>) {
-        if !self.actions.staged {
-            self.actions.trading = Rc::new(Live::new(&self.address, cx));
+        // Only a wallet's portfolio acts through the gate.
+        if !self.actions.staged
+            && let Some(address) = &self.address
+        {
+            self.actions.trading = Rc::new(Live::new(address, cx));
         }
         self.reread_availability(cx);
     }

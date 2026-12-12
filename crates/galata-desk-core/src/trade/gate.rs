@@ -44,6 +44,10 @@ pub enum Unavailable {
     /// action asks again.
     #[error("the key could not be checked: {0}")]
     KeyCheckFailed(String),
+    /// The accounts shown are galata-markets', and this view sends no order
+    /// for them.
+    #[error("orders for these accounts are not sent from here")]
+    ReadOnly,
     /// The keychain refused, or holds something that is not a key.
     #[error("the saved key could not be read: {0}")]
     Keychain(String),

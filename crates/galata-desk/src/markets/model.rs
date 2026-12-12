@@ -114,6 +114,8 @@ pub struct MarketsModel {
     /// The markets are read from the open environment's galata-markets, and
     /// from no venue: one it does not capture is said to be not captured.
     pub(super) through_markets: bool,
+    /// The open environment's galata-markets, where there is one.
+    through: Option<galata_desk_core::markets::Client>,
     /// The charts the panels show of their own.
     pub(super) holds: ChartHolds,
     /// The History and Funding views, whose lists a blotter mirrors. Set by
@@ -303,6 +305,7 @@ impl MarketsModel {
             .unwrap_or_default();
         // The feed's tasks run on the I/O runtime.
         let through_markets = through.is_some();
+        let environment = through.clone();
         let feed = {
             let _io = core.runtime.enter();
             match through {
@@ -360,6 +363,7 @@ impl MarketsModel {
             portfolio,
             feed,
             through_markets,
+            through: environment,
             holds: ChartHolds::default(),
             history: None,
             funding: None,
@@ -403,17 +407,24 @@ impl MarketsModel {
     /// machine's, as before.
     pub(super) fn connect_shared(&mut self, cx: &mut Context<Self>) {
         let core = Core::get(cx);
-        let token = core
-            .secrets
-            .get(galata_desk_core::risk::MARKETS_TOKEN_NAME)
-            .ok()
-            .flatten();
-        let (Some(url), Some(token)) = (core.markets_url.clone(), token) else {
-            self.shared = None;
-            self.restart_option_charts(cx);
-            return;
+        let client = match &self.through {
+            // An open environment's list is its galata-markets', asked with
+            // no address and no token saved here.
+            Some(markets) => SharedClient::through(markets),
+            None => {
+                let token = core
+                    .secrets
+                    .get(galata_desk_core::risk::MARKETS_TOKEN_NAME)
+                    .ok()
+                    .flatten();
+                let (Some(url), Some(token)) = (core.markets_url.clone(), token) else {
+                    self.shared = None;
+                    self.restart_option_charts(cx);
+                    return;
+                };
+                SharedClient::new(url, token)
+            }
         };
-        let client = SharedClient::new(url, token);
         // The headless tests give the model its states directly.
         #[cfg(not(test))]
         let (feed, watch) = {
@@ -1622,6 +1633,17 @@ impl MarketsModel {
                 .map(|market| self.tile_of(market))
                 .collect(),
         )
+    }
+
+    /// The periods offered: every one, but through galata-markets not the
+    /// one built from a candle its tape does not have.
+    pub(super) fn periods(&self) -> Vec<MarketPeriod> {
+        MarketPeriod::ALL
+            .into_iter()
+            .filter(|p| {
+                !self.through_markets || p.interval() != galata_desk_core::market::Interval::D3
+            })
+            .collect()
     }
 
     /// What a tile says of a market that cannot be shown.

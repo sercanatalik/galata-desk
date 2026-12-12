@@ -81,6 +81,11 @@ enum Stage {
         environment: Entity<Environment>,
         /// The environment's whole book: every real account it holds.
         book: Entity<Book>,
+        /// The book as Markets reads it: the positions and orders its
+        /// panels show. Never drawn as a section of its own.
+        account: Entity<Portfolio>,
+        /// The environment's Markets, read from its galata-markets.
+        markets: Entity<Markets>,
         /// The environment's algos, read for as long as it is open.
         algos: Entity<Algos>,
         /// Squawk lives as long as the environment is open, so its clips
@@ -101,6 +106,7 @@ enum Stage {
 pub enum Room {
     /// The whole book: every real account.
     Portfolio,
+    Markets,
     Algos,
     Squawk,
 }
@@ -110,6 +116,7 @@ impl Room {
     pub fn name(self) -> &'static str {
         match self {
             Room::Portfolio => "Portfolio",
+            Room::Markets => "Markets",
             Room::Algos => "Algos",
             Room::Squawk => "Squawk",
         }
@@ -218,7 +225,7 @@ impl Desk {
         use galata_desk_core::markets::Address;
         let state = std::env::var("GALATA_DESK_SHOT_STATE").unwrap_or_default();
         let has = |key: &str| state.split(',').any(|kv| kv == key);
-        if !has("demo") && !has("squawk=1") && !has("book=1") {
+        if !has("demo") && !has("squawk=1") && !has("book=1") && !has("markets=1") {
             return;
         }
         let real = has("real=1");
@@ -235,7 +242,9 @@ impl Desk {
             window,
             cx,
         );
-        if has("book=1") {
+        if has("markets=1") {
+            self.show_room(Room::Markets, cx);
+        } else if has("book=1") {
             if let Stage::Open { book, .. } = &self.stage {
                 book.update(cx, |view, cx| view.stage_for_shot(cx));
             }
@@ -291,6 +300,13 @@ impl Desk {
         // A screenshot run is given what it shows, and reads nothing.
         let client = (!cfg!(feature = "shot")).then(|| environment.read(cx).client());
         let book = cx.new(|cx| Book::new(client.clone(), window, cx));
+        let held = cx.new(|cx| Portfolio::new_book(client.clone(), window, cx));
+        let markets = {
+            // Always the environment's own client, a screenshot run's too:
+            // without one Markets would read the venue.
+            let (held, client) = (held.clone(), environment.read(cx).client());
+            cx.new(|cx| Markets::new(held, Some(client), window, cx))
+        };
         let algos = cx.new(|cx| Algos::new(client.clone(), window, cx));
         let name = environment.read(cx).name();
         let squawk = cx.new(|cx| Squawk::new(player(), client, name, cx));
@@ -298,6 +314,8 @@ impl Desk {
         self.stage = Stage::Open {
             environment,
             book,
+            account: held,
+            markets,
             algos,
             squawk,
             // An environment opens on its book.
@@ -323,6 +341,11 @@ impl Desk {
         // A paper account has no venue history: History reads the connected
         // wallet's, so it is not offered beside one.
         let mut sections = vec![Section::Portfolio, Section::Markets, Section::Funding];
+        // An open environment has its own Markets, which reads its
+        // galata-markets: the wallet's is not offered beside it.
+        if matches!(self.stage, Stage::Open { .. }) {
+            sections.retain(|s| *s != Section::Markets);
+        }
         if self.paper_shown.is_none() {
             sections.push(Section::History);
         }
@@ -341,12 +364,12 @@ impl Desk {
         }
     }
 
-    /// The top bar's tab at `ix` was chosen: the book first, then the
-    /// wallet's sections (one tab for the wallet while none is connected),
-    /// then Algos and Squawk.
+    /// The top bar's tab at `ix` was chosen: the book and Markets first,
+    /// then the wallet's sections (one tab for the wallet while none is
+    /// connected), then Algos and Squawk.
     pub(crate) fn show_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = ix.checked_sub(1) else {
-            return self.show_room(Room::Portfolio, cx);
+        let Some(ix) = ix.checked_sub(2) else {
+            return self.show_room([Room::Portfolio, Room::Markets][ix], cx);
         };
         let wallet = self.wallet_sections();
         let first_room = wallet.len().max(1);
@@ -615,6 +638,10 @@ impl Desk {
             ..
         } = &self.screen
         {
+            let link = link.clone();
+            markets.update(cx, |view, cx| view.set_watcher(link, cx));
+        }
+        if let Stage::Open { markets, .. } = &self.stage {
             markets.update(cx, |view, cx| view.set_watcher(link, cx));
         }
         cx.notify();
@@ -1267,6 +1294,8 @@ impl Render for Desk {
             Stage::Choosing { view, .. } => (None, None, view.clone().into_any_element(), None),
             Stage::Open {
                 book,
+                account,
+                markets,
                 algos,
                 squawk,
                 room,
@@ -1276,7 +1305,8 @@ impl Render for Desk {
                 // The book is the environment's Portfolio. The wallet's own
                 // portfolio, which still reads the venue, is named apart
                 // from it until that path is removed.
-                let mut names: Vec<&'static str> = vec![Room::Portfolio.name()];
+                let mut names: Vec<&'static str> =
+                    vec![Room::Portfolio.name(), Room::Markets.name()];
                 match wallet.is_empty() {
                     true => names.push("Wallet"),
                     false => names.extend(wallet.iter().map(|s| match s {
@@ -1288,12 +1318,13 @@ impl Render for Desk {
                 names.extend([Room::Algos.name(), Room::Squawk.name()]);
                 let chosen = match (room, &self.screen) {
                     (Some(Room::Portfolio), _) => 0,
+                    (Some(Room::Markets), _) => 1,
                     (Some(Room::Algos), _) => first_room,
                     (Some(Room::Squawk), _) => first_room + 1,
                     (None, Screen::Connected { section, .. }) => {
-                        1 + wallet.iter().position(|s| s == section).unwrap_or(0)
+                        2 + wallet.iter().position(|s| s == section).unwrap_or(0)
                     }
-                    (None, Screen::Connect(_)) => 1,
+                    (None, Screen::Connect(_)) => 2,
                 };
                 let tabs = TabBar::new("sections")
                     .segmented()
@@ -1308,6 +1339,10 @@ impl Render for Desk {
                     Some(shown) => {
                         let (status, last_read) = match shown {
                             Room::Portfolio => (book.read(cx).status_mark(), String::new()),
+                            Room::Markets => (
+                                markets.update(cx, |view, cx| view.status(cx)),
+                                String::new(),
+                            ),
                             _ => (algos.read(cx).status(), algos.read(cx).last_read()),
                         };
                         let voice = squawk.read(cx).status();
@@ -1328,6 +1363,18 @@ impl Render for Desk {
                             .into_any_element();
                         let body = match shown {
                             Room::Portfolio => book.clone().into_any_element(),
+                            // The order ticket is the account's dialog:
+                            // drawn over the section it opens from.
+                            Room::Markets => div()
+                                .relative()
+                                .size_full()
+                                .child(markets.clone())
+                                .children(
+                                    account
+                                        .update(cx, |view, cx| view.dialog_layer(cx))
+                                        .map(|dialog| deferred(dialog).with_priority(3)),
+                                )
+                                .into_any_element(),
                             Room::Algos => algos.clone().into_any_element(),
                             Room::Squawk => squawk.clone().into_any_element(),
                         };
@@ -1382,6 +1429,22 @@ impl Desk {
     pub fn book_view(&self) -> Entity<Book> {
         match &self.stage {
             Stage::Open { book, .. } => book.clone(),
+            _ => panic!("no environment is open"),
+        }
+    }
+
+    /// Markets of the open environment, which reads its galata-markets.
+    pub fn environment_markets(&self) -> Entity<Markets> {
+        match &self.stage {
+            Stage::Open { markets, .. } => markets.clone(),
+            _ => panic!("no environment is open"),
+        }
+    }
+
+    /// The book as the environment's Markets reads it.
+    pub fn environment_account(&self) -> Entity<Portfolio> {
+        match &self.stage {
+            Stage::Open { account, .. } => account.clone(),
             _ => panic!("no environment is open"),
         }
     }

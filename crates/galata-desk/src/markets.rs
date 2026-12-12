@@ -846,12 +846,13 @@ impl Markets {
             )
         };
         let view = self.model.downgrade();
+        let periods = self.model.read(cx).periods();
         let period = Button::new("mperiod")
             .small()
             .outline()
             .label(format!("{} \u{25be}", chosen.label()))
             .dropdown_menu(move |mut menu, _, _| {
-                for choice in MarketPeriod::ALL {
+                for choice in periods.clone() {
                     let view = view.clone();
                     menu = menu.item(
                         PopupMenuItem::new(period_words(choice))
@@ -2940,6 +2941,16 @@ impl Markets {
     /// Whether the watchlist is read-only now.
     pub fn read_only(&self, cx: &gpui_kit::App) -> bool {
         self.model.read(cx).read_only()
+    }
+
+    /// The periods the toolbar offers, by label.
+    pub fn periods_offered(&self, cx: &gpui_kit::App) -> Vec<&'static str> {
+        self.model
+            .read(cx)
+            .periods()
+            .into_iter()
+            .map(MarketPeriod::label)
+            .collect()
     }
 
     /// What a tile says of a market that cannot be shown.

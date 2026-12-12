@@ -13,7 +13,7 @@ use galata_desk_core::store::Store;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 
-use crate::desk::{Desk, Section};
+use crate::desk::{Desk, Room, Section};
 use crate::markets::Markets;
 
 /// What the Markets feed reads off a stand-in galata-markets for `watched`,
@@ -62,18 +62,19 @@ fn read(watched: &[&str]) -> (MarketSnapshot, Vec<String>) {
     })
 }
 
-/// The development environment open with a wallet remembered, on Markets,
-/// watching `watched`.
-fn open_on_markets(
+/// The development environment open on its Markets, watching `watched`,
+/// with a wallet remembered or not.
+fn open_on_markets_as(
     cx: &mut TestAppContext,
     watched: &[&str],
+    remembered: bool,
 ) -> (
     WindowHandle<Root>,
     Entity<Desk>,
     Entity<Markets>,
     tempfile::TempDir,
 ) {
-    let (window, desk, dir) = super::environment::open(cx, true);
+    let (window, desk, dir) = super::environment::open(cx, remembered);
     Store::at(dir.path())
         .save_watchlist(&super::watchlist(watched))
         .unwrap();
@@ -86,15 +87,27 @@ fn open_on_markets(
     cx.run_until_parked();
     let markets = cx
         .update_window(window.into(), |_, window, cx| {
-            // The tabs: the book, the wallet, then Markets.
-            desk.update(cx, |desk, cx| desk.show_tab(2, window, cx));
-            assert_eq!(desk.read(cx).section(), Some(Section::Markets));
-            assert_eq!(desk.read(cx).room(), None);
+            // The tabs: the book, then Markets.
+            desk.update(cx, |desk, cx| desk.show_tab(1, window, cx));
+            assert_eq!(desk.read(cx).room(), Some(Room::Markets));
             window.render_frame(cx);
-            desk.read(cx).markets_view().expect("Markets was opened")
+            desk.read(cx).environment_markets()
         })
         .unwrap();
     (window, desk, markets, dir)
+}
+
+/// The same, with no wallet remembered: an environment needs none.
+fn open_on_markets(
+    cx: &mut TestAppContext,
+    watched: &[&str],
+) -> (
+    WindowHandle<Root>,
+    Entity<Desk>,
+    Entity<Markets>,
+    tempfile::TempDir,
+) {
+    open_on_markets_as(cx, watched, false)
 }
 
 #[gpui_kit::test]
@@ -113,9 +126,23 @@ fn with_an_environment_open_markets_shows_what_galata_markets_serves(cx: &mut Te
     );
     assert!(asked.iter().any(|p| p.starts_with("/v1/instruments")));
 
-    let (window, _desk, markets, _dir) = open_on_markets(cx, &["BTC", "ETH"]);
+    let (window, desk, markets, _dir) = open_on_markets(cx, &["BTC", "ETH"]);
     cx.update_window(window.into(), |_, window, cx| {
+        // No wallet is connected, and none was needed.
+        assert!(desk.read(cx).portfolio_view().is_none());
         assert!(markets.read(cx).through_markets(cx));
+        // The tape has no 3-day candle: the period built from it is not offered.
+        let periods = markets.read(cx).periods_offered(cx);
+        assert!(
+            periods.contains(&"30D") && !periods.contains(&"1Y"),
+            "{periods:?}"
+        );
+        // The accounts behind it are the book's, and this view sends no order.
+        let account = desk.read(cx).environment_account();
+        assert_eq!(
+            account.read(cx).orders_unavailable().as_deref(),
+            Some("This view cannot amend or cancel orders yet")
+        );
         markets.update(cx, |view, cx| view.set_snapshot(snapshot, cx));
         window.render_frame(cx);
         assert!(window.try_find(("tile", 0usize)).is_some());
@@ -171,4 +198,25 @@ fn without_an_environment_the_wording_is_the_venues(cx: &mut TestAppContext) {
             Some("Unavailable")
         );
     });
+}
+
+#[gpui_kit::test]
+fn with_a_wallet_remembered_there_is_still_one_markets_and_it_is_the_environments(
+    cx: &mut TestAppContext,
+) {
+    let (window, desk, markets, _dir) = open_on_markets_as(cx, &["BTC"], true);
+    cx.update_window(window.into(), |_, window, cx| {
+        assert!(markets.read(cx).through_markets(cx));
+        // After the book and Markets come the wallet's sections, Markets
+        // not among them.
+        desk.update(cx, |desk, cx| desk.show_tab(2, window, cx));
+        assert_eq!(desk.read(cx).section(), Some(Section::Portfolio));
+        desk.update(cx, |desk, cx| desk.show_tab(3, window, cx));
+        assert_eq!(desk.read(cx).section(), Some(Section::Funding));
+        assert!(
+            desk.read(cx).markets_view().is_none(),
+            "the wallet's Markets is not made"
+        );
+    })
+    .unwrap();
 }

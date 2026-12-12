@@ -82,6 +82,7 @@ impl ChartPanel {
         use gpui_kit::component::menu::DropdownMenu as _;
         let current = self.period(cx);
         let panel = cx.entity().downgrade();
+        let periods = self.model.read(cx).periods();
         Some(
             Button::new("chart-period")
                 .ghost()
@@ -89,7 +90,7 @@ impl ChartPanel {
                 .label(current.label())
                 .accessibility_label(format!("Chart period: {}", current.label()))
                 .dropdown_menu(move |mut menu, _, _| {
-                    for period in MarketPeriod::ALL {
+                    for period in periods.clone() {
                         let panel = panel.clone();
                         menu = menu.item(
                             PopupMenuItem::new(period_item(period))

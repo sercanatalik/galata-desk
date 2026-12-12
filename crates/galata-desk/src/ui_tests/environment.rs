@@ -321,7 +321,7 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
     list(cx, &desk);
     click(cx, window, "environment-1");
     cx.update(|cx| assert_eq!(desk.read(cx).room(), Some(Room::Portfolio)));
-    for room in [Room::Portfolio, Room::Algos, Room::Squawk] {
+    for room in [Room::Portfolio, Room::Markets, Room::Algos, Room::Squawk] {
         cx.update(|cx| desk.update(cx, |desk, cx| desk.show_room(room, cx)));
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
@@ -335,10 +335,10 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
         })
         .unwrap();
     }
-    // To a section of the wallet's, which sit after the book, and back to
-    // the book, the first tab.
+    // To a section of the wallet's, which sit after the book and Markets,
+    // and back to the book, the first tab.
     cx.update_window(window.into(), |_, window, cx| {
-        desk.update(cx, |desk, cx| desk.show_tab(1, window, cx));
+        desk.update(cx, |desk, cx| desk.show_tab(2, window, cx));
         assert_eq!(desk.read(cx).room(), None);
         assert_eq!(desk.read(cx).section(), Some(Section::Portfolio));
         desk.update(cx, |desk, cx| desk.show_tab(0, window, cx));

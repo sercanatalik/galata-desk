@@ -69,6 +69,11 @@ enum Tab {
 enum Source {
     Venue(Feed),
     Paper(galata_desk_core::paper::PaperFeed),
+    /// Every real account of the open environment (`desk-data-source`).
+    Book(galata_desk_core::book::BookFeed),
+    /// Nothing is read: a screenshot run's.
+    #[cfg_attr(not(feature = "shot"), allow(dead_code))]
+    Nothing,
 }
 
 impl Source {
@@ -76,6 +81,8 @@ impl Source {
         match self {
             Source::Venue(feed) => feed.refresh_now(),
             Source::Paper(feed) => feed.refresh(),
+            Source::Book(feed) => feed.refresh(),
+            Source::Nothing => {}
         }
     }
 
@@ -83,6 +90,8 @@ impl Source {
         match self {
             Source::Venue(feed) => feed.refresh_after_action(),
             Source::Paper(feed) => feed.refresh(),
+            Source::Book(feed) => feed.refresh(),
+            Source::Nothing => {}
         }
     }
 
@@ -109,7 +118,9 @@ pub struct PaperShown {
 }
 
 pub struct Portfolio {
-    address: Address,
+    /// The connected wallet; `None` for the book of an open environment,
+    /// whose accounts are galata-markets' and have no address here.
+    address: Option<Address>,
     snapshot: Snapshot,
     feed: Source,
     /// Set when this portfolio is a paper account's (`paper-desk`).
@@ -163,7 +174,7 @@ impl Portfolio {
         let snapshots = feed.snapshots();
         let actions = orders::Actions::new(&address, cx);
         Self::build(
-            address,
+            Some(address),
             Source::Venue(feed),
             snapshots,
             actions,
@@ -207,7 +218,7 @@ impl Portfolio {
             client,
         };
         let mut this = Self::build(
-            address,
+            Some(address),
             Source::Paper(feed),
             snapshots,
             actions,
@@ -219,6 +230,33 @@ impl Portfolio {
         this
     }
 
+    /// **The book of an open environment**, as the account behind its
+    /// Markets section: every real account's positions and open orders from
+    /// its galata-markets, with no wallet and no venue. It shows; it sends no
+    /// order. `client` is `None` in a screenshot run, which reads nothing.
+    pub fn new_book(
+        client: Option<galata_desk_core::markets::Client>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let actions = orders::Actions::with(std::rc::Rc::new(orders::ReadOnly), true, cx);
+        let (source, snapshots) = match client {
+            Some(client) => {
+                let feed = {
+                    let _io = Core::get(cx).runtime.enter();
+                    galata_desk_core::book::BookFeed::start(client)
+                };
+                let snapshots = feed.snapshots();
+                (Source::Book(feed), snapshots)
+            }
+            None => {
+                let (_, snapshots) = tokio::sync::watch::channel(Snapshot::default());
+                (Source::Nothing, snapshots)
+            }
+        };
+        Self::build(None, source, snapshots, actions, None, window, cx)
+    }
+
     /// The paper account shown, where this portfolio is one's.
     #[cfg(test)]
     pub fn paper(&self) -> Option<&PaperShown> {
@@ -227,7 +265,7 @@ impl Portfolio {
 
     #[allow(clippy::too_many_arguments)]
     fn build(
-        address: Address,
+        address: Option<Address>,
         feed: Source,
         snapshots: tokio::sync::watch::Receiver<Snapshot>,
         actions: orders::Actions,
@@ -553,7 +591,11 @@ impl Portfolio {
     /// The account's part of the title bar, shown in every section: the
     /// address, copy, and disconnect.
     pub fn account_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let full = self.address.as_str().to_string();
+        // The book has no address to show or to disconnect.
+        let Some(address) = &self.address else {
+            return div().into_any_element();
+        };
+        let full = address.as_str().to_string();
         // A paper account is named as one, never by the wallet behind it.
         let shown = match &self.paper {
             Some(paper) => div()
