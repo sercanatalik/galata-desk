@@ -1369,8 +1369,10 @@ impl MarketsModel {
                     .put(market, galata_desk_core::market::about::About::main_dex());
             }
         }
-        // The headless tests do not reach the venue.
-        if cfg!(test) {
+        // The headless tests do not reach the venue. Nor does an open
+        // environment: what a market is, beyond its instrument reference,
+        // galata-markets does not serve, and it is not asked of the venue.
+        if cfg!(test) || self.through_markets {
             return;
         }
         let core = Core::get(cx);
