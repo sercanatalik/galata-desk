@@ -226,3 +226,58 @@ async fn the_recorded_configuration_names_accounts_and_never_an_address() {
     );
     assert!(written.get("address").is_none());
 }
+
+#[tokio::test]
+async fn through_galata_markets_the_watcher_is_asked_with_no_address_and_no_token() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use galata_desk_core::markets;
+    use galata_desk_core::watcher::{Client, WatcherError};
+    use std::sync::{Arc, Mutex};
+
+    // galata-markets' forwarding route: it holds the watcher's token, and
+    // the desk sends none.
+    let carried: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let seen = carried.clone();
+    let app = Router::new().route(
+        "/v1/watcher/health",
+        get(move |headers: HeaderMap| {
+            let seen = seen.clone();
+            async move {
+                seen.lock()
+                    .unwrap()
+                    .push(headers.contains_key("authorization"));
+                Json(serde_json::json!({
+                    "last_ok_ms": 5, "last_error": null, "last_error_ms": null,
+                    "config_version": 7
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = markets::Address::on_this_mac(listener.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let watcher = Client::through(markets::Client::new(address));
+    let health = watcher.health().await.unwrap();
+    assert_eq!(
+        (health.last_ok_ms, health.config_version),
+        (Some(5), Some(7))
+    );
+    assert_eq!(*carried.lock().unwrap(), vec![false], "no token is sent");
+    // A route galata-markets does not forward is not the watcher's answer.
+    assert!(matches!(
+        watcher.config().await,
+        Err(WatcherError::NoConfig | WatcherError::Unexpected { .. })
+    ));
+
+    // A galata-markets that does not admit this login: said as that, not as
+    // a refused token.
+    let refusing = Router::new().fallback(|| async { StatusCode::UNAUTHORIZED });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = markets::Address::on_this_mac(listener.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(listener, refusing).await.unwrap() });
+    let watcher = Client::through(markets::Client::new(address));
+    assert_eq!(watcher.health().await, Err(WatcherError::NotAdmitted));
+    assert_eq!(watcher.alerts(0).await, Err(WatcherError::NotAdmitted));
+}

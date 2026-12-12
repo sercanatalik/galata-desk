@@ -56,13 +56,12 @@ pub struct WatcherLink {
 }
 
 impl WatcherLink {
-    /// Connect to the watcher at `url` with `token`, and start reading it.
+    /// Connect to the watcher `client` reaches, and start reading it.
     #[cfg_attr(test, allow(unused_variables))]
-    pub fn start(url: WatcherUrl, token: String, cx: &mut App) -> Entity<Self> {
+    pub fn start_with(client: Client, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             #[cfg(not(test))]
             {
-                let client = Client::new(url.clone(), token);
                 let feed = {
                     let core = Core::get(cx);
                     let _io = core.runtime.enter();
@@ -89,7 +88,7 @@ impl WatcherLink {
             }
             #[cfg(test)]
             {
-                let _ = (Client::new(url, token), &cx);
+                let _ = (client, &cx);
                 Self {
                     snapshot: WatcherSnapshot::default(),
                     saved: Vec::new(),

@@ -582,6 +582,12 @@ impl Client {
         self.ask(Method::GET, path, None).await
     }
 
+    /// A request to one of galata-markets' routes, not yet sent: for the
+    /// clients of what galata-markets forwards to another service.
+    pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.http.request(method, self.url.route(path))
+    }
+
     /// One request sent and its answer handed back whatever its status,
     /// for what galata-markets forwards to another service. Sent once.
     pub(crate) async fn send(

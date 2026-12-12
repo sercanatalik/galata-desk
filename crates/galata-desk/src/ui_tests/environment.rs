@@ -353,3 +353,58 @@ fn with_no_wallet_the_environment_opens_on_its_algos(cx: &mut TestAppContext) {
         assert!(desk.read(cx).algos_view().read(cx).connected());
     });
 }
+
+#[gpui_kit::test]
+fn the_watcher_and_the_voice_service_are_the_environments_with_nothing_in_settings(
+    cx: &mut TestAppContext,
+) {
+    let (window, desk, dir) = open(cx, true);
+    // Nothing connects before an environment is open.
+    cx.update(|cx| assert!(desk.read(cx).watcher_link().is_none()));
+    list(cx, &desk);
+    click(cx, window, "environment-0");
+    cx.update(|cx| {
+        let desk = desk.read(cx);
+        assert!(desk.watcher_link().is_some(), "the watcher is connected");
+        assert_ne!(
+            desk.squawk_view().read(cx).status(),
+            "voice not set",
+            "the voice service is connected"
+        );
+        // No address and no token was saved to make that so.
+        let core = crate::Core::get(cx);
+        assert!(core.watcher_url.is_none() && core.markets_url.is_none());
+    });
+    let on_disk: String = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
+        .collect();
+    assert!(
+        !on_disk.contains("http") && !on_disk.to_lowercase().contains("token"),
+        "{on_disk}"
+    );
+
+    // Settings asks for neither: the fields are gone.
+    cx.update_window(window.into(), |_, window, cx| {
+        desk.update(cx, |desk, cx| desk.open_settings(window, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("watcher-through-environment").is_some());
+        for gone in [
+            "save-watcher",
+            "test-watcher",
+            "remove-watcher",
+            "save-markets",
+            "remove-markets",
+        ] {
+            assert!(window.try_find(gone).is_none(), "{gone} is still offered");
+        }
+    })
+    .unwrap();
+
+    // Leaving the environment leaves its watcher too.
+    cx.update_window(window.into(), |_, window, cx| {
+        desk.update(cx, |desk, cx| desk.ask_to_switch(window, cx));
+        assert!(desk.read(cx).watcher_link().is_none());
+    })
+    .unwrap();
+}

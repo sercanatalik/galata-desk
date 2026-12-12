@@ -23,6 +23,10 @@ pub enum WatcherError {
     /// 401: the token is wrong.
     #[error("The watcher refused the token.")]
     TokenRefused,
+    /// 401 from galata-markets, which the watcher is reached through: it
+    /// did not take this Mac's Tailscale login.
+    #[error("galata-markets did not admit this Mac's Tailscale login.")]
+    NotAdmitted,
     /// 404 on `/config`: the watcher has never been configured.
     #[error("The watcher has no configuration yet.")]
     NoConfig,
@@ -50,7 +54,14 @@ pub struct Client {
     http: reqwest::Client,
     url: WatcherUrl,
     token: String,
+    /// The environment's galata-markets, when the watcher is reached
+    /// through it: it forwards to the watcher it is configured with and
+    /// holds that watcher's token, so `url` and `token` are not used.
+    through: Option<crate::markets::Client>,
 }
+
+/// Where galata-markets forwards to the environment's watcher.
+const FORWARDED: &str = "/v1/watcher";
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,6 +85,39 @@ impl Client {
             http,
             url,
             token: token.into().trim().to_string(),
+            through: None,
+        }
+    }
+
+    /// The watcher of the environment `markets` is the galata-markets of:
+    /// no address and no token of the watcher's is held here.
+    pub fn through(markets: crate::markets::Client) -> Self {
+        Self {
+            through: Some(markets),
+            ..Self::new(
+                WatcherUrl::parse("http://127.0.0.1:1").expect("a loopback address parses"),
+                "",
+            )
+        }
+    }
+
+    /// A request to one of the watcher's routes, not yet sent.
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        match &self.through {
+            Some(markets) => markets.request(method, &format!("{FORWARDED}{path}")),
+            None => self
+                .http
+                .request(method, self.url.route(path))
+                .header(AUTHORIZATION, format!("Bearer {}", self.token)),
+        }
+    }
+
+    /// What a status that is no answer means: a 401 is the token's when the
+    /// watcher is asked itself, and the login's through galata-markets.
+    fn refusal(&self, status: StatusCode) -> WatcherError {
+        match (status, &self.through) {
+            (StatusCode::UNAUTHORIZED, Some(_)) => WatcherError::NotAdmitted,
+            (status, _) => refusal(status),
         }
     }
 
@@ -82,16 +126,14 @@ impl Client {
     }
 
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
-        self.http
-            .get(self.url.route(path))
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+        self.request(reqwest::Method::GET, path)
     }
 
     pub async fn health(&self) -> Result<Health, WatcherError> {
         let r = send(self.get("/health")).await?;
         match r.status() {
             StatusCode::OK => json(r).await,
-            s => Err(refusal(s)),
+            s => Err(self.refusal(s)),
         }
     }
 
@@ -108,7 +150,7 @@ impl Client {
                 Ok(config)
             }
             StatusCode::NOT_FOUND => Err(WatcherError::NoConfig),
-            s => Err(refusal(s)),
+            s => Err(self.refusal(s)),
         }
     }
 
@@ -132,7 +174,7 @@ impl Client {
                     Err(_) => Err(WatcherError::Unexpected { status: s.as_u16() }),
                 }
             }
-            s => Err(refusal(s)),
+            s => Err(self.refusal(s)),
         }
     }
 
@@ -140,7 +182,7 @@ impl Client {
         let r = send(self.get(&format!("/alerts?since={since_ms}"))).await?;
         match r.status() {
             StatusCode::OK => json::<Alerts>(r).await.map(|a| a.alerts),
-            s => Err(refusal(s)),
+            s => Err(self.refusal(s)),
         }
     }
 
@@ -148,9 +190,7 @@ impl Client {
     /// Returns the configuration as the watcher saved it.
     pub async fn put_config(&self, config: &WatcherConfig) -> Result<WatcherConfig, WatcherError> {
         let request = self
-            .http
-            .put(self.url.route("/config"))
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .request(reqwest::Method::PUT, "/config")
             .header(IF_MATCH, format!("\"{}\"", config.version))
             .json(config);
         let r = send(request).await?;
@@ -173,7 +213,7 @@ impl Client {
                     .unwrap_or_default();
                 Err(WatcherError::Refused { problems })
             }
-            s => Err(refusal(s)),
+            s => Err(self.refusal(s)),
         }
     }
 }

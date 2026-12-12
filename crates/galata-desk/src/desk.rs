@@ -494,7 +494,14 @@ impl Desk {
             SettingsEvent::Done => this.close_settings(cx),
         });
         let link = self.watcher.clone();
-        view.update(cx, |view, cx| view.set_link(link, cx));
+        let environment = match &self.stage {
+            Stage::Open { environment, .. } => Some(environment.read(cx).name()),
+            _ => None,
+        };
+        view.update(cx, |view, cx| {
+            view.set_environment(environment);
+            view.set_link(link, cx)
+        });
         self.settings = Some((view, events));
         cx.notify();
     }
@@ -538,11 +545,24 @@ impl Desk {
     /// a new one each time this is called, and none otherwise; and hand it to
     /// every view that shows the watcher.
     fn reconnect_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let core = Core::get(cx);
-        let token = core.secrets.get(WATCHER_TOKEN_NAME).ok().flatten();
-        let (link, section) = match (&self.screen, core.watcher_url.clone(), token) {
-            (Screen::Connected { .. }, Some(url), Some(token)) => {
-                let link = WatcherLink::start(url, token, cx);
+        // An open environment names its own watcher: galata-markets forwards
+        // to it, and nothing of the watcher's is kept on this Mac.
+        let client = match &self.stage {
+            Stage::Open { environment, .. } => Some(galata_desk_core::watcher::Client::through(
+                environment.read(cx).client(),
+            )),
+            _ => {
+                let core = Core::get(cx);
+                let token = core.secrets.get(WATCHER_TOKEN_NAME).ok().flatten();
+                core.watcher_url
+                    .clone()
+                    .zip(token)
+                    .map(|(url, token)| galata_desk_core::watcher::Client::new(url, token))
+            }
+        };
+        let (link, section) = match (&self.screen, client) {
+            (Screen::Connected { .. }, Some(client)) => {
+                let link = WatcherLink::start_with(client, cx);
                 let section = {
                     let link = link.clone();
                     cx.new(|cx| WatcherSection::new(link, window, cx))

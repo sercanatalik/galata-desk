@@ -155,6 +155,8 @@ pub struct Settings {
     /// The window's connection to the watcher, while it has one.
     link: Option<Entity<WatcherLink>>,
     _link_changes: Option<Subscription>,
+    /// The open environment's name, while one is open.
+    environment: Option<String>,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -217,6 +219,7 @@ impl Settings {
             listing: Listing::NotAsked,
             chosen: None,
             link: None,
+            environment: None,
             _link_changes: None,
         };
         let amounts = Core::get(cx).quick_sizes.amounts().to_vec();
@@ -385,6 +388,13 @@ impl Settings {
             )),
         };
         Some(panel.into_any_element())
+    }
+
+    /// The open environment, by its name: its galata-markets names the
+    /// watcher and the voice service, so no address or token of theirs is
+    /// asked for here.
+    pub fn set_environment(&mut self, name: Option<String>) {
+        self.environment = name;
     }
 
     /// Use this connection to the watcher, or none. The window calls this
@@ -1299,7 +1309,16 @@ impl Settings {
             .label("Test connection")
             .disabled(self.testing)
             .on_click(cx.listener(|this, _, _, cx| this.test_watcher(cx)));
-        let body: AnyElement = if saved {
+        let body: AnyElement = if let Some(name) = &self.environment {
+            div()
+                .id("watcher-through-environment")
+                .text_size(px(13.))
+                .child(gpui_kit::SharedString::from(format!(
+                    "Reached through {name}'s galata-markets. No address and no token is kept on this Mac."
+                )))
+                .test_support()
+                .into_any_element()
+        } else if saved {
             h_flex()
                 .gap_3()
                 .px_3()
@@ -1364,7 +1383,9 @@ impl Settings {
             .child(Self::heading("WATCHER"))
             .child(ui::label(WATCHER_NOTE))
             .child(body)
-            .when(saved && configured, |d| d.child(self.accounts_panel(cx)))
+            .when((saved || self.environment.is_some()) && configured, |d| {
+                d.child(self.accounts_panel(cx))
+            })
             .when(self.watcher_unconfigured(cx), |d| {
                 d.child(ui::notice(
                     "The watcher has no configuration yet. Write its first one, with its Telegram chat, as galata-watcher's README shows.",
@@ -1414,7 +1435,11 @@ impl Render for Settings {
                         .child(self.trading_panel(cx))
                         .child(self.quick_panel(cx))
                         .child(self.watcher_panel(cx))
-                        .child(self.markets_panel(cx)),
+                        // An open environment is the galata-markets: there
+                        // is none to connect.
+                        .when(self.environment.is_none(), |d| {
+                            d.child(self.markets_panel(cx))
+                        }),
                 ),
             )
             .test_support()
