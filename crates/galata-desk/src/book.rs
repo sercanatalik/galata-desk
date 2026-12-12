@@ -33,8 +33,11 @@ use crate::ui;
 
 mod actions;
 mod cancel_many;
+mod close;
 #[cfg(test)]
 pub use actions::Actor;
+#[cfg(test)]
+pub use close::{Closer, Facts};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -160,9 +163,17 @@ impl Book {
                 Col::number("Liq. price", 110.).sortable(),
                 Col::number("Margin", 170.).sortable(),
                 Col::number("Funding", 110.).sortable(),
+                // Close at a limit, close at market.
+                Col::number("Close", 150.).pinned(),
             ],
             "No open positions",
-        );
+        )
+        .on_press({
+            let this = cx.weak_entity();
+            std::rc::Rc::new(move |id, key, window, cx| {
+                let _ = this.update(cx, |this, cx| this.press_position(id, key, window, cx));
+            })
+        });
         let orders = Grid::new(
             vec![
                 Col::text("Account", 190.),
@@ -248,18 +259,45 @@ impl Book {
         let _ = (&self.client, &cx);
     }
 
+    /// Draw the positions again: after a read, and when what is in progress
+    /// changes.
+    fn rebuild_positions(&mut self, cx: &mut Context<Self>) {
+        let Some(holdings) = &self.snapshot.holdings.data else {
+            return;
+        };
+        let rows = holdings
+            .positions
+            .iter()
+            .map(|p| {
+                let mut cells = position_cells(p);
+                cells.push(self.close_buttons(p));
+                cells
+            })
+            .collect();
+        let keys = holdings
+            .positions
+            .iter()
+            .map(|p| {
+                let mut keys = position_sort_keys(p);
+                keys.push(Key::Missing);
+                keys
+            })
+            .collect();
+        self.positions.update(cx, |t, cx| {
+            t.delegate_mut().set_keyed_rows(rows, keys);
+            t.refresh(cx);
+        });
+    }
+
     /// What a read returned.
     pub fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         let holdings_changed = snapshot.holdings.data != self.snapshot.holdings.data;
         let orders_changed = snapshot.orders.data != self.snapshot.orders.data;
         self.snapshot = snapshot;
+        if holdings_changed {
+            self.rebuild_positions(cx);
+        }
         if holdings_changed && let Some(holdings) = &self.snapshot.holdings.data {
-            let rows = holdings.positions.iter().map(position_cells).collect();
-            let keys = holdings.positions.iter().map(position_sort_keys).collect();
-            self.positions.update(cx, |t, cx| {
-                t.delegate_mut().set_keyed_rows(rows, keys);
-                t.refresh(cx);
-            });
             let rows = holdings
                 .balances
                 .iter()
@@ -807,9 +845,13 @@ impl Book {
                     .flex_shrink_0()
                     .child(tabs)
                     .child(div().flex_1())
+                    .children((self.tab == Tab::Positions).then(|| self.close_all_button(cx)))
                     .children((self.tab == Tab::Orders).then(|| self.cancel_many_button(cx))),
             )
-            .children(self.order_report().filter(|_| self.tab == Tab::Orders))
+            .children(
+                self.order_report()
+                    .filter(|_| matches!(self.tab, Tab::Orders | Tab::Positions)),
+            )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -862,6 +904,7 @@ impl Render for Book {
             .children(
                 self.order_dialog(cx)
                     .or_else(|| self.many_dialog(cx))
+                    .or_else(|| self.close_dialog(cx))
                     .map(|dialog| gpui_kit::deferred(dialog).with_priority(3)),
             )
             .test_support()

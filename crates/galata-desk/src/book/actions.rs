@@ -77,6 +77,13 @@ pub(super) struct Acts {
     /// How many times the lists were asked for again after an action.
     pub(super) reloads: usize,
     pub(super) _read: Option<Task<()>>,
+    /// The open close form or Close all confirmation.
+    pub(super) closing: Option<super::close::Closing>,
+    /// The positions a close was sent for and not yet answered.
+    pub(super) pending_close: Vec<u64>,
+    /// What stands in for galata-markets when a test closes.
+    pub(super) closer: Option<super::close::Closer>,
+    pub(super) close_read: Option<Task<()>>,
     /// The confirmation of a cancel of several orders.
     pub(super) many: Option<super::cancel_many::Many>,
     /// The orders a cancel of several was sent for and not yet answered.
@@ -127,7 +134,9 @@ impl Book {
 
     /// An action was sent and is not yet answered: no other can start.
     pub(super) fn acting(&self) -> bool {
-        self.acts.pending.is_some() || !self.acts.pending_many.is_empty()
+        self.acts.pending.is_some()
+            || !self.acts.pending_many.is_empty()
+            || !self.acts.pending_close.is_empty()
     }
 
     /// The open environment, as a confirmation names it.
@@ -234,6 +243,8 @@ impl Book {
             return;
         }
         self.acts.report = None;
+        self.acts.many = None;
+        self.acts.closing = None;
         self.acts.dialog = Some(match id {
             "amend-order" if !waits(&order) => {
                 let mut typing = Vec::new();

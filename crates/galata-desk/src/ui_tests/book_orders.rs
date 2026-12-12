@@ -22,7 +22,7 @@ use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 
 use crate::book::{Actor, Book, Tab};
 
-fn d(text: &str) -> Decimal {
+pub(super) fn d(text: &str) -> Decimal {
     text.parse().unwrap()
 }
 
@@ -84,7 +84,7 @@ fn own() -> Vec<OpenOrder> {
 /// What stands in for galata-markets: every change sent, and the answers
 /// to give in turn (done where none is staged).
 #[derive(Default)]
-struct Staged {
+pub(super) struct Staged {
     sent: RefCell<Vec<Change>>,
     answers: RefCell<VecDeque<Acted>>,
 }
@@ -118,7 +118,11 @@ fn open(cx: &mut TestAppContext) -> Opened {
 
 /// Production open on its Orders tab, listing `listed`, of which the
 /// execution route lists `mine` as the desk's own.
-fn open_listing(cx: &mut TestAppContext, listed: Vec<OrderRow>, mine: Vec<OpenOrder>) -> Opened {
+pub(super) fn open_listing(
+    cx: &mut TestAppContext,
+    listed: Vec<OrderRow>,
+    mine: Vec<OpenOrder>,
+) -> Opened {
     let (window, desk, dir) = super::environment::open(cx, false);
     super::environment::list(cx, &desk);
     cx.update_window(window.into(), |_, window, cx| {
@@ -175,7 +179,7 @@ fn press(
     .unwrap();
 }
 
-fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+pub(super) fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(id, cx);

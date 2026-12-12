@@ -4827,6 +4827,7 @@ mod algos;
 mod book;
 mod book_funding;
 mod book_orders;
+mod book_positions;
 mod choosing;
 mod environment;
 mod markets_through;
