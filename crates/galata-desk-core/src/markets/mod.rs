@@ -582,6 +582,22 @@ impl Client {
         self.ask(Method::GET, path, None).await
     }
 
+    /// One request sent and its answer handed back whatever its status,
+    /// for what galata-markets forwards to another service. Sent once.
+    pub(crate) async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<reqwest::Response, MarketsError> {
+        let mut request = self.http.request(method, self.url.route(path));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        // The library's error names the URL; it is dropped here.
+        request.send().await.map_err(|_| MarketsError::Unreachable)
+    }
+
     /// One request answered as JSON, for the requests the sections' own
     /// modules make through this client.
     pub(crate) async fn json(

@@ -3,6 +3,7 @@
 //!
 //! This crate links no UI toolkit, so all of it is tested with `cargo test`.
 
+pub mod algos;
 pub mod api_key;
 pub mod connect;
 pub mod discovery;
@@ -18,6 +19,7 @@ pub mod network;
 pub mod paper;
 pub mod risk;
 pub mod secrets;
+pub mod squawk;
 #[cfg(feature = "stand-in")]
 pub mod standin;
 pub mod store;
@@ -25,5 +27,6 @@ pub mod tailscale;
 pub mod trade;
 pub mod tuning;
 pub mod venue;
+pub mod voice;
 pub mod watcher;
 pub use rust_decimal;
