@@ -9,6 +9,7 @@ mod desk;
 mod dialog;
 mod environment;
 mod funding;
+mod funding_plot;
 mod grid;
 mod history;
 mod level_form;

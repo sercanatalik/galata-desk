@@ -311,6 +311,10 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
         ("GET", ["v1", "prices"]) => said(200, prices(&query)),
         ("GET", ["v1", "candles"]) => said(200, candles(&query)),
         ("GET", ["v1", "instruments"]) => said(200, instruments(&query)),
+        ("GET", ["v1", "tape", "funding"]) => match tape_funding(&query) {
+            Ok(answer) => said(200, answer),
+            Err(why) => refuse(422, &why),
+        },
         ("GET", ["v1", "venues"]) => said(
             200,
             json!({"venues": [{"venue": "hyperliquid", "dexes": ["main"],
@@ -651,6 +655,61 @@ fn candles(query: &BTreeMap<String, String>) -> Value {
            "period": query.get("period"), "bound": 9, "unsourced": [],
            "bars": [bar(from, "100000", "100500", false),
                     bar(from + 60_000_000, "100500", "100250", true)]})
+}
+
+/// Where the stand-in's funding tape begins: 2026-11-25 00:00 UTC. It
+/// holds a row for BTC at every hour from then on, and none for any other
+/// instrument.
+pub const FUNDING_TAPE_STARTS_MICROS: i64 = 1_795_564_800_000_000;
+
+/// The rate the stand-in's funding tape states for BTC at an hour, counted
+/// from where the tape begins: every sixth hour shorts pay.
+pub fn funding_tape_rate(hour: i64) -> &'static str {
+    if hour % 6 == 5 { "-0.00002" } else { "0.00001" }
+}
+
+/// `/v1/tape/funding` as JSON, with galata-markets' own refusals.
+fn tape_funding(query: &BTreeMap<String, String>) -> Result<Value, String> {
+    const HOUR: i64 = 3_600_000_000;
+    if query.get("format").map(String::as_str) != Some("json") {
+        return Err("the stand-in serves the tape as JSON only".into());
+    }
+    let number = |name: &str| {
+        query
+            .get(name)
+            .and_then(|n| n.parse::<i64>().ok())
+            .ok_or_else(|| format!("name {name}, in microseconds"))
+    };
+    let (from, to) = (number("from")?, number("to")?);
+    if to <= from {
+        return Err(format!(
+            "the window [{from}, {to}) runs backwards or is empty"
+        ));
+    }
+    if to - from > 31 * 24 * HOUR {
+        return Err(
+            "the window is longer than the 31-day limit for funding; ask again in parts".into(),
+        );
+    }
+    let (venue, ticker) = (query.get("venue"), query.get("ticker"));
+    let mut rows = Vec::new();
+    if ticker.map(String::as_str) == Some("BTC") {
+        let first = (from.max(FUNDING_TAPE_STARTS_MICROS) - FUNDING_TAPE_STARTS_MICROS + HOUR - 1)
+            .div_euclid(HOUR);
+        for hour in first.. {
+            let at = FUNDING_TAPE_STARTS_MICROS + hour * HOUR;
+            if at >= to {
+                break;
+            }
+            rows.push(json!({
+                "venue": venue, "ticker": ticker, "at_micros": at, "recv_micros": at + 250_000,
+                "rate": funding_tape_rate(hour), "next_micros": at + HOUR, "premium": "0.0001"}));
+        }
+    }
+    Ok(
+        json!({"kind": "funding", "venue": venue, "ticker": ticker, "from": from, "to": to,
+              "bound": 9, "rows": rows}),
+    )
 }
 
 fn instruments(query: &BTreeMap<String, String>) -> Value {

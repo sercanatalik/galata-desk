@@ -197,6 +197,18 @@ pub struct Instrument {
     pub reference: Option<Value>,
 }
 
+/// One instrument's funding rows from the tape, over a window.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FundingTape {
+    /// Where the tape ends for the venue; `None` where it holds none of it.
+    #[serde(default)]
+    pub bound: Option<u64>,
+    /// Oldest first, in the tape's own columns: `at_micros`, `rate` as an
+    /// exact decimal string, `next_micros`, `premium`.
+    #[serde(default)]
+    pub rows: Vec<Value>,
+}
+
 impl Client {
     /// `GET /v1/accounts`: every account held, real and paper.
     pub async fn accounts(&self) -> Result<Vec<Account>, MarketsError> {
@@ -258,6 +270,23 @@ impl Client {
     ) -> Result<Candles, MarketsError> {
         self.get(&format!(
             "/v1/candles?venue={venue}&ticker={ticker}&period={period}\
+             &from={from_micros}&to={to_micros}&format=json"
+        ))
+        .await
+    }
+
+    /// `GET /v1/tape/funding?format=json`: an instrument's funding rows
+    /// over `[from, to)` of venue time, in microseconds. More than 31 days
+    /// is refused, never cut short.
+    pub async fn funding_tape(
+        &self,
+        venue: &str,
+        ticker: &str,
+        from_micros: i64,
+        to_micros: i64,
+    ) -> Result<FundingTape, MarketsError> {
+        self.get(&format!(
+            "/v1/tape/funding?venue={venue}&ticker={ticker}\
              &from={from_micros}&to={to_micros}&format=json"
         ))
         .await

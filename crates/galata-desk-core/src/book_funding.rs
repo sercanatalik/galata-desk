@@ -8,9 +8,13 @@
 //! left out of the totals by name, never counted as paying nothing.
 
 use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr;
 
 use rust_decimal::Decimal;
+use serde_json::Value;
 
+use crate::funding::history::{HOUR_MS, History, Resolution, hour_of};
+use crate::markets::{Client, MarketsError};
 use crate::model::{AccountRef, PositionRow};
 use crate::records::Payment;
 
@@ -193,6 +197,81 @@ pub fn csv(rows: &[MarketPayments]) -> String {
     out
 }
 
+/// The longest window the tape is asked for at once: within the 31 days
+/// galata-markets answers for.
+const TAPE_PART_MICROS: i64 = 30 * 24 * 3_600_000_000;
+
+/// The tape's funding rows as times, in milliseconds, and rates, oldest
+/// first. A row with no venue time or no rate is left out: it cannot be
+/// placed in an hour.
+pub fn tape_rates(rows: &[Value]) -> Vec<(u64, Decimal)> {
+    let mut rates: Vec<(u64, Decimal)> = rows
+        .iter()
+        .filter_map(|row| {
+            let at = u64::try_from(row["at_micros"].as_i64()?).ok()? / 1_000;
+            let rate = match &row["rate"] {
+                Value::String(s) => Decimal::from_str(s).ok()?,
+                Value::Number(n) => Decimal::from_str(&n.to_string()).ok()?,
+                _ => return None,
+            };
+            Some((at, rate))
+        })
+        .collect();
+    // Stable: rows of one moment keep the order the tape gave them.
+    rates.sort_by_key(|(at, _)| *at);
+    rates
+}
+
+/// A market's funding rate over time, as the tape holds it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RateHistory {
+    /// One rate per hour: the newest the tape states within the hour. An
+    /// hour the tape holds nothing for has none.
+    pub history: History,
+    /// The hour the window read ends at: the hour of the read.
+    pub latest_ms: u64,
+}
+
+impl RateHistory {
+    /// How many whole hours the tape's newest rate is behind the read;
+    /// `None` with no rate at all.
+    pub fn hours_behind(&self) -> Option<u64> {
+        let last = self.history.last_ms()?;
+        Some(self.latest_ms.saturating_sub(last) / HOUR_MS)
+    }
+}
+
+/// Read the window `resolution` shows, ending now, from the funding tape of
+/// the environment's galata-markets, asked in parts it answers for. A part
+/// that could not be read fails the whole read: a chart never stands on a
+/// window with a hole it does not know of.
+pub async fn rate_history(
+    client: &Client,
+    venue: &str,
+    ticker: &str,
+    resolution: Resolution,
+    now_micros: i64,
+) -> Result<RateHistory, MarketsError> {
+    let latest_ms = hour_of(u64::try_from(now_micros).unwrap_or_default() / 1_000);
+    let from_ms = latest_ms.saturating_sub((resolution.window_hours() - 1) * HOUR_MS);
+    // The end is exclusive, and a row stamped this moment is part of it.
+    let to = now_micros.saturating_add(1);
+    let mut from = from_ms as i64 * 1_000;
+    let mut rows = Vec::new();
+    while from < to {
+        let part_to = from.saturating_add(TAPE_PART_MICROS).min(to);
+        let read = client.funding_tape(venue, ticker, from, part_to).await?;
+        rows.extend(tape_rates(&read.rows));
+        from = part_to;
+    }
+    rows.sort_by_key(|(at, _)| *at);
+    let mut history = History::default();
+    // Oldest first, so the newest row of an hour is the one that stays. A
+    // first row later than the hour asked from says the tape begins there.
+    history.merge_page(from_ms, rows);
+    Ok(RateHistory { history, latest_ms })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +344,29 @@ mod tests {
         assert_eq!(s.per_hour, None, "not a zero flow");
         assert_eq!(s.without_rate, ["venue-a/one TKNA"]);
         assert_eq!(s.since_open, dec("1.5"));
+    }
+
+    #[test]
+    fn the_newest_rate_of_an_hour_is_the_hours_and_a_row_without_a_time_is_left_out() {
+        use serde_json::json;
+        let hour = 3_600_000_000_i64;
+        let rates = tape_rates(&[
+            json!({"at_micros": 2 * hour + 5, "rate": "0.00003"}),
+            json!({"at_micros": hour, "rate": "0.00001"}),
+            json!({"at_micros": null, "rate": "0.5"}),
+            json!({"at_micros": hour + 10, "rate": "0.00002"}),
+            json!({"at_micros": 3 * hour, "rate": null}),
+        ]);
+        assert_eq!(rates.len(), 3);
+        let mut history = History::default();
+        history.merge_page(HOUR_MS, rates);
+        let shown = history.window(Resolution::Hour);
+        let said: Vec<(u64, Decimal)> = shown.buckets.iter().map(|b| (b.end_ms, b.rate)).collect();
+        assert_eq!(
+            said,
+            [(HOUR_MS, dec("0.00002")), (2 * HOUR_MS, dec("0.00003"))]
+        );
+        assert_eq!(history.missing_hours(&shown), 0);
     }
 
     #[test]

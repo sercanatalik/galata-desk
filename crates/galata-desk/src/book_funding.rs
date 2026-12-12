@@ -7,12 +7,18 @@
 //! the environment's galata-markets. A rate is the one its Markets section
 //! holds for a watched market; no venue is asked. A position in a market
 //! that is not watched says its rate is unknown.
+//!
+//! Under the positions, the chosen market's funding rate over time, from
+//! the funding tape galata-markets serves: one of the markets the book
+//! holds or a rate is known for. The tape holds what was captured, so the
+//! chart says where it begins, where it stopped and which hours it lacks.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use galata_desk_core::book_funding::{self, MarketPayments, Rates, Row};
+use galata_desk_core::book_funding::{self, MarketPayments, RateHistory, Rates, Row};
 use galata_desk_core::format as f;
+use galata_desk_core::funding::history::{self, Held, Resolution};
 use galata_desk_core::markets::Client;
 use galata_desk_core::model::{AccountRef, PositionRow};
 #[cfg(not(test))]
@@ -25,10 +31,13 @@ use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::v_flex;
 use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, SharedString, Task, TestSupportExt, Window, div, px};
+use gpui_kit::{
+    AnyElement, Context, Entity, Hsla, SharedString, Task, TestSupportExt, Window, div, px,
+};
 
 #[cfg(not(test))]
 use crate::Core;
+use crate::funding_plot::{CHART_BODY, date_label, plot};
 use crate::grid::{Cell, Col, Grid, Tone};
 use crate::theme::{MONO, Palette};
 use crate::ui;
@@ -51,6 +60,34 @@ pub struct Drawn {
     pub payments: &'static str,
     /// What the last export did.
     pub exported: Option<String>,
+    /// The markets whose rate can be charted, as `venue market`.
+    pub chart_markets: Vec<String>,
+    /// The market charted, as `venue market`; empty with none.
+    pub chart_market: String,
+    /// The chart panel: `none` with no panel, else `loading`, `failed`,
+    /// `empty`, `short`, `chart` or `young`.
+    pub chart: &'static str,
+    /// The line beside the chart's market.
+    pub chart_note: String,
+    /// What the panel says in place of a chart, when it has none.
+    pub chart_says: String,
+    /// What the chart says of the tape it stands on, each on its own line.
+    pub chart_notes: Vec<String>,
+    /// The figures above the chart, as `name: value`.
+    pub chart_figures: Vec<String>,
+    /// How many buckets the chart draws.
+    pub chart_points: usize,
+}
+
+/// A market: its venue, and the venue's name for it (`BTC`, `dex:NAME`).
+pub type Market = (String, String);
+
+/// What a read of a market's funding rate over time returned, and what it
+/// was read for.
+struct Charted {
+    market: Market,
+    resolution: Resolution,
+    read: Result<RateHistory, String>,
 }
 
 pub struct BookFunding {
@@ -71,6 +108,13 @@ pub struct BookFunding {
     payments: Entity<TableState<Grid>>,
     exported: Option<(String, bool)>,
     _read: Task<()>,
+    /// The market whose funding rate is charted.
+    chosen: Option<Market>,
+    resolution: Resolution,
+    /// The last read for the chart; it may be of a market or a resolution
+    /// since left, and is then not drawn.
+    charted: Option<Charted>,
+    _chart: Task<()>,
     drawn: RefCell<Drawn>,
 }
 
@@ -108,6 +152,23 @@ fn flow(value: Option<Decimal>) -> Cell {
 
 fn account(account: &Option<AccountRef>) -> Cell {
     Cell::muted(account.as_ref().map(AccountRef::label).unwrap_or_default())
+}
+
+fn colour(value: Decimal) -> Hsla {
+    match value {
+        v if v.is_zero() => Palette::text(),
+        v if v.is_sign_negative() => Palette::loss(),
+        _ => Palette::gain(),
+    }
+}
+
+/// One bucket, in words: `hour`, `8-hour period`, `day`.
+fn bucket_word(resolution: Resolution) -> &'static str {
+    match resolution {
+        Resolution::Hour => "hour",
+        Resolution::EightHours => "8-hour period",
+        Resolution::Day => "day",
+    }
 }
 
 fn position_cells(row: &Row) -> Vec<Cell> {
@@ -173,10 +234,151 @@ impl BookFunding {
             payments: table(payments, window, cx),
             exported: None,
             _read: Task::ready(()),
+            chosen: None,
+            resolution: Resolution::Hour,
+            charted: None,
+            _chart: Task::ready(()),
             drawn: RefCell::default(),
         };
         this.start(cx);
         this
+    }
+
+    /// The markets whose rate can be charted: those the book holds, in the
+    /// order of its rows, then those a rate is known for.
+    fn offered(&self) -> Vec<Market> {
+        let mut offered: Vec<Market> = Vec::new();
+        let held = self.held.as_deref().unwrap_or_default();
+        for row in book_funding::rows(held, &self.rates) {
+            if let Some(account) = &row.account {
+                let market = (account.venue.clone(), row.market);
+                if !offered.contains(&market) {
+                    offered.push(market);
+                }
+            }
+        }
+        let mut watched: Vec<&Market> = self.rates.keys().collect();
+        watched.sort();
+        for market in watched {
+            if !offered.contains(market) {
+                offered.push(market.clone());
+            }
+        }
+        offered
+    }
+
+    /// Keep one market chosen while any is offered: the first, unless the
+    /// chosen one is still among them.
+    fn keep_a_market_chosen(&mut self, cx: &mut Context<Self>) {
+        let offered = self.offered();
+        if self.chosen.as_ref().is_some_and(|m| offered.contains(m)) {
+            return;
+        }
+        let first = offered.into_iter().next();
+        if self.chosen != first {
+            self.chosen = first;
+            self.start_chart(cx);
+        }
+    }
+
+    /// Chart this market's funding rate from now on.
+    pub fn choose(&mut self, market: Market, cx: &mut Context<Self>) {
+        if self.chosen.as_ref() != Some(&market) && self.offered().contains(&market) {
+            self.chosen = Some(market);
+            self.start_chart(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_resolution(&mut self, resolution: Resolution, cx: &mut Context<Self>) {
+        if resolution != self.resolution {
+            self.resolution = resolution;
+            self.start_chart(cx);
+            cx.notify();
+        }
+    }
+
+    /// Read the chosen market's window from the tape now and again every
+    /// few minutes. The headless tests hand the view what was read.
+    fn start_chart(&mut self, cx: &mut Context<Self>) {
+        self._chart = Task::ready(());
+        #[cfg(not(test))]
+        if let (Some(client), Some(market)) = (self.client.clone(), self.chosen.clone()) {
+            let runtime = Core::get(cx).runtime.clone();
+            let resolution = self.resolution;
+            self._chart = cx.spawn(async move |this, cx| {
+                loop {
+                    let (client, asked) = (client.clone(), market.clone());
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_micros() as i64);
+                    let read = runtime
+                        .spawn(async move {
+                            book_funding::rate_history(&client, &asked.0, &asked.1, resolution, now)
+                                .await
+                        })
+                        .await;
+                    let Ok(read) = read else {
+                        break;
+                    };
+                    let market = market.clone();
+                    let taken = this.update(cx, |this: &mut Self, cx| {
+                        this.set_rate_history(
+                            market,
+                            resolution,
+                            read.map_err(|e| e.to_string()),
+                            cx,
+                        );
+                    });
+                    if taken.is_err() {
+                        break;
+                    }
+                    cx.background_executor().timer(EVERY).await;
+                }
+            });
+        }
+        #[cfg(test)]
+        let _ = &cx;
+    }
+
+    /// What a read of a market's funding rate over time returned. A read
+    /// that failed is said in place of the chart until the next one.
+    pub fn set_rate_history(
+        &mut self,
+        market: Market,
+        resolution: Resolution,
+        read: Result<RateHistory, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.charted = Some(Charted {
+            market,
+            resolution,
+            read,
+        });
+        cx.notify();
+    }
+
+    /// Which side of the chosen market the book is on, over every account,
+    /// and the value it holds there; `None` where it holds none or is flat.
+    fn held_in(&self, market: &Market) -> Option<(Held, Decimal)> {
+        let net: Decimal = book_funding::rows(self.held.as_deref()?, &self.rates)
+            .iter()
+            .filter(|row| {
+                row.market == market.1 && row.account.as_ref().is_some_and(|a| a.venue == market.0)
+            })
+            .map(|row| {
+                if row.size.is_sign_negative() {
+                    -row.value.abs()
+                } else {
+                    row.value.abs()
+                }
+            })
+            .sum();
+        match net {
+            n if n.is_zero() => None,
+            n if n.is_sign_negative() => Some((Held::Short, n.abs())),
+            n => Some((Held::Long, n)),
+        }
     }
 
     /// Read the period's payments now and again every few minutes. The
@@ -248,6 +450,7 @@ impl BookFunding {
         self.held = Some(held);
         self.real_accounts = Some(real_accounts);
         self.redraw_positions(cx);
+        self.keep_a_market_chosen(cx);
     }
 
     /// The hourly rates now known, by venue and market.
@@ -255,6 +458,7 @@ impl BookFunding {
         if rates != self.rates {
             self.rates = rates;
             self.redraw_positions(cx);
+            self.keep_a_market_chosen(cx);
         }
     }
 
@@ -400,7 +604,302 @@ impl BookFunding {
                 unread.problem
             ));
         }
+        self.describe_chart(&mut drawn);
         drawn
+    }
+
+    /// The chosen market, and the read of its window where one is held.
+    fn charted_now(&self) -> Option<(&Market, Option<&Result<RateHistory, String>>)> {
+        let market = self.chosen.as_ref()?;
+        let read = self
+            .charted
+            .as_ref()
+            .filter(|c| &c.market == market && c.resolution == self.resolution)
+            .map(|c| &c.read);
+        Some((market, read))
+    }
+
+    /// The chart panel's state and words, into `drawn`.
+    fn describe_chart(&self, drawn: &mut Drawn) {
+        drawn.chart_markets = self
+            .offered()
+            .iter()
+            .map(|(venue, market)| format!("{venue} {market}"))
+            .collect();
+        let Some((market, read)) = self.charted_now() else {
+            drawn.chart = "none";
+            return;
+        };
+        let (resolution, name) = (self.resolution, &market.1);
+        let window = resolution.window_words().to_lowercase();
+        drawn.chart_market = format!("{} {name}", market.0);
+        let held = self.held_in(market);
+        let side_words = match held {
+            Some((Held::Long, _)) => "the book is long",
+            Some((Held::Short, _)) => "the book is short",
+            None => "no position",
+        };
+        drawn.chart_note = format!("{} \u{b7} {side_words}", resolution.window_words());
+        let read = match read {
+            None => {
+                drawn.chart = "loading";
+                drawn.chart_says = format!("Reading the {window} of funding for {name}");
+                return;
+            }
+            Some(Err(why)) => {
+                drawn.chart = "failed";
+                drawn.chart_says = format!(
+                    "The funding rate history for {name} could not be read: {why} \
+                     The rates and flows above are not affected."
+                );
+                return;
+            }
+            Some(Ok(read)) => read,
+        };
+        let shown = read.history.window(resolution);
+        let Some(summary) = shown.summary() else {
+            // Not read is not none charged: no flat line stands in for it.
+            if read.history.is_empty() {
+                drawn.chart = "empty";
+                drawn.chart_says = format!(
+                    "The tape of this environment holds no funding rate for {name} over the \
+                     {window}."
+                );
+            } else {
+                drawn.chart = "short";
+                drawn.chart_says = format!(
+                    "The tape holds less than one whole {} of funding for {name}: it begins {}.",
+                    bucket_word(resolution),
+                    date_label(read.history.first_ms().unwrap_or_default(), true)
+                );
+            }
+            return;
+        };
+        let starts = read
+            .history
+            .starts_ms()
+            .filter(|_| shown.buckets.len() < resolution.buckets());
+        drawn.chart = if starts.is_some() { "young" } else { "chart" };
+        if let Some(at) = starts {
+            drawn.chart_notes.push(format!(
+                "The tape holds funding for {name} from {}; nothing earlier is drawn.",
+                date_label(at, true)
+            ));
+        }
+        let missing = read.history.missing_hours(&shown);
+        if missing > 0 {
+            drawn.chart_notes.push(format!(
+                "{missing} of the hours drawn have no rate on the tape and count as nothing \
+                 in the figures."
+            ));
+        }
+        // An hour can pass before its rate is written.
+        if read.hours_behind().is_some_and(|hours| hours >= 2) {
+            drawn.chart_notes.push(format!(
+                "The newest rate on the tape is from {}: the chart ends there.",
+                date_label(read.history.last_ms().unwrap_or_default(), true)
+            ));
+        }
+        drawn.chart_figures = vec![
+            format!(
+                "Average: {} {}",
+                f::pct_signed(summary.average, 4),
+                resolution.bucket_words()
+            ),
+            format!(
+                "Yearly at that average: {}",
+                f::pct_signed(summary.yearly, 1)
+            ),
+            format!(
+                "Positive: {} of {} {}",
+                summary.positive,
+                summary.buckets,
+                resolution.bucket_noun()
+            ),
+            format!("Cumulative: {}", f::pct_signed(summary.cumulative, 2)),
+        ];
+        if let Some((side, value)) = held {
+            let amount = history::what_if(side, value, summary.cumulative);
+            drawn.chart_figures.push(format!(
+                "A {} of today's size would have {}: {}",
+                match side {
+                    Held::Long => "long",
+                    Held::Short => "short",
+                },
+                if amount < Decimal::ZERO {
+                    "paid"
+                } else {
+                    "received"
+                },
+                f::usd_signed(amount)
+            ));
+        }
+        drawn.chart_points = shown.buckets.len();
+    }
+
+    /// The chosen market's funding rate over time.
+    fn chart_panel(&self, drawn: &Drawn, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (market, read) = self.charted_now()?;
+        let offered = self.offered();
+        let markets = TabBar::new("funding-chart-market")
+            .segmented()
+            .xsmall()
+            .selected_index(offered.iter().position(|m| m == market).unwrap_or(0))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                if let Some(market) = this.offered().get(*ix).cloned() {
+                    this.choose(market, cx);
+                }
+            }))
+            .children(
+                offered
+                    .iter()
+                    .map(|(_, name)| SharedString::from(name.clone())),
+            );
+        let resolution = TabBar::new("funding-chart-resolution")
+            .segmented()
+            .xsmall()
+            .selected_index(
+                Resolution::ALL
+                    .iter()
+                    .position(|r| *r == self.resolution)
+                    .unwrap_or(0),
+            )
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                this.set_resolution(Resolution::ALL[*ix], cx);
+            }))
+            .children(Resolution::ALL.map(Resolution::label));
+        let heading = h_flex()
+            .gap_3()
+            .items_center()
+            .child(ui::heading("FUNDING RATE OVER TIME"))
+            .child(markets)
+            .child(ui::label(drawn.chart_note.clone()))
+            .child(div().flex_1())
+            .child(resolution);
+        let says = SharedString::from(drawn.chart_says.clone());
+        let body: AnyElement = match drawn.chart {
+            "loading" => v_flex()
+                .id("funding-chart-loading")
+                .h(px(CHART_BODY))
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .bg(Palette::raise())
+                .text_size(px(12.5))
+                .text_color(Palette::muted())
+                .child(says)
+                .test_support()
+                .into_any_element(),
+            "failed" => v_flex()
+                .id("funding-chart-failed")
+                .h(px(CHART_BODY))
+                .gap_2()
+                .child(ui::notice(says))
+                // Where the chart will be.
+                .child(
+                    div()
+                        .flex_1()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(Palette::line()),
+                )
+                .test_support()
+                .into_any_element(),
+            "empty" | "short" => v_flex()
+                .id("funding-chart-empty")
+                .h(px(CHART_BODY))
+                .items_center()
+                .justify_center()
+                .text_size(px(12.5))
+                .text_color(Palette::muted())
+                .child(says)
+                .test_support()
+                .into_any_element(),
+            _ => {
+                let shown = match read {
+                    Some(Ok(read)) => read.history.window(self.resolution),
+                    _ => return None,
+                };
+                let held = self.held_in(market).map(|(side, _)| side);
+                let figures = drawn.chart_figures.iter().map(|figure| {
+                    let (name, value) = figure.rsplit_once(": ").unwrap_or((figure, ""));
+                    // Only what the book would have been paid is a gain or a loss.
+                    let tint = if name.starts_with("A ") {
+                        colour(if value.starts_with('-') {
+                            -Decimal::ONE
+                        } else {
+                            Decimal::ONE
+                        })
+                    } else {
+                        Palette::text()
+                    };
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_color(Palette::muted())
+                                .child(SharedString::from(name.to_string())),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO)
+                                .text_color(tint)
+                                .child(SharedString::from(value.to_string())),
+                        )
+                });
+                let legend = match held {
+                    Some(side) => format!(
+                        "Rate {} \u{b7} blue where the book's {} received funding, orange where \
+                         it paid \u{b7} the other line is the cumulative rate (right axis)",
+                        self.resolution.bucket_words(),
+                        match side {
+                            Held::Long => "long",
+                            Held::Short => "short",
+                        }
+                    ),
+                    None => format!(
+                        "Rate {} \u{b7} above zero longs pay shorts, below zero shorts pay longs \
+                         \u{b7} the other line is the cumulative rate (right axis)",
+                        self.resolution.bucket_words()
+                    ),
+                };
+                v_flex()
+                    .id("funding-chart-plot")
+                    .gap(px(8.))
+                    .children(drawn.chart_notes.iter().enumerate().map(|(ix, note)| {
+                        div()
+                            .id(SharedString::from(format!("funding-chart-note-{ix}")))
+                            .child(ui::notice(SharedString::from(note.clone())))
+                            .test_support()
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_x(px(26.))
+                            .gap_y(px(4.))
+                            .text_size(px(12.5))
+                            .children(figures),
+                    )
+                    .child(ui::label(legend))
+                    .child(plot(&shown, held))
+                    .test_support()
+                    .into_any_element()
+            }
+        };
+        Some(
+            ui::panel()
+                .id("funding-chart")
+                .flex_shrink_0()
+                .px_4()
+                .pt_3()
+                .pb(px(14.))
+                .gap(px(10.))
+                .child(heading)
+                .child(body)
+                .test_support()
+                .into_any_element(),
+        )
     }
 
     /// The payments by market as CSV, and a name for the file.
@@ -562,6 +1061,7 @@ impl BookFunding {
                     ),
                 ),
             )
+            .children(self.chart_panel(drawn, cx))
             .children(exported)
             .child(
                 ui::panel()
@@ -668,6 +1168,16 @@ impl BookFunding {
             cx,
         );
         let now = chrono::Local::now().timestamp_micros();
+        let end_ms = (now / 1_000) as u64;
+        self.set_rate_history(
+            ("venue-a".into(), "TKNA".into()),
+            Resolution::Hour,
+            Ok(RateHistory {
+                history: crate::funding::sample::history(end_ms, 24 * 30, false),
+                latest_ms: history::hour_of(end_ms),
+            }),
+            cx,
+        );
         let payment = |alias: &str, market: &str, usdc: &str| Payment {
             account: AccountRef::new("venue-a", alias),
             at_micros: now,
