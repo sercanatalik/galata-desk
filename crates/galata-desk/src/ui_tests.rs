@@ -1663,11 +1663,11 @@ fn priced(coin: &str, last: &str, funding: &str) -> Tile {
         live: Some(Live {
             last: px,
             mark: px,
-            oracle: px,
+            oracle: Some(px),
             premium: None,
-            funding: funding.parse().unwrap(),
-            volume_usd: Decimal::ZERO,
-            open_interest_usd: Decimal::ZERO,
+            funding: Some(funding.parse().unwrap()),
+            volume_usd: Some(Decimal::ZERO),
+            open_interest_usd: Some(Decimal::ZERO),
         }),
         stats: Some(Stats {
             start: Decimal::from(100),
@@ -4824,6 +4824,7 @@ mod algos;
 mod book;
 mod choosing;
 mod environment;
+mod markets_through;
 mod option_workspace;
 mod paper;
 mod real_strategies;

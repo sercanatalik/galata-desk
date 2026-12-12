@@ -25,15 +25,19 @@ pub struct Live {
     /// The mid price, or the mark where the venue reports no mid.
     pub last: Decimal,
     pub mark: Decimal,
-    pub oracle: Decimal,
+    /// `None` where it is not known: galata-markets states it only once
+    /// its stream has said it.
+    pub oracle: Option<Decimal>,
     /// Mark over oracle, as a fraction.
     pub premium: Option<Decimal>,
-    /// The hourly funding rate, as a fraction.
-    pub funding: Decimal,
-    /// 24-hour volume in USD.
-    pub volume_usd: Decimal,
+    /// The hourly funding rate, as a fraction. `None` where it is not known
+    /// yet: unknown, never zero.
+    pub funding: Option<Decimal>,
+    /// 24-hour volume in USD. `None` through galata-markets, whose capture
+    /// does not read it.
+    pub volume_usd: Option<Decimal>,
     /// Open interest in USD: the venue's figure in the asset, at the mark.
-    pub open_interest_usd: Decimal,
+    pub open_interest_usd: Option<Decimal>,
 }
 
 impl From<&AssetCtx> for Live {
@@ -41,11 +45,11 @@ impl From<&AssetCtx> for Live {
         Live {
             last: ctx.mid_px.unwrap_or(ctx.mark_px),
             mark: ctx.mark_px,
-            oracle: ctx.oracle_px,
+            oracle: Some(ctx.oracle_px),
             premium: ctx.premium,
-            funding: ctx.funding,
-            volume_usd: ctx.day_ntl_vlm,
-            open_interest_usd: ctx.open_interest * ctx.mark_px,
+            funding: Some(ctx.funding),
+            volume_usd: Some(ctx.day_ntl_vlm),
+            open_interest_usd: Some(ctx.open_interest * ctx.mark_px),
         }
     }
 }
@@ -158,7 +162,7 @@ impl Default for MarketSnapshot {
     }
 }
 
-enum Command {
+pub(super) enum Command {
     Watch(MarketId),
     Unwatch(MarketId),
     SetPeriod(MarketPeriod),
@@ -259,6 +263,20 @@ impl MarketFeed {
         // Options never reach the venue's stream: see [`MarketFeed::watch`].
         let watched: Vec<MarketId> = watched.into_iter().filter(|m| !m.is_option()).collect();
         let task = tokio::spawn(run(state, watched, tx, rx, events, loaded));
+        Self {
+            snapshots,
+            commands,
+            task,
+        }
+    }
+
+    /// A feed run by another loop: one that reads galata-markets
+    /// ([`super::through`]).
+    pub(super) fn from_parts(
+        snapshots: watch::Receiver<MarketSnapshot>,
+        commands: mpsc::UnboundedSender<Command>,
+        task: JoinHandle<()>,
+    ) -> Self {
         Self {
             snapshots,
             commands,

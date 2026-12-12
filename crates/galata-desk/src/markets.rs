@@ -138,8 +138,13 @@ pub struct Markets {
 }
 
 impl Markets {
-    pub fn new(portfolio: Entity<Portfolio>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let model = cx.new(|cx| MarketsModel::new(portfolio.clone(), cx));
+    pub fn new(
+        portfolio: Entity<Portfolio>,
+        through: Option<galata_desk_core::markets::Client>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let model = cx.new(|cx| MarketsModel::new(portfolio.clone(), through, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search markets"));
         let layout_name = cx.new(|cx| InputState::new(window, cx).placeholder("Layout name"));
         // A tile picked shows its market in the panel above.
@@ -1376,8 +1381,15 @@ impl Markets {
                 )
                 .child(
                     div()
+                        .id("panel-unavailable")
                         .text_color(Palette::muted())
-                        .child("Unavailable: the venue no longer lists this market."),
+                        .child(if self.model.read(cx).through_markets {
+                            "Not captured: galata-markets does not capture this market. \
+                             It is not read from the venue."
+                        } else {
+                            "Unavailable: the venue no longer lists this market."
+                        })
+                        .test_support(),
                 )
                 .child(
                     Button::new("panel-remove")
@@ -2928,6 +2940,16 @@ impl Markets {
     /// Whether the watchlist is read-only now.
     pub fn read_only(&self, cx: &gpui_kit::App) -> bool {
         self.model.read(cx).read_only()
+    }
+
+    /// What a tile says of a market that cannot be shown.
+    pub fn unavailable_says(&self, cx: &gpui_kit::App) -> Option<String> {
+        Some(self.model.read(cx).unavailable_says().to_string())
+    }
+
+    /// Whether the markets are read from galata-markets, and no venue.
+    pub fn through_markets(&self, cx: &gpui_kit::App) -> bool {
+        self.model.read(cx).through_markets
     }
 
     pub fn set_snapshot(&mut self, snapshot: MarketSnapshot, cx: &mut Context<Self>) {

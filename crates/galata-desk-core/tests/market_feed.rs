@@ -252,7 +252,7 @@ async fn a_live_price_shows_before_history_arrives() {
     let tile = &snapshot.tiles[0];
     let live = tile.live.as_ref().expect("the live price arrived");
     assert_eq!(live.last.to_string(), "100.5", "the mid is the last price");
-    assert_eq!(live.open_interest_usd, Decimal::from(1010));
+    assert_eq!(live.open_interest_usd, Some(Decimal::from(1010)));
     assert!(tile.stats.is_none(), "history has not arrived");
 
     r.venue.hold.store(false, Ordering::SeqCst);

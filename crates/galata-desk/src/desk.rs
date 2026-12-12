@@ -840,7 +840,7 @@ impl Desk {
             .split(',')
             .any(|kv| kv == "section=markets")
         {
-            Self::open_section(&mut screen, Section::Markets, window, cx);
+            Self::open_section(&mut screen, Section::Markets, None, window, cx);
         }
         #[cfg(feature = "shot")]
         if std::env::var("GALATA_DESK_SHOT_STATE")
@@ -848,7 +848,7 @@ impl Desk {
             .split(',')
             .any(|kv| kv == "section=funding")
         {
-            Self::open_section(&mut screen, Section::Funding, window, cx);
+            Self::open_section(&mut screen, Section::Funding, None, window, cx);
         }
         #[cfg(feature = "shot")]
         if std::env::var("GALATA_DESK_SHOT_STATE")
@@ -856,13 +856,19 @@ impl Desk {
             .split(',')
             .any(|kv| kv == "section=history")
         {
-            Self::open_section(&mut screen, Section::History, window, cx);
+            Self::open_section(&mut screen, Section::History, None, window, cx);
         }
         screen
     }
 
     /// Show a section, creating the Markets view on its first use.
-    fn open_section(screen: &mut Screen, to: Section, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_section(
+        screen: &mut Screen,
+        to: Section,
+        through: Option<galata_desk_core::markets::Client>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Screen::Connected {
             section,
             portfolio,
@@ -874,7 +880,7 @@ impl Desk {
         {
             if to == Section::Markets && markets.is_none() {
                 let portfolio = portfolio.clone();
-                let view = cx.new(|cx| Markets::new(portfolio, window, cx));
+                let view = cx.new(|cx| Markets::new(portfolio, through, window, cx));
                 let (history, funding) = (history.clone(), funding.clone());
                 view.update(cx, |view, cx| view.set_sources(history, funding, cx));
                 *markets = Some(view);
@@ -898,7 +904,15 @@ impl Desk {
         }
         let opening_markets = matches!(&self.screen, Screen::Connected { markets: None, .. })
             && to == Section::Markets;
-        Self::open_section(&mut self.screen, to, window, cx);
+        // With an environment open, Markets reads its galata-markets. A
+        // screenshot run reads nothing.
+        let through = match &self.stage {
+            Stage::Open { environment, .. } if !cfg!(feature = "shot") => {
+                Some(environment.read(cx).client())
+            }
+            _ => None,
+        };
+        Self::open_section(&mut self.screen, to, through, window, cx);
         // A Markets view made just now learns of the watcher.
         if opening_markets
             && let Screen::Connected {

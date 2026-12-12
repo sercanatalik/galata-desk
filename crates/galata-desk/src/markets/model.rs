@@ -111,6 +111,9 @@ impl ChartHolds {
 pub struct MarketsModel {
     pub(super) portfolio: Entity<Portfolio>,
     pub(super) feed: MarketFeed,
+    /// The markets are read from the open environment's galata-markets, and
+    /// from no venue: one it does not capture is said to be not captured.
+    pub(super) through_markets: bool,
     /// The charts the panels show of their own.
     pub(super) holds: ChartHolds,
     /// The History and Funding views, whose lists a blotter mirrors. Set by
@@ -287,7 +290,11 @@ impl Account {
 }
 
 impl MarketsModel {
-    pub fn new(portfolio: Entity<Portfolio>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        portfolio: Entity<Portfolio>,
+        through: Option<galata_desk_core::markets::Client>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let core = Core::get(cx);
         let stored = core.store.watchlist();
         let watched: Vec<MarketId> = stored
@@ -295,14 +302,19 @@ impl MarketsModel {
             .map(|w| w.markets().to_vec())
             .unwrap_or_default();
         // The feed's tasks run on the I/O runtime.
+        let through_markets = through.is_some();
         let feed = {
             let _io = core.runtime.enter();
-            MarketFeed::live(
-                Http::at(core.info_url()),
-                core.ws_url(),
-                MarketPeriod::default(),
-                watched,
-            )
+            match through {
+                // An environment is open: its galata-markets, and no venue.
+                Some(client) => MarketFeed::through(client, MarketPeriod::default(), watched),
+                None => MarketFeed::live(
+                    Http::at(core.info_url()),
+                    core.ws_url(),
+                    MarketPeriod::default(),
+                    watched,
+                ),
+            }
         };
         #[allow(unused_mut)]
         let mut snapshots = feed.snapshots();
@@ -347,6 +359,7 @@ impl MarketsModel {
         let mut this = Self {
             portfolio,
             feed,
+            through_markets,
             holds: ChartHolds::default(),
             history: None,
             funding: None,
@@ -1609,6 +1622,15 @@ impl MarketsModel {
                 .map(|market| self.tile_of(market))
                 .collect(),
         )
+    }
+
+    /// What a tile says of a market that cannot be shown.
+    pub(super) fn unavailable_says(&self) -> &'static str {
+        if self.through_markets {
+            "Not captured"
+        } else {
+            "Unavailable"
+        }
     }
 
     /// What the feed last reported for `market`, or a blank tile.

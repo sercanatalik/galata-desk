@@ -75,7 +75,7 @@ impl SortBy {
             SortBy::Gainers => tile.stats.as_ref().map(|s| s.change),
             SortBy::Losers => tile.stats.as_ref().map(|s| -s.change),
             SortBy::Volatility => tile.stats.as_ref().and_then(|s| s.volatility),
-            SortBy::Funding => tile.live.as_ref().and_then(|l| l.funding.to_f64()),
+            SortBy::Funding => tile.live.as_ref().and_then(|l| l.funding?.to_f64()),
             SortBy::Watchlist | SortBy::Name => None,
         }
     }
@@ -123,11 +123,11 @@ mod tests {
             live: funding.map(|f| Live {
                 last: Decimal::ONE,
                 mark: Decimal::ONE,
-                oracle: Decimal::ONE,
+                oracle: Some(Decimal::ONE),
                 premium: None,
-                funding: f.parse().unwrap(),
-                volume_usd: Decimal::ZERO,
-                open_interest_usd: Decimal::ZERO,
+                funding: Some(f.parse().unwrap()),
+                volume_usd: Some(Decimal::ZERO),
+                open_interest_usd: Some(Decimal::ZERO),
             }),
             stats: change.map(|change| Stats {
                 start: Decimal::ONE,

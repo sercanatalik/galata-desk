@@ -180,7 +180,7 @@ impl DetailPanel {
                 Some(s) => figure(show(s), plain),
                 None => pending(70., 13.),
             };
-        let funding_tone = |l: &Live| ui::tone_of(sign(l.funding));
+        let funding_tone = |l: &Live| l.funding.map_or(plain, |rate| ui::tone_of(sign(rate)));
 
         // Docked, it fills its place, down to its windowed width; the dock
         // draws the dividers. Windowed, it is a column beside the chart.
@@ -267,26 +267,44 @@ impl DetailPanel {
                     }),
             )
             .child(row("Mark", from_live(&|l| (f::price(l.mark), plain))))
-            .child(row("Oracle", from_live(&|l| (f::price(l.oracle), plain))))
+            .child(row(
+                "Oracle",
+                from_live(&|l| (super::tiles::unknown_or(l.oracle, f::price), plain)),
+            ))
             .child(row(
                 "Premium",
                 from_live(&|l| (f::premium(l.premium), plain)),
             ))
             .child(row(
                 "Funding (1h)",
-                from_live(&|l| (f::funding_hourly(l.funding), funding_tone(l))),
+                from_live(&|l| {
+                    (
+                        super::tiles::unknown_or(l.funding, f::funding_hourly),
+                        funding_tone(l),
+                    )
+                }),
             ))
             .child(row(
                 "Funding (yearly)",
-                from_live(&|l| (f::funding_yearly(l.funding), funding_tone(l))),
+                from_live(&|l| {
+                    (
+                        super::tiles::unknown_or(l.funding, f::funding_yearly),
+                        funding_tone(l),
+                    )
+                }),
             ))
             .child(row(
                 "24h volume",
-                from_live(&|l| (f::usd_abbrev(l.volume_usd), plain)),
+                from_live(&|l| (super::tiles::unknown_or(l.volume_usd, f::usd_abbrev), plain)),
             ))
             .child(row(
                 "Open interest",
-                from_live(&|l| (f::usd_abbrev(l.open_interest_usd), plain)),
+                from_live(&|l| {
+                    (
+                        super::tiles::unknown_or(l.open_interest_usd, f::usd_abbrev),
+                        plain,
+                    )
+                }),
             ))
             .child(row(
                 &format!("{} low / high", model.period.label()),

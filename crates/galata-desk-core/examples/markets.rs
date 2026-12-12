@@ -102,11 +102,12 @@ async fn main() {
             f::price(stats.high),
             stats.marker * 100.0,
             f::volatility(stats.volatility),
-            f::funding_hourly(live.funding),
-            f::funding_yearly(live.funding),
+            live.funding.map_or("unknown".into(), f::funding_hourly),
+            live.funding.map_or("unknown".into(), f::funding_yearly),
             f::premium(live.premium),
-            f::usd_abbrev(live.volume_usd),
-            f::usd_abbrev(live.open_interest_usd),
+            live.volume_usd.map_or("unknown".into(), f::usd_abbrev),
+            live.open_interest_usd
+                .map_or("unknown".into(), f::usd_abbrev),
             tile.max_leverage
                 .map(|l| format!("up to {l}x"))
                 .unwrap_or_default(),
