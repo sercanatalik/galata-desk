@@ -215,6 +215,10 @@ pub struct Settings {
     /// Where Squawk left off: its switches, its volume and the last entry
     /// it handled.
     pub squawk: Kept,
+    /// The last entry Squawk handled in each environment, by the name the
+    /// environment states. Each voice service numbers its own entries, so
+    /// one environment's number says nothing of another's.
+    pub squawk_last: std::collections::BTreeMap<String, u64>,
 }
 
 /// The order ticket's quick sizes: one to four whole US dollar amounts, each
@@ -376,6 +380,9 @@ struct SquawkRecord {
     volume: u8,
     #[serde(default)]
     last_entry: u64,
+    /// The last entry handled, by environment.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    last: std::collections::BTreeMap<String, u64>,
 }
 
 fn full_volume() -> u8 {
@@ -559,6 +566,11 @@ impl Store {
                     .markets_url
                     .as_deref()
                     .and_then(|u| WatcherUrl::parse(u).ok()),
+                squawk_last: record
+                    .squawk
+                    .as_ref()
+                    .map(|kept| kept.last.clone())
+                    .unwrap_or_default(),
                 squawk: record.squawk.map_or_else(Kept::default, |kept| Kept {
                     off: Topic::ALL
                         .into_iter()
@@ -585,16 +597,19 @@ impl Store {
                 .markets_url
                 .as_ref()
                 .map(|u| u.as_str().to_string()),
-            squawk: (settings.squawk != Kept::default()).then(|| SquawkRecord {
-                off: settings
-                    .squawk
-                    .off
-                    .iter()
-                    .map(|t| t.name().to_string())
-                    .collect(),
-                volume: settings.squawk.volume,
-                last_entry: settings.squawk.last_entry,
-            }),
+            squawk: (settings.squawk != Kept::default() || !settings.squawk_last.is_empty()).then(
+                || SquawkRecord {
+                    last: settings.squawk_last.clone(),
+                    off: settings
+                        .squawk
+                        .off
+                        .iter()
+                        .map(|t| t.name().to_string())
+                        .collect(),
+                    volume: settings.squawk.volume,
+                    last_entry: settings.squawk.last_entry,
+                },
+            ),
         };
         let text = serde_json::to_string_pretty(&record).expect("the record serialises");
         self.write_whole(SETTINGS_FILE, &text)
@@ -969,6 +984,7 @@ mod tests {
                 watcher_url: None,
                 markets_url: None,
                 squawk: Kept::default(),
+                squawk_last: Default::default(),
             }
         );
         let on = Settings {
@@ -1224,6 +1240,7 @@ mod tests {
                 watcher_url: None,
                 markets_url: None,
                 squawk: Kept::default(),
+                squawk_last: Default::default(),
             }
         );
     }
@@ -1267,6 +1284,7 @@ mod tests {
             watcher_url: None,
             markets_url: None,
             squawk: Kept::default(),
+            squawk_last: Default::default(),
         };
         store.save_settings(&settings).unwrap();
         assert_eq!(store.settings(), settings);
@@ -1293,6 +1311,7 @@ mod tests {
                 watcher_url: None,
                 markets_url: None,
                 squawk: Kept::default(),
+                squawk_last: Default::default(),
             })
             .unwrap();
         let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
@@ -1353,5 +1372,24 @@ mod tests {
         Store::at(dir.path()).save_settings(&settings).unwrap();
         let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
         assert!(!text.contains("squawk"), "{text}");
+    }
+
+    #[test]
+    fn the_last_entry_handled_is_kept_for_each_environment_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        let mut settings = store.settings();
+        settings.squawk_last.insert("production".into(), 300);
+        settings.squawk_last.insert("development".into(), 12);
+        store.save_settings(&settings).unwrap();
+        let read = Store::at(dir.path()).settings();
+        assert_eq!(read.squawk_last.get("production"), Some(&300));
+        assert_eq!(read.squawk_last.get("development"), Some(&12));
+        assert_eq!(read.squawk_last.get("another"), None);
+        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        assert!(
+            !text.contains("http") && !text.contains(".ts.net"),
+            "{text}"
+        );
     }
 }

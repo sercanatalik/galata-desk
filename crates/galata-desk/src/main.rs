@@ -116,6 +116,7 @@ impl Core {
             markets_url: self.markets_url.clone(),
             // Squawk writes its own part; every other save keeps it.
             squawk: self.store.settings().squawk,
+            squawk_last: self.store.settings().squawk_last,
         }
     }
 }

@@ -280,7 +280,8 @@ impl Desk {
         // A screenshot run is given what it shows, and reads nothing.
         let client = (!cfg!(feature = "shot")).then(|| environment.read(cx).client());
         let algos = cx.new(|cx| Algos::new(client.clone(), window, cx));
-        let squawk = cx.new(|cx| Squawk::new(player(), client, cx));
+        let name = environment.read(cx).name();
+        let squawk = cx.new(|cx| Squawk::new(player(), client, name, cx));
         let account = Core::get(cx).store.account();
         self.stage = Stage::Open {
             environment,
@@ -379,10 +380,17 @@ impl Desk {
     /// Drop the open environment and everything of its, then show the
     /// choosing screen. Nothing of the one left is shown again.
     fn leave_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Stage::Open { environment, .. } = &self.stage else {
+        let Stage::Open {
+            environment,
+            squawk,
+            ..
+        } = &self.stage
+        else {
             return;
         };
         let left = environment.read(cx).name();
+        // What is playing stops now, not when the view is let go.
+        squawk.update(cx, |view, _| view.leave());
         // Every section, stream and connection first; then the environment.
         self.settings = None;
         self.paper_shown = None;

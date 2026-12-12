@@ -48,6 +48,9 @@ pub struct Squawk {
     /// The environment's voice service, through its galata-markets; `None`
     /// in a screenshot run.
     client: Option<Client>,
+    /// The environment whose clips these are, by the name it states: where
+    /// Squawk left off is kept for each apart.
+    environment: String,
     /// There is a voice service to read.
     connected: bool,
     /// Why the newest read failed; `None` where it worked.
@@ -122,13 +125,21 @@ impl Squawk {
     pub fn new(
         player: Box<dyn Player>,
         markets: Option<galata_desk_core::markets::Client>,
+        environment: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let saved = Core::get(cx).store.settings().squawk;
+        let settings = Core::get(cx).store.settings();
+        // The switches and the volume are the user's on this Mac; the last
+        // entry handled is this environment's own.
+        let saved = Kept {
+            last_entry: settings.squawk_last.get(&environment).copied().unwrap_or(0),
+            ..settings.squawk
+        };
         let mut this = Self {
             rules: Rules::new(&saved),
             player,
             client: markets.map(Client::new),
+            environment,
             connected: false,
             problem: None,
             health: None,
@@ -339,11 +350,25 @@ impl Squawk {
         }
         let store = &Core::get(cx).store;
         let mut settings = store.settings();
-        settings.squawk = kept.clone();
+        settings.squawk = Kept {
+            last_entry: 0,
+            ..kept.clone()
+        };
+        settings
+            .squawk_last
+            .insert(self.environment.clone(), kept.last_entry);
         // Not remembered is not a reason to stop playing.
         if store.save_settings(&settings).is_ok() {
             self.saved = kept;
         }
+    }
+
+    /// The environment is being left: stop what plays at once. The queue
+    /// goes with this view, which is dropped next.
+    pub fn leave(&mut self) {
+        self.player.stop();
+        self._feed = Task::ready(());
+        self._fetch = Task::ready(());
     }
 
     /// The operator did something: do what the rules answer, and remember.

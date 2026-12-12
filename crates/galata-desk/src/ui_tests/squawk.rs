@@ -505,3 +505,129 @@ fn three_or_five_movers_are_chosen_at_the_voice_service(cx: &mut TestAppContext)
         "{text}"
     );
 }
+
+// ---- Squawk follows the environment (`desk-connection`) --------------------------
+
+/// Give the open environment's Squawk a stand-in player and voice service,
+/// and a first, empty reading: what arrives after it is live.
+fn listen(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    desk: &Entity<Desk>,
+) -> (Entity<Squawk>, Rc<RefCell<Heard>>) {
+    let heard: Rc<RefCell<Heard>> = Rc::default();
+    let player = heard.clone();
+    let view = cx
+        .update_window(window.into(), |_, _, cx| {
+            let view = desk.read(cx).squawk_view();
+            view.update(cx, |view, _| {
+                view.set_player(Box::new(StandIn(player)));
+                view.stand_in(
+                    Rc::new(|seq, _| Task::ready(Ok(vec![seq as u8; seq as usize]))),
+                    Rc::new(|n, _| Task::ready(Ok(n))),
+                    Rc::new(|| NOW),
+                );
+            });
+            view
+        })
+        .unwrap();
+    arrive(cx, window, &view, vec![]);
+    (view, heard)
+}
+
+fn arrive(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    view: &Entity<Squawk>,
+    entries: Vec<Entry>,
+) {
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            view.reading(
+                Reading {
+                    entries,
+                    health: None,
+                    problem: None,
+                },
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_clip_that_arrives_while_portfolio_is_shown_plays(cx: &mut TestAppContext) {
+    let (window, desk, _dir) = super::environment::open(cx, true);
+    super::environment::list(cx, &desk);
+    click(cx, window, "environment-0");
+    cx.update(|cx| {
+        assert_eq!(desk.read(cx).room(), None);
+        assert_eq!(
+            desk.read(cx).section(),
+            Some(crate::desk::Section::Portfolio)
+        );
+    });
+    let (view, heard) = listen(cx, window, &desk);
+    arrive(cx, window, &view, vec![entry(1, Topic::Markets)]);
+    assert_eq!(heard.borrow().calls, vec!["play 1 @1"]);
+}
+
+#[gpui_kit::test]
+fn a_switch_stops_the_clip_drops_the_queue_and_the_next_heard_is_the_other_environments(
+    cx: &mut TestAppContext,
+) {
+    let (window, desk, dir) = super::environment::open(cx, true);
+    super::environment::list(cx, &desk);
+    // Production: one clip playing and two queued.
+    click(cx, window, "environment-1");
+    let (production, heard) = listen(cx, window, &desk);
+    arrive(
+        cx,
+        window,
+        &production,
+        vec![
+            entry(1, Topic::Ops),
+            entry(2, Topic::Ops),
+            entry(3, Topic::Algos),
+        ],
+    );
+    assert_eq!(heard.borrow().calls, vec!["play 1 @1"]);
+    let waiting = cx.update(|cx| production.read(cx).rules().waiting());
+    assert_eq!(waiting, 2, "two are queued");
+    let left = production.downgrade();
+    drop(production);
+
+    click(cx, window, "switch-environment");
+    assert_eq!(
+        heard.borrow().calls,
+        vec!["play 1 @1", "stop"],
+        "the clip stops at once"
+    );
+    cx.update(|_| assert!(left.upgrade().is_none(), "its queue is gone with it"));
+
+    // Development: its own entries, numbered by its own voice service.
+    // The one just left is offered first, so development is the second row.
+    super::environment::list(cx, &desk);
+    click(cx, window, "environment-1");
+    cx.update(|cx| {
+        let environment = desk.read(cx).environment().unwrap();
+        assert_eq!(environment.read(cx).says(), "development");
+    });
+    let (development, heard_now) = listen(cx, window, &desk);
+    // Entry 1 here is not production's entry 1: it is new, and it plays.
+    arrive(cx, window, &development, vec![entry(1, Topic::Ops)]);
+    assert_eq!(heard_now.borrow().calls, vec!["play 1 @1"]);
+    assert_eq!(
+        heard.borrow().calls,
+        vec!["play 1 @1", "stop"],
+        "nothing of production's was played after the switch"
+    );
+    // Where each left off is kept apart.
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(file["squawk"]["last"]["production"], 3, "{file}");
+    assert_eq!(file["squawk"]["last"]["development"], 1, "{file}");
+}

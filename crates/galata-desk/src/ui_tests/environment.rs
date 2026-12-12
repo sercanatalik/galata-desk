@@ -45,7 +45,7 @@ pub(super) fn both() -> Vec<Found> {
 }
 
 /// The app as it opens, with a wallet account remembered or not.
-fn open(
+pub(super) fn open(
     cx: &mut TestAppContext,
     remembered: bool,
 ) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
@@ -83,7 +83,7 @@ pub(super) fn open_in_development(
 }
 
 /// The tailnet is read with both environments listed.
-fn list(cx: &mut TestAppContext, desk: &Entity<Desk>) {
+pub(super) fn list(cx: &mut TestAppContext, desk: &Entity<Desk>) {
     cx.update(|cx| {
         let choosing = desk.read(cx).choosing_view().expect("the choosing screen");
         choosing.update(cx, |view, cx| view.read(running(), both(), cx));
