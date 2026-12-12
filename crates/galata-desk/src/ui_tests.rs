@@ -4798,6 +4798,7 @@ fn the_ticket_offers_the_quick_sizes_chosen_in_settings(cx: &mut TestAppContext)
 
 // ---- The History section -------------------------------------------------
 
+mod choosing;
 mod option_workspace;
 mod paper;
 mod real_strategies;

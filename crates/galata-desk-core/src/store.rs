@@ -22,6 +22,7 @@ const LINK_FILE: &str = "galata-link.json";
 const CONFIG_FILE: &str = "config.toml";
 const WATCHLIST_FILE: &str = "watchlist.json";
 const SETTINGS_FILE: &str = "settings.json";
+const ENVIRONMENT_FILE: &str = "environment.json";
 const WORKSPACE_FILE: &str = "workspace.json";
 /// When this machine's watchlist was copied to the shared one: once, ever.
 const SHARED_FILE: &str = "shared-watchlist.json";
@@ -558,6 +559,24 @@ impl Store {
         self.write_whole(SETTINGS_FILE, &text)
     }
 
+    /// The environment chosen last, by the name it states of itself. Never
+    /// an address: where it answers is found again on the tailnet each time.
+    pub fn last_environment(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join(ENVIRONMENT_FILE)).ok()?;
+        let record: serde_json::Value = serde_json::from_str(&text).ok()?;
+        record["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+    }
+
+    /// Remember the environment chosen, to offer it first at the next start.
+    pub fn remember_environment(&self, name: &str) -> std::io::Result<()> {
+        let record = serde_json::json!({ "v": 1, "name": name });
+        let text = serde_json::to_string_pretty(&record).expect("the record serialises");
+        self.write_whole(ENVIRONMENT_FILE, &text)
+    }
+
     /// Write a file under another name and rename it into place, readable by
     /// its owner only, so a reader never sees half of it.
     fn write_whole(&self, name: &str, text: &str) -> std::io::Result<()> {
@@ -599,6 +618,28 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_environment_last_chosen_is_remembered_by_its_name_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        assert_eq!(store.last_environment(), None);
+        store.remember_environment("development").unwrap();
+        assert_eq!(store.last_environment().as_deref(), Some("development"));
+        store.remember_environment("production").unwrap();
+        assert_eq!(
+            Store::at(dir.path()).last_environment().as_deref(),
+            Some("production")
+        );
+        // The file holds the name and nothing that says where it answers.
+        let text = std::fs::read_to_string(dir.path().join(ENVIRONMENT_FILE)).unwrap();
+        for part in ["http", "ts.net", "8445", "127.0.0.1"] {
+            assert!(!text.contains(part), "{text}");
+        }
+        // A file that is not one is no choice.
+        std::fs::write(dir.path().join(ENVIRONMENT_FILE), "not json").unwrap();
+        assert_eq!(store.last_environment(), None);
+    }
 
     const ADDRESS: &str = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303";
 
