@@ -53,7 +53,8 @@ pub struct Core {
     /// on what they send back.
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub store: Store,
-    /// Which of the venue's networks is shown. Chosen in settings.
+    /// The venue's main network: an environment trades no other, and a
+    /// network an old settings file names is ignored.
     pub network: Network,
     /// The order ticket's Quick buttons. Chosen in settings; always a list
     /// that keeps every rule.
@@ -63,6 +64,9 @@ pub struct Core {
     pub info_override: Option<String>,
     /// `GALATA_DESK_WS_URL` does the same for the market data stream.
     pub ws_override: Option<String>,
+    /// What this start removed of what the desk kept before, said once
+    /// (`leftovers`).
+    pub leftovers_note: Option<String>,
 }
 
 impl Global for Core {}
@@ -70,6 +74,27 @@ impl Global for Core {}
 impl Core {
     pub fn get(cx: &App) -> &Core {
         cx.global::<Core>()
+    }
+
+    /// Everything shared, for a start on `store`: what the desk kept before
+    /// is removed from `keychain` and the store first, once.
+    pub fn start(
+        runtime: Arc<tokio::runtime::Runtime>,
+        store: Store,
+        keychain: &dyn galata_desk_core::secrets::Secrets,
+    ) -> Core {
+        let leftovers_note =
+            galata_desk_core::leftovers::clean(&store, keychain).and_then(|cleaned| cleaned.note());
+        let settings = store.settings();
+        Core {
+            runtime,
+            store,
+            network: Network::Mainnet,
+            quick_sizes: settings.quick_sizes,
+            info_override: std::env::var("GALATA_DESK_INFO_URL").ok(),
+            ws_override: std::env::var("GALATA_DESK_WS_URL").ok(),
+            leftovers_note,
+        }
     }
 
     fn endpoints(&self) -> network::Endpoints {
@@ -101,6 +126,19 @@ impl Core {
         let mut settings = self.store.settings();
         settings.quick_sizes = self.quick_sizes.clone();
         settings
+    }
+}
+
+/// The system keychain, where the desk kept its keys and tokens before. A
+/// screenshot run is given an empty one, so it can never change real ones.
+fn keychain() -> Box<dyn galata_desk_core::secrets::Secrets> {
+    #[cfg(all(target_os = "macos", not(feature = "shot")))]
+    {
+        Box::new(galata_desk_core::secrets::Keychain::new())
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "shot"))))]
+    {
+        Box::new(galata_desk_core::secrets::MemorySecrets::default())
     }
 }
 
@@ -152,16 +190,7 @@ fn main() {
             crate::markets::dock::register(cx);
             #[cfg(target_os = "macos")]
             set_dock_icon();
-            let store = store();
-            let settings = store.settings();
-            cx.set_global(Core {
-                runtime: Arc::new(runtime),
-                store,
-                network: settings.network,
-                quick_sizes: settings.quick_sizes,
-                info_override: std::env::var("GALATA_DESK_INFO_URL").ok(),
-                ws_override: std::env::var("GALATA_DESK_WS_URL").ok(),
-            });
+            cx.set_global(Core::start(Arc::new(runtime), store(), &*keychain()));
 
             // `GALATA_DESK_SIZE=1100x700` opens the window at another size.
             let (width, height) = std::env::var("GALATA_DESK_SIZE")

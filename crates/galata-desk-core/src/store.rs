@@ -220,6 +220,9 @@ pub struct Settings {
     /// environment states. Each voice service numbers its own entries, so
     /// one environment's number says nothing of another's.
     pub squawk_last: std::collections::BTreeMap<String, u64>,
+    /// What the desk kept before it read everything through an environment
+    /// has been removed, and said so once ([`crate::leftovers`]).
+    pub leftovers_cleaned: bool,
 }
 
 /// The order ticket's quick sizes: one to four whole US dollar amounts, each
@@ -369,6 +372,9 @@ struct SettingsRecord {
     /// Absent until Squawk is changed from how it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     squawk: Option<SquawkRecord>,
+    /// Absent until the leftovers are cleaned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    leftovers_cleaned: bool,
 }
 
 /// Squawk's part of the file: switches, volume and a number.
@@ -445,6 +451,27 @@ impl Store {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
+    }
+
+    /// Whether a wallet's account or its link to a galata account is
+    /// remembered here, readable or not.
+    pub fn holds_a_wallet(&self) -> bool {
+        self.dir.join(ACCOUNT_FILE).exists() || self.dir.join(LINK_FILE).exists()
+    }
+
+    /// The names of the wallet's fields an old settings file holds:
+    /// `network`, `mainnet_trading`, `watcher_url`, `markets_url`.
+    pub fn wallet_settings_held(&self) -> Vec<&'static str> {
+        let Some(record) = std::fs::read_to_string(self.dir.join(SETTINGS_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        else {
+            return Vec::new();
+        };
+        ["network", "mainnet_trading", "watcher_url", "markets_url"]
+            .into_iter()
+            .filter(|key| record.get(*key).is_some())
+            .collect()
     }
 
     /// The galata account `address` is linked to. A link made for another
@@ -580,6 +607,7 @@ impl Store {
                     volume: kept.volume.min(100),
                     last_entry: kept.last_entry,
                 }),
+                leftovers_cleaned: record.leftovers_cleaned,
             })
             .unwrap_or_default()
     }
@@ -611,6 +639,7 @@ impl Store {
                     last_entry: settings.squawk.last_entry,
                 },
             ),
+            leftovers_cleaned: settings.leftovers_cleaned,
         };
         let text = serde_json::to_string_pretty(&record).expect("the record serialises");
         self.write_whole(SETTINGS_FILE, &text)
@@ -1030,6 +1059,7 @@ mod tests {
                 markets_url: None,
                 squawk: Kept::default(),
                 squawk_last: Default::default(),
+                leftovers_cleaned: false,
             }
         );
         let on = Settings {
@@ -1286,6 +1316,7 @@ mod tests {
                 markets_url: None,
                 squawk: Kept::default(),
                 squawk_last: Default::default(),
+                leftovers_cleaned: false,
             }
         );
     }
@@ -1330,6 +1361,7 @@ mod tests {
             markets_url: None,
             squawk: Kept::default(),
             squawk_last: Default::default(),
+            leftovers_cleaned: false,
         };
         store.save_settings(&settings).unwrap();
         assert_eq!(store.settings(), settings);
@@ -1357,6 +1389,7 @@ mod tests {
                 markets_url: None,
                 squawk: Kept::default(),
                 squawk_last: Default::default(),
+                leftovers_cleaned: false,
             })
             .unwrap();
         let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();

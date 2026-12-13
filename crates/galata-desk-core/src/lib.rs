@@ -15,6 +15,7 @@ pub mod feed;
 pub mod format;
 pub mod funding;
 pub mod history;
+pub mod leftovers;
 pub mod market;
 pub mod markets;
 pub mod model;

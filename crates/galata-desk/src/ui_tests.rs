@@ -63,10 +63,26 @@ fn open_prepared(
 
 /// Open the app on a directory the test has prepared, as `main` does: on
 /// the choosing screen, with no section until an environment is opened.
+/// Tests never touch the real keychain: this one is empty.
 fn open_at(
     cx: &mut TestAppContext,
     dir: &std::path::Path,
     window_size: gpui_kit::Size<gpui_kit::Pixels>,
+) -> (WindowHandle<Root>, Entity<Desk>) {
+    open_at_with(
+        cx,
+        dir,
+        window_size,
+        &galata_desk_core::secrets::MemorySecrets::default(),
+    )
+}
+
+/// The same, with `keychain` standing in for the system's.
+fn open_at_with(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    keychain: &dyn galata_desk_core::secrets::Secrets,
 ) -> (WindowHandle<Root>, Entity<Desk>) {
     let store = Store::at(dir);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -79,16 +95,11 @@ fn open_at(
         crate::theme::install(cx);
         // The workspace's panels can be rebuilt from a saved layout.
         crate::markets::dock::register(cx);
-        let stored = store.settings();
-        cx.set_global(Core {
-            runtime: Arc::new(runtime),
-            store,
-            network: stored.network,
-            quick_sizes: stored.quick_sizes,
-            // Nothing listens here: a venue request fails at once.
-            info_override: Some("http://127.0.0.1:9/info".into()),
-            ws_override: Some("ws://127.0.0.1:9/ws".into()),
-        });
+        let mut core = Core::start(Arc::new(runtime), store, keychain);
+        // Nothing listens here: a venue request fails at once.
+        core.info_override = Some("http://127.0.0.1:9/info".into());
+        core.ws_override = Some("ws://127.0.0.1:9/ws".into());
+        cx.set_global(core);
         let (window, desk) = gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -1401,6 +1412,7 @@ mod book_tpsl;
 mod choosing;
 mod environment;
 mod guards;
+mod leftovers;
 mod markets_through;
 mod option_workspace;
 mod records;

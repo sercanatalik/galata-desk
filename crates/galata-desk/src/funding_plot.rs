@@ -1,5 +1,6 @@
 //! The funding rate chart's plot: the rate per bucket and its running
-//! total, drawn for the open environment's Funding. It reaches nothing: it draws the window given.
+//! total, drawn for the open environment's Funding. It reaches nothing: it
+//! draws the window given.
 
 use chrono::{DateTime, Local};
 use galata_desk_core::funding::history::{self, HOUR_MS, Held, Resolution};

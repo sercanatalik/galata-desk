@@ -137,6 +137,9 @@ pub struct Desk {
     /// The settings page, while it is open over the current screen. The
     /// screen underneath is kept, so closing settings returns to it as it was.
     settings: Option<(Entity<Settings>, Subscription)>,
+    /// What this start removed of what the desk kept before, until the user
+    /// dismisses it. It is said at one start only.
+    leftovers_note: Option<String>,
 }
 
 impl Desk {
@@ -150,6 +153,7 @@ impl Desk {
         let mut this = Self {
             stage,
             settings: None,
+            leftovers_note: Core::get(cx).leftovers_note.clone(),
         };
         #[cfg(feature = "shot")]
         this.stage_for_shot(window, cx);
@@ -717,6 +721,32 @@ impl Render for Desk {
             None => (switch, body),
         };
 
+        let leftovers = self.leftovers_note.clone().map(|note| {
+            h_flex()
+                .id("leftovers-note")
+                .w_full()
+                .aria_label(note.clone())
+                .px_4()
+                .py_2()
+                .gap_3()
+                .border_b_1()
+                .border_color(Palette::line())
+                .text_size(gpui_kit::px(12.5))
+                .child(div().flex_1().min_w_0().child(note))
+                .child(
+                    Button::new("leftovers-dismiss")
+                        .flex_shrink_0()
+                        .small()
+                        .ghost()
+                        .label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.leftovers_note = None;
+                            cx.notify();
+                        })),
+                )
+                .test_support()
+        });
+
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -734,6 +764,7 @@ impl Render for Desk {
                     .children(bar_end)
                     .child(settings_button),
             )
+            .children(leftovers)
             .child(div().flex_1().min_h_0().child(body))
             .children(footer)
     }
