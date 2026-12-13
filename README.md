@@ -9,56 +9,35 @@
 [![macOS](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](#quick-start)
 [![Release](https://img.shields.io/github/v/release/sercanatalik/galata-desk)](https://github.com/sercanatalik/galata-desk/releases/latest)
 
-**A native macOS multi-venue aggregator: your Hyperliquid account and your
-Derive options in one desk, with the whole book's risk across venues.**
+**The native macOS desk of a Galata stack: the whole book, its markets, its
+algos and its risk, read and traded through galata-markets, signed in by
+Tailscale.**
 
-Portfolio, markets, funding and history for Hyperliquid, with orders and
-positions you manage from the same window. Derive options watched alongside,
-with their charts, greeks and your positions summed over every subaccount.
-Risk for the whole book, every venue, as
-[galata-markets](https://github.com/sercanatalik/galata-datawatch) serves it.
-Live trading is on Hyperliquid only; everything from other venues is read only.
+The desk finds the galata-markets environments on your tailnet, lets you open
+one, and shows everything in it: every real account across venues, the
+markets it captures, the algos that trade it, the book's risk and what the
+watcher says. Orders you confirm are carried out by galata-exec. The desk
+holds no key, no token and no wallet, and sends no request to a venue.
 
-> **Status: 0.x, macOS only** (macOS 12 or later, Apple silicon and Intel).
-> Documentation: [the book, in `docs/`](docs/src/SUMMARY.md), also at
-> [sercanatalik.github.io/galata-desk](https://sercanatalik.github.io/galata-desk/).
+> **Status: 2.0, macOS only** (macOS 12 or later, Apple silicon and Intel).
+> It needs a Galata stack: it does not work on its own against a venue
+> account. What changed from 1.x is in [RELEASE-NOTES.md](RELEASE-NOTES.md).
 
-![Markets in fullscreen: Hyperliquid and Derive in one workspace](assets/screenshots/workspace.png)
+## What it needs
 
-Markets in fullscreen: the watchlist with Derive options beside Hyperliquid
-perpetuals, an option's detail and its mark candles with implied volatility,
-and a Hyperliquid position and chart. The account shown is one of
-Hyperliquid's own public vaults.
+- **A Galata stack** whose galata-markets
+  ([galata-datawatch](https://github.com/sercanatalik/galata-datawatch))
+  serves its tailnet-admitted listener, behind Tailscale Serve.
+- **Tailscale** running on this Mac, logged in with an identity that
+  environment admits.
 
-## What it does
-
-Each section reads one source. The desk works on its own for a Hyperliquid
-account, and does more once it is connected to the rest of Galata.
-
-| Section | Shows | Reads |
-|---|---|---|
-| [Portfolio](docs/src/portfolio.md) | account value, breakdown, PNL chart, positions | Hyperliquid |
-| [Markets](docs/src/markets.md) | the watchlist, market detail, charts, the order ticket; Derive options beside perpetuals | Hyperliquid; Derive options and the shared watchlist from galata-markets |
-| [Funding](docs/src/funding.md) | the funding the account pays and earns | Hyperliquid |
-| [History](docs/src/history.md) | fills, orders, funding, transfers | Hyperliquid |
-| [Trading](docs/src/trading.md) | place, amend, cancel, close; take-profit and stop-loss | Hyperliquid, signed with your API wallet key |
-| [Risk](docs/src/risk.md) | the whole book's VaR, gross, factors and limits, across every venue | galata-markets (galata-risk) |
-| [Paper trading](docs/src/paper.md) | a paper account in the same panels, marked PAPER | galata-markets (galata-paper) |
-| [Strategies](docs/src/strategies.md) | an account's PnL, positions and exposure, grouped by strategy | galata-markets |
-| [Watcher](docs/src/watcher.md) | what galata-watcher alerts on: call levels, stop alerts, near liquidation | galata-watcher's API |
+Without them the desk opens to the environment chooser and says why nothing
+can be opened: Tailscale stopped, signed out, nothing answering, or a login
+not admitted.
 
 ## Quick start
 
-Install the latest release (macOS 12 or later, Apple silicon or Intel):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/sercanatalik/galata-desk/main/scripts/install.sh | sh
-```
-
-Run it again to update. Or download the `.dmg` from the
-[latest release](https://github.com/sercanatalik/galata-desk/releases/latest),
-open it and drag **Galata Desk** to Applications. To build
-from source instead, you need Rust (`rust-toolchain.toml` pins the version):
+Build from source (Rust; `rust-toolchain.toml` pins the version):
 
 ```sh
 git clone https://github.com/sercanatalik/galata-desk
@@ -66,82 +45,98 @@ cd galata-desk
 cargo run -p galata-desk
 ```
 
-Press **Connect wallet**, pick a wallet in the page that opens and sign the
-message. It is not a transaction and grants no permission to trade.
+Or build the app bundle and open it:
 
-## Derive options
+```sh
+./scripts/bundle-macos.sh
+open "target/bundle/Galata Desk.app"
+```
 
-With [galata-markets](https://github.com/sercanatalik/galata-datawatch) set in
-**Settings**, the watchlist also follows options on
-[Derive](https://derive.xyz). They are watched here, never traded: no panel
-offers an order control for an option, and the order ticket never takes one.
+The install script and the `.dmg` on the
+[releases page](https://github.com/sercanatalik/galata-desk/releases/latest)
+install the latest release; until 2.0.0 is released that is 1.x, the
+standalone wallet app.
 
-- **Add one** from **+ Add market**: an underlying, an expiry, then a strike's
-  call or put. Its tile shows the price, mark, implied volatility, delta and
-  time left; an expired one stays, greyed, until you remove it.
-- **Detail**: bid and ask with sizes, implied volatilities, the greeks as
-  Derive prints them, the underlying's index, open interest and expiry.
-- **Chart**: the mark as candles with the implied volatility as a line on its
-  own axis, at 3m, 7D or 30D, the newest candle following the live mark. Your
-  trades from the last 31 days are marked **B** and **S** on their candles.
-  History begins where galata-markets started recording the option.
-- **Position**, read only, summed over every Derive subaccount the
-  galata-markets token can read: size, unrealised PNL as a share of premium
-  or cost, average entry, break-even at expiry, moneyness, delta in percent
-  and in USD, gamma, vega and theta, margin for a short, the split by
-  subaccount, recent trades and resting orders. It needs a token with account
-  access, and says so without one.
+On first start 2.0.0 removes what 1.x kept and it no longer uses (the API
+keys and tokens in the keychain, the wallet's address, the network settings)
+and says once what it removed.
 
-More in [Markets › Options in the workspace](docs/src/markets.md#options-in-the-workspace).
+## Environments
 
-## Trading safeguards
+```text
+   this Mac                                   one of your devices
+ +--------------+    Tailscale login     +---------------------------+
+ | galata-desk  | ---------------------> | Tailscale Serve           |
+ |              |   (no token, no key)   |   -> galata-markets       |
+ +--------------+                        |        -> galata-exec     |
+        |                                |        -> galata-watcher  |
+        | reads Tailscale's own status   |        -> voice service   |
+        v                                +---------------------------+
+   your devices, online
+```
 
-- Trading needs an API wallet key, saved in **Settings** and kept in the macOS
-  Keychain. Nothing is sent until you confirm, and mainnet also needs **Allow
-  trading on mainnet**, off by default.
-- Every action passes one gate in the core (`trade::gate`) that checks the
-  network, the key and that the key is an approved API wallet of the account.
-- Position closes are reduce-only. The app never retries an order on its own.
+- **Finding them.** The desk reads this Mac's Tailscale status and asks each
+  of your online devices whether galata-markets answers there. Each that does
+  is listed under the name it gives itself, with whether it trades real
+  accounts.
+- **Opening one.** You choose. Its name is shown in the top bar, marked
+  **REAL ACCOUNTS** where it trades them, and in every confirmation.
+- **Switching.** **Switch** closes every stream and drops every section of the
+  environment you leave before another opens. Nothing of one is ever shown in
+  another.
+
+## Sections
+
+Every section reads the open environment's galata-markets and nothing else.
+
+| Section | Shows |
+|---|---|
+| Portfolio | every real account's value, margin, positions and open orders; the PnL chart; close, cancel, amend, and a position's take-profit and stop-loss |
+| Markets | the instruments the environment captures, Derive options beside perpetuals, charts, the order ticket |
+| Funding | what the book's positions pay and earn, and each market's rate over time |
+| History | what the book's accounts did: trades, orders, funding, transfers |
+| Risk | the book's VaR, gross, factors, limits, options' greeks and each strategy's share, as galata-risk measures it |
+| Watcher | what galata-watcher alerts on: call levels, stop alerts, near liquidation |
+| Algos | the environment's algos: real and paper, their state, holdings, orders, limits and params |
+| Squawk | the voice service's clips, playing whichever section is shown |
+
+A paper account is shown only in Algos, with the algo that trades it.
+
+## Orders
+
+- **Through galata-exec.** An order, an amendment, a cancel or a close is one
+  request to the environment's galata-markets, which checks it against your
+  login's limits; galata-exec signs it and sends it to the venue. The desk
+  signs nothing.
+- **The ticket chooses the account.** The venue follows the market; you pick
+  which of that venue's accounts to trade from, and the desk remembers the
+  last one per venue. An algo's account is listed and cannot be chosen.
+- **Take-profit and stop-loss.** An order can carry both. A position's levels
+  cover the whole position whatever its size when they trigger; changing one
+  amends it in place, never cancels it first.
+- **Only your own orders carry actions.** An algo's order, or one placed
+  outside Galata, is shown and labelled, with no control.
+- **Nothing is sent until you confirm** a dialog that names what will change,
+  the account and the environment. Position closes are reduce-only. Where an
+  action cannot be sent (the environment not answering, an algo's account, a
+  halted account) its control says why.
 
 ## Part of Galata
 
 galata-desk is the trading screen of
 [Galata](https://github.com/sercanatalik/galata-datawatch#galata-at-a-glance),
-a Rust framework for algorithmic trading. It trades Hyperliquid directly, and
-reads everything else from the two Galata services it can connect to:
-
-```text
-                      +------------------+
-   Hyperliquid <----- |   galata-desk    | -----> galata-watcher's API
-   (read; orders      +------------------+        (what it alerts on)
-    you confirm)               |
-                               v
-                         galata-markets    <-- galata-datawatch: the record,
-                         (a token in            risk, paper accounts,
-                          Settings)             strategies, the watchlist
-```
-
-- **galata-markets** ([galata-datawatch](https://github.com/sercanatalik/galata-datawatch))
-  is optional. It adds Derive options, the shared watchlist, the book's risk,
-  paper accounts and strategies, using the desk's own token. The desk never
-  connects to the bus or to a venue other than Hyperliquid.
-- **[galata-watcher](https://github.com/sercanatalik/galata-watcher)** is
-  optional too. The desk edits what it alerts on, and never sends an alert
-  itself.
-- **[galata-controlroom](https://github.com/sercanatalik/galata-controlroom)**
-  is the other screen: it runs the algos. The desk doesn't control them.
+a Rust framework for algorithmic trading. It reaches every service through
+galata-markets and connects to nothing else: not the bus, not a venue.
 
 Every Galata repository is listed in
 [galata-datawatch's README](https://github.com/sercanatalik/galata-datawatch#the-repositories).
 
-## In the book
+## Documentation
 
-[Getting started](docs/src/getting-started.md) · [Portfolio](docs/src/portfolio.md) ·
-[Markets](docs/src/markets.md) · [Funding](docs/src/funding.md) ·
-[History](docs/src/history.md) · [Risk](docs/src/risk.md) · [Watcher](docs/src/watcher.md) ·
-[Trading](docs/src/trading.md) · [Paper trading](docs/src/paper.md) ·
-[Strategies](docs/src/strategies.md) · [Settings and storage](docs/src/settings.md) ·
-[Development](docs/src/development.md) · [Not built yet](docs/src/roadmap.md)
+The book in [`docs/`](docs/src/SUMMARY.md), also at
+[sercanatalik.github.io/galata-desk](https://sercanatalik.github.io/galata-desk/),
+still describes 1.x and is being rewritten for 2.0.
+[Development](docs/src/development.md) covers building and testing.
 
 ## Licence
 
