@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use galata_desk_core::squawk::{State, Topic};
 use galata_desk_core::voice::{Clip, Entry, Health, Model, Reading, Today, VoiceError};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, Task, TestAppContext, WindowHandle, base::Root};
 
 use super::algos::{click, open, shown};
@@ -97,7 +98,7 @@ fn stage(cx: &mut TestAppContext) -> Stage {
                     Rc::new(|| NOW),
                 );
             });
-            room.update(cx, |room, cx| room.show_room(Room::Squawk, cx));
+            room.update(cx, |room, cx| room.toggle_squawk(cx));
             view
         })
         .unwrap();
@@ -240,17 +241,31 @@ fn a_clip_is_handed_to_the_player_while_algos_is_showing(cx: &mut TestAppContext
     s.end(cx);
     assert_eq!(s.state(cx, 3), State::Spoken);
     // The footer states the voice service's connection apart from galata-markets'.
-    assert!(s.shown(cx, "voice-status") && s.shown(cx, "markets-status"));
+    assert!(s.shown(cx, "footer-voice") && s.shown(cx, "footer-markets"));
     assert_eq!(s.update(cx, |view, _| view.status()), "voice live");
 }
 
 #[gpui_kit::test]
-fn squawk_is_a_section_beside_algos(cx: &mut TestAppContext) {
+fn squawk_is_no_section_its_panel_opens_from_the_footer_and_it_plays_on_risk(
+    cx: &mut TestAppContext,
+) {
+    // `desk-shell` "Squawk with no tab".
     let s = stage(cx);
-    assert!(s.shown(cx, "squawk") && s.shown(cx, "sq-speaking") && s.shown(cx, "voice-service"));
-    assert_eq!(
-        (Room::Algos.name(), Room::Squawk.name()),
-        ("Algos", "Squawk")
+    assert!(s.shown(cx, "squawk-panel") && s.shown(cx, "squawk") && s.shown(cx, "voice-service"));
+    assert!(!Room::ALL.iter().any(|room| room.name() == "Squawk"));
+    // The footer's Squawk item closes the panel; Risk is shown.
+    cx.update_window(s.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("footer-squawk", cx);
+        s.room.update(cx, |room, cx| room.show_room(Room::Risk, cx));
+    })
+    .unwrap();
+    assert!(!s.shown(cx, "squawk-panel"));
+    // A clip arriving while Risk is shown is played.
+    s.read(cx, vec![entry(7, Topic::Markets)]);
+    assert!(
+        cx.update(|cx| s.view.read(cx).rules().speaking().map(|i| i.entry.seq)) == Some(7),
+        "the clip plays with Risk shown"
     );
 }
 

@@ -85,8 +85,7 @@ fn open_on_markets(
     cx.run_until_parked();
     let markets = cx
         .update_window(window.into(), |_, window, cx| {
-            // The tabs: the book, then Markets.
-            desk.update(cx, |desk, cx| desk.show_tab(1, window, cx));
+            desk.update(cx, |desk, cx| desk.show_room(Room::Markets, cx));
             assert_eq!(desk.read(cx).room(), Some(Room::Markets));
             window.render_frame(cx);
             desk.read(cx).environment_markets()

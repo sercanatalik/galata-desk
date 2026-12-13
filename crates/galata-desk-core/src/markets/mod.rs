@@ -765,6 +765,12 @@ impl Client {
             .ok_or(MarketsError::Unexpected { status: 200 })
     }
 
+    /// `GET /v1/health`: the deployment's whole judgement, each service by
+    /// name with its state (`desk-shell`).
+    pub async fn deployment(&self) -> Result<Value, MarketsError> {
+        self.get("/v1/health").await
+    }
+
     /// `GET /v1/exec/accounts`: every execution account, and within what
     /// this login may trade on those named for it.
     pub async fn exec_accounts(&self) -> Result<Vec<ExecAccount>, MarketsError> {

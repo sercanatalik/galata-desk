@@ -70,7 +70,7 @@ impl Tab {
         match self {
             Tab::Trades => "Trades",
             Tab::Orders => "Orders",
-            Tab::Funding => "Funding",
+            Tab::Funding => "Funding payments",
             Tab::Transfers => "Transfers",
         }
     }

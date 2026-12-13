@@ -611,16 +611,6 @@ impl Algos {
             .into_any_element()
     }
 
-    /// When galata-markets last answered, for the footer.
-    pub fn last_read(&self) -> String {
-        match self.snapshot.reached_ms {
-            Some(ms) => format!("Last read {}", &clock(ms as i64 * 1_000)[7..]),
-            None if !self.connected => "Not connected".into(),
-            None if self.snapshot.asked => "Not read".into(),
-            None => "Reading\u{2026}".into(),
-        }
-    }
-
     // ---- the controls ----------------------------------------------------------
 
     fn controls(&self, algo: &Algo) -> Vec<Control> {

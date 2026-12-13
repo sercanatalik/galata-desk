@@ -61,7 +61,9 @@ pub(super) fn open_with(
     let book = cx
         .update_window(window.into(), |_, window, cx| {
             // The ticket is drawn over Markets, where it opens from.
-            desk.update(cx, |desk, cx| desk.show_tab(1, window, cx));
+            desk.update(cx, |desk, cx| {
+                desk.show_room(crate::desk::Room::Markets, cx)
+            });
             let book = desk.read(cx).environment_account();
             book.update(cx, |view, cx| view.set_exec_accounts(accounts, cx));
             window.render_frame(cx);

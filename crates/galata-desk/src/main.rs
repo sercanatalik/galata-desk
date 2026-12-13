@@ -7,6 +7,7 @@ mod choosing;
 mod desk;
 mod dialog;
 mod environment;
+mod footer;
 mod funding_plot;
 mod grid;
 mod level_form;

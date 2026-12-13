@@ -20,6 +20,7 @@ pub mod paper;
 pub mod records;
 pub mod risk;
 pub mod secrets;
+pub mod services;
 pub mod squawk;
 #[cfg(feature = "stand-in")]
 pub mod standin;

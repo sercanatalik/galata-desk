@@ -64,6 +64,8 @@ enum Stage {
         squawk: Entity<Squawk>,
         /// Which of the environment's sections is showing.
         room: Room,
+        /// Squawk's panel, open over the section from the footer.
+        squawk_open: bool,
         /// The user asked to switch while an order action awaited its
         /// answer, and has not yet confirmed leaving it.
         leaving: bool,
@@ -73,35 +75,33 @@ enum Stage {
     },
 }
 
-/// The sections of the open environment, in the top bar's order.
+/// The sections of the open environment, in the top bar's order
+/// (`desk-shell`): Funding is a tab of History, and Squawk is no section:
+/// it plays whichever is shown, and its panel opens from the footer.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Room {
     /// The whole book: every real account.
     Portfolio,
     Markets,
-    /// What the book's positions pay and earn in funding.
-    Funding,
-    /// What the book's accounts did.
-    History,
+    Algos,
     /// The book's risk, as galata-risk measures it.
     Risk,
+    /// What the book's accounts did, and what its positions pay and earn
+    /// in funding.
+    History,
     /// What galata-watcher watches and says.
     Watcher,
-    Algos,
-    Squawk,
 }
 
 impl Room {
     /// Every section, in the top bar's order.
-    pub const ALL: [Room; 8] = [
+    pub const ALL: [Room; 6] = [
         Room::Portfolio,
         Room::Markets,
-        Room::Funding,
-        Room::History,
-        Room::Risk,
-        Room::Watcher,
         Room::Algos,
-        Room::Squawk,
+        Room::Risk,
+        Room::History,
+        Room::Watcher,
     ];
 
     /// The section's name on its tab.
@@ -109,14 +109,24 @@ impl Room {
         match self {
             Room::Portfolio => "Portfolio",
             Room::Markets => "Markets",
-            Room::Funding => "Funding",
-            Room::History => "History",
-            Room::Risk => "Risk",
-            Room::Watcher => "Watcher",
             Room::Algos => "Algos",
-            Room::Squawk => "Squawk",
+            Room::Risk => "Risk",
+            Room::History => "History",
+            Room::Watcher => "Watcher",
         }
     }
+}
+
+/// The environment marker in words: `production · REAL ACCOUNTS`.
+pub fn marker_words(name: &str, real: bool, answering: bool) -> String {
+    let mut words = name.to_string();
+    if real {
+        words.push_str(" \u{00B7} REAL ACCOUNTS");
+    }
+    if !answering {
+        words.push_str(" \u{00B7} NOT ANSWERING");
+    }
+    words
 }
 
 /// What plays Squawk's clips: this Mac's audio, or nothing in a headless
@@ -202,7 +212,7 @@ impl Desk {
         if has("markets=1") {
             self.show_room(Room::Markets, cx);
         } else if has("funding=1") {
-            self.show_room(Room::Funding, cx);
+            self.show_funding(cx);
             if let Stage::Open { funding, .. } = &self.stage {
                 funding.update(cx, |view, cx| view.stage_for_shot(cx));
             }
@@ -216,7 +226,7 @@ impl Desk {
                 book.update(cx, |view, cx| view.stage_for_shot(cx));
             }
         } else if has("squawk=1") {
-            self.show_room(Room::Squawk, cx);
+            self.toggle_squawk(cx);
             if let Stage::Open { squawk, .. } = &self.stage {
                 squawk.update(cx, |view, cx| view.stage_for_shot(cx));
             }
@@ -368,6 +378,8 @@ impl Desk {
         };
         let records = cx.new(|cx| Records::new(client.clone(), window, cx));
         let funding = cx.new(|cx| BookFunding::new(client.clone(), window, cx));
+        // Funding is a tab of History, drawing the same view.
+        records.update(cx, |records, _| records.set_funding_view(funding.clone()));
         let funding_inputs = vec![
             cx.observe(&held, {
                 let funding = funding.clone();
@@ -435,6 +447,7 @@ impl Desk {
             squawk,
             // An environment opens on its book.
             room: Room::Portfolio,
+            squawk_open: false,
             leaving: false,
             _changes,
             _guards,
@@ -444,8 +457,30 @@ impl Desk {
 
     /// Show one of the environment's sections.
     pub fn show_room(&mut self, to: Room, cx: &mut Context<Self>) {
-        if let Stage::Open { room, .. } = &mut self.stage {
+        if let Stage::Open {
+            room, squawk_open, ..
+        } = &mut self.stage
+        {
             *room = to;
+            // Choosing a section closes Squawk's panel over it.
+            *squawk_open = false;
+            cx.notify();
+        }
+    }
+
+    /// Show History on its Funding tab: what the Funding section was.
+    #[cfg_attr(not(any(test, feature = "shot")), allow(dead_code))]
+    pub fn show_funding(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Open { records, .. } = &self.stage {
+            records.update(cx, |records, cx| records.show_funding(cx));
+        }
+        self.show_room(Room::History, cx);
+    }
+
+    /// Open or close Squawk's panel over the section shown.
+    pub fn toggle_squawk(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Open { squawk_open, .. } = &mut self.stage {
+            *squawk_open = !*squawk_open;
             cx.notify();
         }
     }
@@ -535,13 +570,19 @@ impl Desk {
             .text_color(tone)
             .text_size(gpui_kit::px(11.5))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD);
-        if real {
-            marker = marker.child("\u{25B2}").child("REAL ACCOUNTS");
-        }
+        // The name first, then REAL ACCOUNTS with its shape, then NOT
+        // ANSWERING (`desk-shell`).
         marker = marker.child(gpui_kit::SharedString::from(name.clone()));
-        if !answering {
-            marker = marker.child("NOT ANSWERING");
+        if real {
+            marker = marker
+                .child("\u{00B7}")
+                .child("\u{25B2}")
+                .child("REAL ACCOUNTS");
         }
+        if !answering {
+            marker = marker.child("\u{00B7}").child("NOT ANSWERING");
+        }
+        marker = marker.aria_label(marker_words(&name, real, answering));
         let mut row = h_flex().gap_2().child(marker.test_support()).child(
             Button::new("switch-environment")
                 .ghost()
@@ -675,6 +716,8 @@ impl Render for Desk {
                 algos,
                 squawk,
                 room,
+                squawk_open,
+                environment,
                 ..
             } => {
                 let names: Vec<&'static str> = Room::ALL.iter().map(|r| r.name()).collect();
@@ -690,37 +733,27 @@ impl Render for Desk {
                 {
                     {
                         let shown = *room;
-                        let (status, last_read) = match shown {
-                            Room::Portfolio => (book.read(cx).status_mark(), String::new()),
-                            Room::Markets => (
-                                markets.update(cx, |view, cx| view.status(cx)),
-                                String::new(),
-                            ),
-                            Room::Funding => (funding.read(cx).status_mark(), String::new()),
-                            Room::History => (records.read(cx).status_mark(), String::new()),
+                        let status = match shown {
+                            Room::Portfolio => book.read(cx).status_mark(),
+                            Room::Markets => markets.update(cx, |view, cx| view.status(cx)),
+                            // Its Funding tab says the Funding view's own state.
+                            Room::History if records.read(cx).showing_funding() => {
+                                funding.read(cx).status_mark()
+                            }
+                            Room::History => records.read(cx).status_mark(),
                             // Both read the environment's galata-markets,
                             // whose state the book's mark says.
-                            Room::Risk | Room::Watcher => {
-                                (book.read(cx).status_mark(), String::new())
-                            }
-                            _ => (algos.read(cx).status(), algos.read(cx).last_read()),
+                            Room::Risk | Room::Watcher => book.read(cx).status_mark(),
+                            Room::Algos => algos.read(cx).status(),
                         };
-                        let voice = squawk.read(cx).status();
-                        let footer = h_flex()
-                            .id("footer")
-                            .h(gpui_kit::px(30.))
-                            .px_4()
-                            .gap_4()
-                            .border_t_1()
-                            .border_color(Palette::line())
-                            .text_size(gpui_kit::px(12.))
-                            .text_color(Palette::muted())
-                            .child(div().font_family(crate::theme::MONO).child(last_read))
-                            // The voice service's connection, apart from
-                            // galata-markets'.
-                            .child(div().id("voice-status").child(voice).test_support())
-                            .test_support()
-                            .into_any_element();
+                        let footer = crate::footer::draw(
+                            &crate::footer::Footer::read(
+                                environment.read(cx),
+                                squawk.read(cx),
+                                crate::footer::now_ms(),
+                            ),
+                            cx,
+                        );
                         let body = match shown {
                             Room::Portfolio => book.clone().into_any_element(),
                             // The order ticket is the account's dialog:
@@ -735,12 +768,33 @@ impl Render for Desk {
                                         .map(|dialog| deferred(dialog).with_priority(3)),
                                 )
                                 .into_any_element(),
-                            Room::Funding => funding.clone().into_any_element(),
                             Room::History => records.clone().into_any_element(),
                             Room::Risk => risk.clone().into_any_element(),
                             Room::Watcher => watcher.clone().into_any_element(),
                             Room::Algos => algos.clone().into_any_element(),
-                            Room::Squawk => squawk.clone().into_any_element(),
+                        };
+                        // Squawk's panel, over the section, from the footer.
+                        let body = if *squawk_open {
+                            div()
+                                .relative()
+                                .size_full()
+                                .child(body)
+                                .child(
+                                    deferred(
+                                        div()
+                                            .id("squawk-panel")
+                                            .absolute()
+                                            .inset_0()
+                                            .occlude()
+                                            .bg(cx.theme().background)
+                                            .child(squawk.clone())
+                                            .test_support(),
+                                    )
+                                    .with_priority(2),
+                                )
+                                .into_any_element()
+                        } else {
+                            body
                         };
                         (Some(tabs), Some(status), body, Some(footer))
                     }
@@ -802,6 +856,21 @@ impl Render for Desk {
             .children(leftovers)
             .child(div().flex_1().min_h_0().child(body))
             .children(footer)
+    }
+}
+
+impl Desk {
+    /// The open environment and its Squawk, for the footer.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn environment_and_squawk(&self) -> Option<(Entity<Environment>, Entity<Squawk>)> {
+        match &self.stage {
+            Stage::Open {
+                environment,
+                squawk,
+                ..
+            } => Some((environment.clone(), squawk.clone())),
+            _ => None,
+        }
     }
 }
 

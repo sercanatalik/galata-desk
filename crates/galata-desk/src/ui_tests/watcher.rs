@@ -336,7 +336,9 @@ pub fn go_to_watcher(
 ) -> Entity<crate::watcher::WatcherSection> {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.within("sections").click(5usize, cx);
+        desk.update(cx, |desk, cx| {
+            desk.show_room(crate::desk::Room::Watcher, cx)
+        });
     })
     .unwrap();
     cx.run_until_parked();

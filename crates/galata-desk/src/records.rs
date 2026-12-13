@@ -57,6 +57,11 @@ pub struct Records {
     tables: [Entity<TableState<Grid>>; 4],
     /// What the last export did, and whether it failed.
     exported: Option<(String, bool)>,
+    /// The environment's Funding view, drawn as History's Funding tab
+    /// (`desk-shell`).
+    funding: Option<Entity<crate::book_funding::BookFunding>>,
+    /// The Funding tab is shown.
+    on_funding: bool,
     _read: Task<()>,
     drawn: RefCell<Drawn>,
 }
@@ -189,6 +194,8 @@ impl Records {
                 table(transfers, window, cx),
             ],
             exported: None,
+            funding: None,
+            on_funding: false,
             _read: Task::ready(()),
             drawn: RefCell::default(),
         };
@@ -345,7 +352,56 @@ impl Records {
 
     pub fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.on_funding = false;
         cx.notify();
+    }
+
+    /// Draw `funding` as the Funding tab.
+    pub fn set_funding_view(&mut self, funding: Entity<crate::book_funding::BookFunding>) {
+        self.funding = Some(funding);
+    }
+
+    /// Show the Funding tab.
+    pub fn show_funding(&mut self, cx: &mut Context<Self>) {
+        if self.funding.is_some() {
+            self.on_funding = true;
+            cx.notify();
+        }
+    }
+
+    /// Whether the Funding tab is shown.
+    pub fn showing_funding(&self) -> bool {
+        self.on_funding && self.funding.is_some()
+    }
+
+    /// The tabs: one per list, then Funding. Each list's count is shown
+    /// once it is read.
+    fn tab_bar(&self, read: Option<&Read>, cx: &mut Context<Self>) -> TabBar {
+        let mut names: Vec<String> = Tab::ALL
+            .iter()
+            .map(|tab| match read {
+                Some(read) => format!("{} ({})", tab.label(), read.rows(*tab)),
+                None => tab.label().to_string(),
+            })
+            .collect();
+        if self.funding.is_some() {
+            names.push("Funding".into());
+        }
+        let chosen = if self.showing_funding() {
+            Tab::ALL.len()
+        } else {
+            ix(self.tab)
+        };
+        TabBar::new("records-tabs")
+            .underline()
+            .selected_index(chosen)
+            .on_click(
+                cx.listener(|this, ix: &usize, _, cx| match Tab::ALL.get(*ix) {
+                    Some(tab) => this.set_tab(*tab, cx),
+                    None => this.show_funding(cx),
+                }),
+            )
+            .children(names)
     }
 
     /// Look this far back from now on: what is shown is of the old period
@@ -471,7 +527,14 @@ impl Records {
             .as_ref()
             .map(|read| records::csv(read, self.tab))
             .unwrap_or_default();
-        let name = format!("galata-{}-{date}.csv", self.tab.label().to_lowercase());
+        // The file is named by the list's first word: `galata-funding-…`.
+        let word = self
+            .tab
+            .label()
+            .split_whitespace()
+            .next()
+            .unwrap_or("history");
+        let name = format!("galata-{}-{date}.csv", word.to_lowercase());
         (text, name)
     }
 
@@ -571,11 +634,7 @@ impl Records {
             .child(div().flex_1())
             .child(period)
             .child(export);
-        let tabs = TabBar::new("records-tabs")
-            .underline()
-            .selected_index(ix(self.tab))
-            .on_click(cx.listener(|this, ix: &usize, _, cx| this.set_tab(Tab::ALL[*ix], cx)))
-            .children(Tab::ALL.map(|tab| format!("{} ({})", tab.label(), read.rows(tab))));
+        let tabs = self.tab_bar(Some(read), cx);
         let totals = h_flex()
             .id("records-totals")
             .gap_5()
@@ -637,6 +696,23 @@ impl Render for Records {
         *self.drawn.borrow_mut() = drawn.clone();
         let first = drawn.notices.first().cloned().unwrap_or_default();
         let read = self.read.clone();
+        // The Funding tab draws the environment's Funding view, whatever
+        // the lists' state.
+        if self.showing_funding()
+            && let Some(funding) = self.funding.clone()
+        {
+            let tabs = self.tab_bar(read.as_ref(), cx);
+            return div()
+                .id("records")
+                .size_full()
+                .child(
+                    gpui_kit::component::v_flex()
+                        .size_full()
+                        .child(h_flex().px_3().pt_2().flex_shrink_0().child(tabs))
+                        .child(div().flex_1().min_h_0().child(funding)),
+                )
+                .test_support();
+        }
         let body = match (drawn.state, &read) {
             ("unreachable", _) => Self::said(
                 "records-unreachable",

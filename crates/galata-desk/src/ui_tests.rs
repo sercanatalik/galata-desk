@@ -234,7 +234,9 @@ fn go_to_markets(
 ) -> Entity<Markets> {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.within("sections").click(1usize, cx);
+        desk.update(cx, |desk, cx| {
+            desk.show_room(crate::desk::Room::Markets, cx)
+        });
     })
     .unwrap();
     cx.run_until_parked();
@@ -516,7 +518,7 @@ fn at_the_smallest_window_the_three_columns_and_the_axes_all_show(cx: &mut TestA
     .unwrap();
 }
 
-// ---- The account footer --------------------------------------------------
+// ---- Tiles coloured by their move ------------------------------------------
 
 /// A snapshot whose tiles have a change over the period, in watchlist order.
 fn moving(changes: &[(&str, f64)]) -> MarketSnapshot {
@@ -1461,6 +1463,7 @@ mod option_workspace;
 mod records;
 mod risk;
 mod shared_watchlist;
+mod shell;
 mod squawk;
 mod ticket_accounts;
 mod ticket_limits;

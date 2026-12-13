@@ -404,6 +404,7 @@ impl Squawk {
 
     /// The voice service's connection, in a few words, apart from
     /// galata-markets'.
+    #[cfg(test)]
     pub fn status(&self) -> String {
         match (&self.problem, self.connected) {
             (_, false) => "voice not set".into(),
@@ -411,6 +412,37 @@ impl Squawk {
             (Some(_), _) => "voice not answering".into(),
             (None, _) if self.rules.read_ms().is_some() => "voice live".into(),
             (None, _) => "voice\u{2026}".into(),
+        }
+    }
+
+    /// Whether Squawk is muted: its sound, or every topic.
+    pub fn muted(&self) -> bool {
+        self.rules.sound_muted() || self.rules.all_muted()
+    }
+
+    /// The last clip spoken, as the footer names it (its kind in words),
+    /// and when its event happened, in milliseconds.
+    pub fn last_spoken(&self) -> Option<(String, u64)> {
+        self.rules
+            .items()
+            .filter(|item| {
+                matches!(
+                    item.state,
+                    State::Spoken | State::Speaking | State::Replaying
+                )
+            })
+            .max_by_key(|item| item.entry.seq)
+            .map(|item| (item.entry.kind.replace('_', " "), item.entry.time_ms))
+    }
+
+    /// The voice service, as the footer states it: `None` while it is
+    /// unknown.
+    pub fn voice_answers(&self) -> Option<bool> {
+        match (&self.problem, self.connected) {
+            (_, false) => None,
+            (Some(_), _) => Some(false),
+            (None, _) if self.rules.read_ms().is_some() => Some(true),
+            (None, _) => None,
         }
     }
 

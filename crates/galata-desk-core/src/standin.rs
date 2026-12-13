@@ -66,6 +66,11 @@ struct World {
     /// The paths of the streams open now.
     open: Vec<String>,
     closed: usize,
+    /// The services its health judgement lists (`desk-shell`).
+    services: Vec<Value>,
+    /// The watcher's health answer through the forwarding route: `None`
+    /// answers that the watcher does not answer.
+    watcher_health: Option<Value>,
 }
 
 struct Shared {
@@ -119,6 +124,8 @@ impl StandIn {
                 state: "well".into(),
                 open: Vec::new(),
                 closed: 0,
+                services: Vec::new(),
+                watcher_health: Some(json!({"last_ok_ms": now_ms()})),
             }),
             events,
         });
@@ -154,6 +161,21 @@ impl StandIn {
     /// routes answers that it is not admitted.
     pub fn refuses_the_login(&self) {
         self.world().admits = false;
+    }
+
+    /// The services the health judgement lists: each `(service, state)`,
+    /// such as `("exec:hyperliquid", "down")`.
+    pub fn judges(&self, services: &[(&str, &str)]) {
+        self.world().services = services
+            .iter()
+            .map(|(service, state)| json!({"service": service, "state": state}))
+            .collect();
+    }
+
+    /// The watcher's health answer, or `None` for a watcher that does not
+    /// answer.
+    pub fn watcher_says(&self, health: Option<Value>) {
+        self.world().watcher_health = health;
     }
 
     /// Say the deployment is `well`, `warning` or `down`.
@@ -300,8 +322,12 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
         },
         ("GET", ["v1", "health"]) => said(
             200,
-            json!({"at_micros": 1, "state": world.state, "services": []}),
+            json!({"at_micros": 1, "state": world.state, "services": world.services}),
         ),
+        ("GET", ["v1", "watcher", "health"]) if world.admits => match &world.watcher_health {
+            Some(health) => said(200, health.clone()),
+            None => refuse(502, "watcher not answering"),
+        },
         _ if !world.admits => refuse(401, "this login is not admitted"),
         ("GET", ["v1", "accounts"]) => said(200, accounts()),
         ("GET", ["v1", "accounts", venue, alias, "now"]) => said(200, now(venue, alias)),
@@ -949,4 +975,12 @@ fn orders(
         }
         _ => refuse(404, "the stand-in serves no such route"),
     }
+}
+
+/// This machine's clock, in milliseconds.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }

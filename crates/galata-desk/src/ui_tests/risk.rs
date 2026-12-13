@@ -81,7 +81,7 @@ fn go_to_risk(
             window.render_frame(cx);
             let risk = desk.read(cx).risk_view().unwrap();
             risk.update(cx, |view, _| view.set_clock(Arc::new(|| NOW)));
-            window.within("sections").click(4usize, cx);
+            desk.update(cx, |desk, cx| desk.show_room(crate::desk::Room::Risk, cx));
             risk
         })
         .unwrap();

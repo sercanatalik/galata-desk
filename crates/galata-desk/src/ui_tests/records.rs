@@ -38,9 +38,8 @@ fn open_with(
     read: Option<Records>,
 ) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
     let (window, desk, dir) = super::environment::open_in_development(cx, 900.);
-    cx.update_window(window.into(), |_, window, cx| {
-        // The tabs: the book, Markets, Funding, then History.
-        desk.update(cx, |desk, cx| desk.show_tab(3, window, cx));
+    cx.update_window(window.into(), |_, _window, cx| {
+        desk.update(cx, |desk, cx| desk.show_room(Room::History, cx));
         assert_eq!(desk.read(cx).room(), Some(Room::History));
         if let Some(read) = read {
             let view = desk.read(cx).records_view();

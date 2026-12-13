@@ -560,3 +560,35 @@ async fn a_live_stream_is_read_resumed_after_its_last_event_and_closed_when_drop
         MarketsError::Gone("the oldest held is 7".into())
     );
 }
+
+#[tokio::test]
+async fn the_footer_reads_galata_exec_by_venue_and_the_watcher_through_galata_markets() {
+    use galata_desk_core::services::{Exec, Standing, Watcher, exec_of, watcher_of};
+    let lab = StandIn::start("lab").await;
+    lab.judges(&[
+        ("capture:hyperliquid", "well"),
+        ("exec:hyperliquid", "down"),
+    ]);
+    let judged = lab.client().deployment().await.unwrap();
+    assert_eq!(
+        exec_of(&judged),
+        Exec::Venues(vec![("hyperliquid".into(), Standing::Down)])
+    );
+    lab.judges(&[]);
+    assert_eq!(
+        exec_of(&lab.client().deployment().await.unwrap()),
+        Exec::None
+    );
+
+    let watcher = galata_desk_core::watcher::Client::through(lab.client());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert_eq!(watcher_of(&watcher.health().await, now), Watcher::Ok);
+    lab.watcher_says(None);
+    assert_eq!(
+        watcher_of(&watcher.health().await, now),
+        Watcher::NotAnswering
+    );
+}
