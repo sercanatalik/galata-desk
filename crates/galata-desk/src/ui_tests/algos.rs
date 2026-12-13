@@ -420,7 +420,7 @@ fn older_trades_are_shown_on_request_and_an_earlier_epoch_is_chosen(cx: &mut Tes
     click(cx, window, "tab-trades");
     let d = drawn(cx, window, &room);
     assert_eq!(d.trades.len(), TRADES_AT_ONCE);
-    assert_eq!(d.trades[0], "BTC Buy 0.5 @ 1000");
+    assert_eq!(d.trades[0], "BTC Buy 0.5 @ 1000 order a1-r1-0");
     assert!(d.older);
     assert_eq!(d.epoch, "Epoch 3, the current one");
 
@@ -1546,4 +1546,126 @@ fn made_and_done_share_one_period_and_unknown_is_never_zero(cx: &mut TestAppCont
     );
     assert_eq!(d.made[1], "Fills: 20");
     assert_eq!(d.made[5], "Stuck cancels: unknown");
+}
+
+#[gpui_kit::test]
+fn the_limits_table_has_used_and_set_by_columns_and_marks_a_holding_near_its_cap(
+    cx: &mut TestAppContext,
+) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, Vec::new());
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(vec![tuned(true, 3)], Some(tuned_detail())),
+    );
+    click(cx, window, "tab-limits");
+    let d = drawn(cx, window, &room);
+    let row = |start: &str| {
+        d.limit_table
+            .iter()
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start} in {:?}", d.limit_table))
+            .clone()
+    };
+    // Gross first: the defaults, then what all positions hold of the cap.
+    assert_eq!(
+        d.limit_table[0],
+        "Gross | $100.00 | $500.00 | $650.00 of $2,000.00 | 33% | the defaults"
+    );
+    // A class with no figures of its own reads the defaults, set by them.
+    assert!(
+        row("crypto").ends_with("| the default"),
+        "{}",
+        row("crypto")
+    );
+    assert!(
+        row("commodities").ends_with("| order: default \u{b7} instrument: own"),
+        "{}",
+        row("commodities")
+    );
+    // 90% of its cap: marked as needing attention; 40% is not.
+    assert_eq!(
+        row("  xyz:SKHX"),
+        "  xyz:SKHX |  | $500.00 | $450.00 | \u{25B2} 90% | the default"
+    );
+    assert_eq!(
+        row("  BTC"),
+        "  BTC |  | $500.00 | $200.00 | 40% | the default"
+    );
+}
+
+#[gpui_kit::test]
+fn the_params_table_says_who_set_each_value_and_when_a_change_applies(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, Vec::new());
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(vec![tuned(true, 3)], Some(tuned_detail())),
+    );
+    click(cx, window, "tab-params");
+    let d = drawn(cx, window, &room);
+    assert_eq!(
+        d.params_columns,
+        [
+            "zeta_budget [commodities]: the default | now; higher needs it disabled",
+            "zeta_budget [crypto]: the default | now; higher needs it disabled",
+            "zeta_budget [equities]: its record | now; higher needs it disabled",
+            "zeta_stops: its record | now; higher needs it disabled",
+            "zeta_floor: the default | now; lower needs it disabled",
+            "zeta_mode: the default | at the next start",
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn an_algo_with_no_checks_reads_no_check_stated_on_each_order(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, Vec::new());
+    let mut of = detail("a1", json!({}));
+    of.orders = Some(vec![resting(1, "0xa"), resting(2, "0xb")]);
+    read(cx, window, &room, snapshot(vec![running("a1")], Some(of)));
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.tab, "Now");
+    assert!(
+        d.orders.iter().all(|o| o.ends_with(": no check stated")),
+        "{:?}",
+        d.orders
+    );
+    assert_eq!(
+        d.health[2],
+        "Orders: 2 resting | No check stated: its runner reports none."
+    );
+}
+
+#[gpui_kit::test]
+fn past_trades_carry_their_order_and_a_desk_change_its_login(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open_tall(cx, 4200.);
+    stand_in(cx, window, &room, Vec::new());
+    let mut of = detail("a1", json!({}));
+    of.changes = serde_json::from_value(json!([
+        {"action": "enable", "by": "desk", "at": now() - 60 * S, "login": "owner@example.com"},
+        {"action": "create", "by": "operator", "at": now() - 3600 * S}
+    ]))
+    .unwrap();
+    read(cx, window, &room, snapshot(vec![running("a1")], Some(of)));
+    click(cx, window, "tab-trades");
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.tab, "Past trades");
+    assert_eq!(d.trades[0], "BTC Buy 0.5 @ 1000 order a1-r1-0");
+    assert_eq!(
+        d.trades[1], "BTC Sell 0.5 @ 1001 order a1-r1-1",
+        "newest first"
+    );
+    click(cx, window, "older-trades");
+    assert_eq!(drawn(cx, window, &room).trades.len(), 2 * TRADES_AT_ONCE);
+    click(cx, window, "tab-changes");
+    let d = drawn(cx, window, &room);
+    assert_eq!(
+        d.changes,
+        ["Enabled by desk (owner@example.com)", "Created by operator"]
+    );
 }

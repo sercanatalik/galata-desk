@@ -243,6 +243,12 @@ pub struct Drawn {
     pub tab: String,
     /// The Limits tab, one line per row.
     pub limits: Vec<String>,
+    /// The Limits table, one row per line, its columns split by ` | `:
+    /// scope, per order, per instrument, holding, used, set by.
+    pub limit_table: Vec<String>,
+    /// The Params table's Set by and "A change applies" columns, as
+    /// `key: set by | applies`.
+    pub params_columns: Vec<String>,
     /// The Params tab, one line per value.
     pub params: Vec<String>,
     /// `shown`, `never`, `predates` or `none`.
@@ -1777,7 +1783,8 @@ impl Algos {
                                 .child(head("SIZE", 110.))
                                 .child(head("PRICE", 110.))
                                 .child(head("FEE", 90.))
-                                .child(head("REALISED", 110.)),
+                                .child(head("REALISED", 110.))
+                                .child(head("ORDER", 150.)),
                         )
                         .children(all.into_iter().take(self.trades_shown).map(|fill| {
                             let buy = fill.side.as_deref() == Some("bid");
@@ -1790,10 +1797,11 @@ impl Algos {
                                 .map(|p| f::usd(p, true))
                                 .unwrap_or_else(|| "-".into());
                             drawn.trades.push(format!(
-                                "{} {side} {} @ {}",
+                                "{} {side} {} @ {} order {}",
                                 or(&fill.ticker),
                                 or(&fill.size),
-                                or(&fill.price)
+                                or(&fill.price),
+                                or(&fill.order_id)
                             ));
                             h_flex()
                                 .py(px(5.))
@@ -1817,6 +1825,7 @@ impl Algos {
                                             .unwrap_or(Palette::faint()),
                                     ),
                                 )
+                                .child(cell(or(&fill.order_id), 150.).text_color(Palette::muted()))
                         }))
                         .when(more, |d| {
                             d.child(
@@ -1881,9 +1890,15 @@ impl Algos {
                         let cancelled = change.cancelled.filter(|n| *n > 0).map(|n| {
                             format!("{n} {} cancelled", if n == 1 { "order" } else { "orders" })
                         });
+                        // Who: the client, and for a change made through the
+                        // desk the login that made it.
+                        let who = match &change.login {
+                            Some(login) => format!("{} ({login})", change.by),
+                            None => change.by.clone(),
+                        };
                         drawn.changes.push(format!(
                             "{what} by {}{}",
-                            change.by,
+                            who,
                             cancelled
                                 .as_ref()
                                 .map(|c| format!(", {c}"))
@@ -1897,11 +1912,11 @@ impl Algos {
                             .child(div().w(px(130.)).flex_shrink_0().child(what))
                             .child(
                                 div()
-                                    .w(px(130.))
+                                    .w(px(260.))
                                     .flex_shrink_0()
                                     .font_family(MONO)
                                     .text_color(Palette::muted())
-                                    .child(change.by.clone()),
+                                    .child(who.clone()),
                             )
                             .child(
                                 div()
