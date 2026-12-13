@@ -619,7 +619,7 @@ fn history(venue: &str, alias: &str, kind: &str, query: &BTreeMap<String, String
             json!({
                 "side": "bid", "size": "0.05", "price": "99000", "fee": "0.4",
                 "closed_pnl": "0", "order_id": "501", "trade_id": "t1",
-                "placed_by": {"kind": "client", "name": "desk"}, "protective": false}),
+                "placed_by": {"by": "client", "name": "desk", "number": 1}, "protective": false}),
         )],
         "funding_payments" => vec![row(
             venue,

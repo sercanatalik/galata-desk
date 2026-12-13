@@ -25,24 +25,17 @@ pub enum PlacedBy {
 }
 
 impl PlacedBy {
-    /// From a row's `placed_by`: either the word alone (`outside`,
-    /// `unknown`) or `{"kind": …, "name": …}`, the kind also read from `by`
-    /// and the name from `number` (decided while applying, 2026-12-13: the
-    /// desk reads both shapes until galata-markets' is settled).
+    /// From a row's `placed_by`, as galata-markets states it:
+    /// `{"by": "client" | "algo" | "outside" | "unknown", "name", "number"}`.
+    /// An algo the registry does not name is named by its number. A row with
+    /// no `placed_by` is unknown.
     pub fn of(row: &Value) -> PlacedBy {
         let field = &row["placed_by"];
-        let (kind, name) = match field {
-            Value::String(word) => (Some(word.as_str()), None),
-            Value::Object(_) => (
-                field["kind"].as_str().or_else(|| field["by"].as_str()),
-                field["name"]
-                    .as_str()
-                    .map(str::to_string)
-                    .or_else(|| field["number"].as_u64().map(|n| n.to_string())),
-            ),
-            _ => (None, None),
-        };
-        match (kind, name) {
+        let name = field["name"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| field["number"].as_u64().map(|n| n.to_string()));
+        match (field["by"].as_str(), name) {
             (Some("client"), Some(name)) => PlacedBy::Client(name),
             (Some("algo"), Some(name)) => PlacedBy::Algo(name),
             (Some("outside"), _) => PlacedBy::Outside,
@@ -120,18 +113,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn placed_by_is_read_in_either_shape_and_unknown_where_not_stated() {
+    fn placed_by_is_read_as_galata_markets_states_it_and_unknown_where_not_stated() {
         let of = |v: Value| PlacedBy::of(&json!({ "placed_by": v }));
         assert_eq!(
-            of(json!({"kind": "client", "name": "desk"})),
+            of(json!({"by": "client", "name": "desk", "number": 1})),
             PlacedBy::Client("desk".into())
         );
         assert_eq!(
-            of(json!({"by": "algo", "number": 7})),
+            of(json!({"by": "algo", "name": null, "number": 7})),
             PlacedBy::Algo("7".into())
         );
-        assert_eq!(of(json!("outside")), PlacedBy::Outside);
-        assert_eq!(of(json!("unknown")), PlacedBy::Unknown);
+        assert_eq!(
+            of(json!({"by": "outside", "name": null, "number": null})),
+            PlacedBy::Outside
+        );
+        assert_eq!(
+            of(json!({"by": "unknown", "name": null, "number": null})),
+            PlacedBy::Unknown
+        );
         assert_eq!(PlacedBy::of(&json!({})), PlacedBy::Unknown);
         assert_eq!(PlacedBy::Client("desk".into()).words(), "By hand (desk)");
         assert!(PlacedBy::Client("mcp".into()).by_hand());
