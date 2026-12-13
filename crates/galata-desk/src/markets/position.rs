@@ -659,13 +659,17 @@ impl PositionPanel {
             )
         };
         // The position's own controls: an environment's are guarded by the
-        // position's account. Its take-profit and stop-loss are not set
-        // from here yet.
+        // position's account.
         let (can_close, can_tpsl) = {
             let portfolio = self.portfolio.read(cx);
+            let can_close = portfolio.can_act_on_position(market, cx);
             (
-                portfolio.can_act_on_position(market, cx),
-                !portfolio.is_through() && can_act,
+                can_close,
+                if portfolio.is_through() {
+                    can_close
+                } else {
+                    can_act
+                },
             )
         };
         *self.drawn_position.borrow_mut() = Some(model.clone());

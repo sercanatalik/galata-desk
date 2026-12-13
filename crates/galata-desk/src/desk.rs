@@ -338,7 +338,13 @@ impl Desk {
         let environment_words = crate::environment::words(&environment.read(cx).name(), real);
         held.update(cx, |held, _| {
             held.set_environment(environment_words.clone());
-            let (blocked, acting, close) = (book.downgrade(), book.downgrade(), book.downgrade());
+            let (blocked, acting, close, tpsl) = (
+                book.downgrade(),
+                book.downgrade(),
+                book.downgrade(),
+                book.downgrade(),
+            );
+            let tpsl_desk = desk.clone();
             held.set_through_positions(crate::portfolio::ThroughPositions {
                 blocked: std::rc::Rc::new(move |market, cx| {
                     blocked
@@ -354,6 +360,13 @@ impl Desk {
                     let _ = close.update(cx, |book, cx| book.open_close_in(market, window, cx));
                     // The form is the Portfolio section's, so it is shown.
                     let desk = desk.clone();
+                    cx.defer(move |cx| {
+                        let _ = desk.update(cx, |desk, cx| desk.show_room(Room::Portfolio, cx));
+                    });
+                }),
+                tpsl: std::rc::Rc::new(move |market, window, cx| {
+                    let _ = tpsl.update(cx, |book, cx| book.open_tpsl_in(market, window, cx));
+                    let desk = tpsl_desk.clone();
                     cx.defer(move |cx| {
                         let _ = desk.update(cx, |desk, cx| desk.show_room(Room::Portfolio, cx));
                     });

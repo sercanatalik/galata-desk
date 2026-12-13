@@ -153,7 +153,15 @@ pub fn read(outcome: &Outcome) -> Placed {
             .clone()
             .unwrap_or_else(|| "no reason was given".into())
     };
-    match (outcome.status.as_str(), filled) {
+    // A resting trigger has been stated as the venue's own word, with its
+    // JSON quotes kept (`"waitingForTrigger"`): it is waiting.
+    let status = outcome.status.trim_matches('"');
+    let status = if status.eq_ignore_ascii_case("waitingForTrigger") {
+        "waiting"
+    } else {
+        status
+    };
+    match (status, filled) {
         ("filled", size) => Placed::Filled { size, average },
         ("open" | "waiting", Some(size)) => Placed::Partly {
             size,
@@ -472,6 +480,16 @@ mod tests {
             "refused_by": "exec", "cancelled_by": "venue",
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_trigger_stated_in_the_venues_word_is_waiting() {
+        assert_eq!(
+            read(&outcome("\"waitingForTrigger\"", "0")),
+            Placed::Resting
+        );
+        assert_eq!(read(&outcome("waitingForTrigger", "0")), Placed::Resting);
+        assert_eq!(read(&outcome("waiting", "0")), Placed::Resting);
     }
 
     #[test]

@@ -4828,6 +4828,7 @@ mod book;
 mod book_funding;
 mod book_orders;
 mod book_positions;
+mod book_tpsl;
 mod choosing;
 mod environment;
 mod guards;

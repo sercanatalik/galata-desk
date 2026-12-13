@@ -252,6 +252,16 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An environment's levels are its Portfolio section's, guarded and
+        // confirmed there.
+        if self.actions.through {
+            if self.can_act_on_position(market, cx)
+                && let Some(hooks) = self.actions.through_positions.clone()
+            {
+                (hooks.tpsl)(market, window, cx);
+            }
+            return;
+        }
         if let Some(p) = self.market_position(market) {
             self.press_position("edit-tpsl", key(&p), window, cx);
         }

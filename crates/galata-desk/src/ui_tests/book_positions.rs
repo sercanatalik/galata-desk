@@ -60,11 +60,11 @@ pub(super) fn facts(mid: &str) -> Facts {
 #[derive(Default)]
 pub(super) struct Staged {
     pub(super) sent: RefCell<Vec<HandOrder>>,
-    answers: RefCell<VecDeque<Placed>>,
+    pub(super) answers: RefCell<VecDeque<Placed>>,
 }
 
 impl Staged {
-    fn closer(self: &Rc<Self>) -> Closer {
+    pub(super) fn closer(self: &Rc<Self>) -> Closer {
         let staged = self.clone();
         Rc::new(move |order| {
             staged.sent.borrow_mut().push(order);

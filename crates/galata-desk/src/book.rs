@@ -34,8 +34,9 @@ use crate::ui;
 mod actions;
 mod cancel_many;
 mod close;
+mod tpsl;
 #[cfg(test)]
-pub use actions::Actor;
+pub use actions::{Actor, Confirming};
 #[cfg(test)]
 pub use close::{Closer, Facts};
 
@@ -163,6 +164,8 @@ impl Book {
                 Col::number("Liq. price", 110.).sortable(),
                 Col::number("Margin", 170.).sortable(),
                 Col::number("Funding", 110.).sortable(),
+                // The levels resting, and the control that changes them.
+                Col::number("TP / SL", 170.),
                 // Close at a limit, close at market.
                 Col::number("Close", 150.).pinned(),
             ],
@@ -270,6 +273,7 @@ impl Book {
             .iter()
             .map(|p| {
                 let mut cells = position_cells(p);
+                cells.push(self.tpsl_cell(p));
                 cells.push(self.close_buttons(p));
                 cells
             })
@@ -279,6 +283,7 @@ impl Book {
             .iter()
             .map(|p| {
                 let mut keys = position_sort_keys(p);
+                keys.push(Key::Missing);
                 keys.push(Key::Missing);
                 keys
             })
@@ -314,6 +319,10 @@ impl Book {
         }
         if orders_changed {
             self.rebuild_orders(cx);
+            // A position's levels are read off its account's orders.
+            if !holdings_changed {
+                self.rebuild_positions(cx);
+            }
         }
         #[cfg(not(test))]
         self.read_history_when_due(cx);
@@ -907,6 +916,7 @@ impl Render for Book {
                 self.order_dialog(cx)
                     .or_else(|| self.many_dialog(cx))
                     .or_else(|| self.close_dialog(cx))
+                    .or_else(|| self.tpsl_dialog(cx))
                     .map(|dialog| gpui_kit::deferred(dialog).with_priority(3)),
             )
             .test_support()

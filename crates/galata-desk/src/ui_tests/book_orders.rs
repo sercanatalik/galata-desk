@@ -85,8 +85,8 @@ fn own() -> Vec<OpenOrder> {
 /// to give in turn (done where none is staged).
 #[derive(Default)]
 pub(super) struct Staged {
-    sent: RefCell<Vec<Change>>,
-    answers: RefCell<VecDeque<Acted>>,
+    pub(super) sent: RefCell<Vec<Change>>,
+    pub(super) answers: RefCell<VecDeque<Acted>>,
 }
 
 impl Staged {

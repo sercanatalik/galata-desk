@@ -94,6 +94,11 @@ pub(super) struct Acts {
     pub(super) many: Option<super::cancel_many::Many>,
     /// The orders a cancel of several was sent for and not yet answered.
     pub(super) pending_many: Vec<u64>,
+    /// The open take-profit and stop-loss form.
+    pub(super) tpsl: Option<super::tpsl::Setting>,
+    /// The position a change of its levels was sent for and not yet
+    /// answered.
+    pub(super) pending_tpsl: Option<u64>,
 }
 
 /// What a confirmation says, and whether it can be sent.
@@ -143,6 +148,7 @@ impl Book {
         self.acts.pending.is_some()
             || !self.acts.pending_many.is_empty()
             || !self.acts.pending_close.is_empty()
+            || self.acts.pending_tpsl.is_some()
     }
 
     /// Whether the open environment is answering: while it is not, no
@@ -318,6 +324,7 @@ impl Book {
         self.acts.report = None;
         self.acts.many = None;
         self.acts.closing = None;
+        self.acts.tpsl = None;
         self.acts.dialog = Some(match id {
             "amend-order" if !waits(&order) => {
                 let mut typing = Vec::new();
@@ -737,6 +744,7 @@ impl Book {
             .own
             .insert((venue.to_string(), alias.to_string()), own);
         self.rebuild_orders(cx);
+        self.rebuild_positions(cx);
         cx.notify();
     }
 

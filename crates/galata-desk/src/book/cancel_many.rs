@@ -106,6 +106,7 @@ impl Book {
         };
         self.acts.dialog = None;
         self.acts.closing = None;
+        self.acts.tpsl = None;
         self.acts.report = None;
         self.acts.many = Some(Many {
             account,

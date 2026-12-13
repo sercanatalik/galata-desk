@@ -68,6 +68,37 @@ pub(super) enum Closing {
     },
 }
 
+/// Read what an action on a position needs of `ticker` on `venue`: its size
+/// step, and its mid where galata-markets states one.
+#[cfg(not(test))]
+pub(super) async fn market_facts(
+    runtime: &std::sync::Arc<tokio::runtime::Runtime>,
+    client: galata_desk_core::markets::Client,
+    venue: String,
+    ticker: String,
+) -> Facts {
+    let read = runtime
+        .spawn(async move {
+            use galata_desk_core::markets::hand;
+            let listed = client
+                .instruments(&venue)
+                .await
+                .map_err(|e| e.to_string().trim_end_matches('.').to_string())?;
+            let asset = hand::asset(&listed, &ticker)
+                .ok_or_else(|| "galata-markets states no size step for this market".to_string())?;
+            // An action that needs no price is not stopped by one that
+            // cannot be read.
+            let mid = hand::mid(&client, &venue, &ticker).await.ok().flatten();
+            Ok::<_, String>(Facts::Got { asset, mid })
+        })
+        .await;
+    match read {
+        Ok(Ok(facts)) => facts,
+        Ok(Err(why)) => Facts::Failed(why),
+        Err(_) => Facts::Failed("the read was interrupted".into()),
+    }
+}
+
 /// A position's key in the table's controls.
 pub(super) fn key(p: &PositionRow) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -80,7 +111,7 @@ pub(super) fn key(p: &PositionRow) -> u64 {
     hasher.finish()
 }
 
-fn label(p: &PositionRow) -> String {
+pub(super) fn label(p: &PositionRow) -> String {
     if p.dex.is_empty() {
         p.market.clone()
     } else {
@@ -264,7 +295,7 @@ fn said(p: &PositionRow, to: &CloseTo, answered: Answered) -> (String, bool) {
 }
 
 impl Book {
-    fn positions(&self) -> &[PositionRow] {
+    pub(super) fn positions(&self) -> &[PositionRow] {
         self.snapshot
             .holdings
             .data
@@ -274,7 +305,7 @@ impl Book {
 
     /// The listed positions that can be closed: held on an account that
     /// takes this login's orders by hand, in an environment that answers.
-    fn closable(&self) -> Vec<PositionRow> {
+    pub(super) fn closable(&self) -> Vec<PositionRow> {
         self.positions()
             .iter()
             .filter(|p| !p.size.is_zero() && self.hand_reason(p.account.as_ref()).is_none())
@@ -320,6 +351,7 @@ impl Book {
     }
 
     fn open_closing(&mut self, closing: Closing, cx: &mut Context<Self>) {
+        self.acts.tpsl = None;
         self.acts.dialog = None;
         self.acts.many = None;
         self.acts.report = None;
@@ -341,6 +373,10 @@ impl Book {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if id == "edit-tpsl" {
+            self.open_tpsl_form(key, window, cx);
+            return;
+        }
         if self.acting() || !matches!(id, "close-limit" | "close-market") {
             return;
         }
@@ -442,31 +478,9 @@ impl Book {
                     let Some(account) = p.account.clone() else {
                         continue;
                     };
-                    let (client, ticker) = (client.clone(), p.market.clone());
-                    let read = runtime
-                        .spawn(async move {
-                            use galata_desk_core::markets::hand;
-                            let listed = client
-                                .instruments(&account.venue)
-                                .await
-                                .map_err(|e| e.to_string().trim_end_matches('.').to_string())?;
-                            let asset = hand::asset(&listed, &ticker).ok_or_else(|| {
-                                "galata-markets states no size step for this market".to_string()
-                            })?;
-                            // A limit close needs no price: one that cannot
-                            // be read stops only a market close.
-                            let mid = hand::mid(&client, &account.venue, &ticker)
-                                .await
-                                .ok()
-                                .flatten();
-                            Ok::<_, String>(Facts::Got { asset, mid })
-                        })
-                        .await;
-                    let facts = match read {
-                        Ok(Ok(facts)) => facts,
-                        Ok(Err(why)) => Facts::Failed(why),
-                        Err(_) => Facts::Failed("the read was interrupted".into()),
-                    };
+                    let facts =
+                        market_facts(&runtime, client.clone(), account.venue, p.market.clone())
+                            .await;
                     let still = this.update(cx, |this: &mut Self, cx| {
                         let wanted = key(p);
                         match &mut this.acts.closing {
@@ -693,7 +707,7 @@ impl Book {
         cx.notify();
     }
 
-    fn the_closer(&self, cx: &gpui_kit::App) -> Option<Closer> {
+    pub(super) fn the_closer(&self, cx: &gpui_kit::App) -> Option<Closer> {
         if let Some(closer) = &self.acts.closer {
             return Some(closer.clone());
         }

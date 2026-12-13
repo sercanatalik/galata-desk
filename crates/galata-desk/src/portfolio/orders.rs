@@ -466,6 +466,9 @@ pub struct ThroughPositions {
     pub acting: Rc<dyn Fn(&App) -> bool>,
     /// Open the close form for the position shown for a market.
     pub close: Rc<dyn Fn(&MarketId, &mut Window, &mut App)>,
+    /// Open the take-profit and stop-loss form for the position shown for a
+    /// market.
+    pub tpsl: Rc<dyn Fn(&MarketId, &mut Window, &mut App)>,
 }
 
 /// What is being asked of the user before anything is sent.
