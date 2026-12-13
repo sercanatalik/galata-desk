@@ -311,6 +311,16 @@ impl TilesPanel {
             .when(held, |d| {
                 d.child(div().size(px(7.)).rounded_full().bg(Palette::amber()))
             })
+            // The venue it trades on (`redesign-desk-markets`).
+            .child(
+                div()
+                    .id(("tile-venue", ix))
+                    .text_size(px(10.))
+                    .text_color(gpui_kit::rgb(SOFT))
+                    .aria_label(market_venue(&market))
+                    .child(market_venue(&market))
+                    .test_support(),
+            )
             .child(
                 div()
                     .flex_1()
@@ -503,9 +513,10 @@ impl TilesPanel {
                     None => DASH.to_string(),
                 })
             };
-            let d30 = window_text(|p| p.d30);
-            let ytd = window_text(|p| p.ytd);
-            let all = window_text(|p| p.all);
+            // The book's PnL in the market over 24 hours
+            // (`redesign-desk-markets`); the position panel keeps the
+            // 30-day, year-to-date and all-time windows.
+            let d1 = window_text(|p| p.d1);
 
             // What a screen reader says for the tile.
             if let Some(live) = &tile.live {
@@ -532,11 +543,10 @@ impl TilesPanel {
                 None => "loading".to_string(),
             };
             name.push_str(&format!(
-                ", position {}, 30-day PNL {}, year-to-date PNL {}, all-time PNL {}",
+                ", {}, position {}, 24-hour PNL {}",
+                market_venue(&market),
                 spoken(&position_text),
-                spoken(&d30),
-                spoken(&ytd),
-                spoken(&all),
+                spoken(&d1),
             ));
 
             let cell = |id: &'static str, label: &'static str, value: Option<String>| {
@@ -644,9 +654,7 @@ impl TilesPanel {
                         .border_t_1()
                         .border_color(Palette::text().opacity(0.13))
                         .child(cell("tile-pos", "Position", position_text.clone()))
-                        .child(cell("tile-30d", "30D PNL", d30.clone()))
-                        .child(cell("tile-ytd", "YTD PNL", ytd.clone()))
-                        .child(cell("tile-all", "All-time", all.clone())),
+                        .child(cell("tile-24h", "24H PNL", d1.clone())),
                 )
                 .into_any_element()
         };
@@ -1011,4 +1019,12 @@ impl TilesPanel {
     pub fn group_headings(&self) -> Vec<String> {
         self.headings.borrow().clone()
     }
+}
+
+/// The venue a tile's market trades on, as the tile names it.
+pub fn market_venue(market: &MarketId) -> &'static str {
+    // The perpetuals the tiles show are captured on one venue; a builder
+    // dex is that venue's too.
+    let _ = market;
+    "Hyperliquid"
 }

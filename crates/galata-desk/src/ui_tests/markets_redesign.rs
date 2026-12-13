@@ -143,3 +143,22 @@ fn the_ticket_marks_each_account_real_says_how_it_sends_and_reviews_in_dollars(
     );
     let _ = book;
 }
+
+#[gpui_kit::test]
+fn each_tile_names_its_venue(cx: &mut TestAppContext) {
+    let (snapshot, _) = read(&["BTC"]);
+    let (window, _desk, markets, _dir) = open_on_markets(cx, &["BTC"]);
+    cx.update_window(window.into(), |_, window, cx| {
+        markets.update(cx, |view, cx| view.set_snapshot(snapshot.clone(), cx));
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("tile-venue", 0usize)).label(),
+            Some("Hyperliquid")
+        );
+        let name = window.find(("tile", 0usize)).label().unwrap().to_string();
+        assert!(name.contains(", Hyperliquid, "), "{name}");
+        // The tile states the 24-hour PnL, not the longer windows.
+        assert!(window.try_find(("tile-30d", 0usize)).is_none());
+    })
+    .unwrap();
+}
