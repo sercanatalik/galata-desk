@@ -40,16 +40,21 @@ use crate::ui;
 /// The detail's tabs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
+    /// Holdings and resting orders (`redesign-desk-algos`).
     #[default]
-    Overview,
+    Now,
+    Trades,
     Limits,
     Params,
+    Changes,
 }
 
 impl Tab {
     fn name(self) -> &'static str {
         match self {
-            Tab::Overview => "Overview",
+            Tab::Now => "Now",
+            Tab::Trades => "Past trades",
+            Tab::Changes => "Changes",
             Tab::Limits => "Limits",
             Tab::Params => "Params",
         }
@@ -180,9 +185,11 @@ impl Algos {
             .pb_1()
             .border_b_1()
             .border_color(Palette::rule())
-            .child(tab(Tab::Overview, "tab-overview"))
+            .child(tab(Tab::Now, "tab-now"))
+            .child(tab(Tab::Trades, "tab-trades"))
             .child(tab(Tab::Limits, "tab-limits"))
             .child(tab(Tab::Params, "tab-params"))
+            .child(tab(Tab::Changes, "tab-changes"))
             .test_support()
             .into_any_element()
     }

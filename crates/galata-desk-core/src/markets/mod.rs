@@ -165,6 +165,12 @@ pub struct Status {
     pub checks: Option<Vec<Check>>,
 }
 
+/// What a halt answered.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Halted {
+    pub halted: bool,
+}
+
 /// The algo's own check of one order it tracks, as its runner reports it.
 /// It holds no size or price.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1100,6 +1106,18 @@ impl Client {
         let body = serde_json::to_value(limits).expect("limits serialise");
         self.ask(Method::PUT, &format!("/v1/algos/{name}/limits"), Some(body))
             .await
+    }
+
+    /// Halt an execution account: galata-exec cancels every open order on
+    /// it and places none until the operator resumes it. Sent once; the
+    /// desk holds no resume.
+    pub async fn halt(&self, venue: &str, alias: &str) -> Result<Halted, MarketsError> {
+        self.ask(
+            Method::POST,
+            &format!("/v1/exec/{venue}/{alias}/halt"),
+            Some(json!({})),
+        )
+        .await
     }
 
     /// Reset a paper account to `cash`, starting a new epoch: sent once.

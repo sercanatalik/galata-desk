@@ -67,7 +67,8 @@ pub fn real_card(all: &[Line]) -> Vec<String> {
         let share = lines::share_of_all(line, &totals.pnl[3])
             .map_or("unknown".to_string(), |s| format!("{s}%"));
         out.push(format!(
-            "{} {} {} {}",
+            "{} {} {} {} {}",
+            super::detail::shape(line.state),
             line.name,
             line.state.label(),
             line.pnl.map(figure).join(" "),
@@ -97,7 +98,8 @@ pub fn paper_card(all: &[Line]) -> Vec<String> {
     let mut out = vec!["Paper algos \u{00B7} PAPER \u{00B7} never added to the real total".into()];
     for line in &paper {
         out.push(format!(
-            "{} {} 7 days {} epoch {}",
+            "{} {} {} 7 days {} epoch {}",
+            super::detail::shape(line.state),
             line.name,
             line.state.label(),
             figure(line.pnl[1]),

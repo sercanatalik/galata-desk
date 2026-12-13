@@ -22,7 +22,7 @@ use crate::markets::{
 pub use crate::markets::EVERY;
 
 /// What the section shows of the algo chosen.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Detail {
     /// The algo it is of.
     pub name: String,
@@ -38,10 +38,35 @@ pub struct Detail {
     pub activity: Option<Activity>,
     /// Its record's changes, newest first.
     pub changes: Vec<Change>,
+    /// Its resting orders on its account (`redesign-desk-algos` D3): on a
+    /// real account those whose client id bears the algo's number, on a
+    /// paper account all of them. `None` where the account cannot be read.
+    pub orders: Option<Vec<crate::model::OrderRow>>,
+    /// Its execution account, for a real algo: halted or trading, and its
+    /// guard. `None` for a paper algo, or where it cannot be read.
+    pub account: Option<crate::markets::ExecAccount>,
+}
+
+/// The algo's own orders among its account's: on a paper account all of
+/// them; on a real account those whose client id bears its number, none
+/// where its record states no number.
+pub fn own_orders(algo: &Algo, rows: Vec<crate::model::OrderRow>) -> Vec<crate::model::OrderRow> {
+    if algo.on_paper() {
+        return rows;
+    }
+    rows.into_iter()
+        .filter(|o| {
+            algo.number.is_some()
+                && o.client_id
+                    .as_deref()
+                    .and_then(crate::markets::hand::algo_number)
+                    == algo.number
+        })
+        .collect()
 }
 
 /// Everything read, as of the last read that worked.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     /// A read has been answered or has failed at least once.
     pub asked: bool,
@@ -85,6 +110,24 @@ pub async fn detail(
         fills: client.fills(algo, epoch).await?,
         activity: client.activity(&algo.name, epoch).await?,
         changes: client.changes(&algo.name).await?,
+        // Read beside the detail: an account that cannot be read leaves
+        // these unknown and the rest of the detail standing.
+        orders: match client.account_now_value(&algo.venue, &algo.alias).await {
+            Ok(now) => {
+                let account = crate::model::AccountRef::new(&algo.venue, &algo.alias);
+                let (_, rows, _) =
+                    crate::book::account_rows(&account, &now, &crate::paper::PaperIds::default());
+                Some(own_orders(algo, rows))
+            }
+            Err(_) => None,
+        },
+        account: match algo.on_paper() {
+            true => None,
+            false => client.exec_accounts().await.ok().and_then(|all| {
+                all.into_iter()
+                    .find(|a| a.venue == algo.venue && a.alias == algo.alias)
+            }),
+        },
     })
 }
 

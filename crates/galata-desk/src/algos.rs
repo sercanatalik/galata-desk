@@ -54,6 +54,7 @@ use crate::theme::{MONO, Palette};
 use crate::ui;
 
 mod cards;
+mod detail;
 mod tabs;
 pub use tabs::Tab;
 
@@ -85,6 +86,12 @@ pub enum Write {
         name: String,
         batch: tuning::ParamsBatch,
     },
+    /// A real algo's execution account halted; the desk holds no resume.
+    Halt {
+        name: String,
+        venue: String,
+        alias: String,
+    },
 }
 
 impl Write {
@@ -93,7 +100,8 @@ impl Write {
             Write::Switch { name, .. }
             | Write::Reset { name, .. }
             | Write::Limits { name, .. }
-            | Write::Params { name, .. } => name,
+            | Write::Params { name, .. }
+            | Write::Halt { name, .. } => name,
         }
     }
 }
@@ -105,6 +113,7 @@ pub enum Wrote {
     Reset(Reset),
     Limited(LimitsChanged),
     Tuned(ParamsChanged),
+    Halted(galata_desk_core::markets::Halted),
 }
 
 /// Sends a write, once. The app's sends it to galata-markets; a test's
@@ -119,6 +128,10 @@ enum Dialog {
         switch: Switch,
     },
     Reset {
+        name: String,
+    },
+    /// Halt a real algo's execution account.
+    Halt {
         name: String,
     },
     /// Limits or params changed: what may go now, and what needs the algo
@@ -143,6 +156,7 @@ impl Dialog {
         match self {
             Dialog::Switch { name, .. }
             | Dialog::Reset { name }
+            | Dialog::Halt { name }
             | Dialog::Tune { name, .. }
             | Dialog::Raise { name, .. } => name,
         }
@@ -237,6 +251,20 @@ pub struct Drawn {
     pub edits: Vec<String>,
     /// Whether an edit holds a value that is not allowed.
     pub review_blocked: bool,
+    /// REAL or PAPER, and the "Trades" line (`redesign-desk-algos`).
+    pub tag: String,
+    pub trades_line: String,
+    /// Each algo's shape in the list, as `name: shape`.
+    pub shapes: Vec<String>,
+    /// The attention banner, if any.
+    pub banner: String,
+    /// The four checks, as `Name: word | line[ | wrong]`.
+    pub health: Vec<String>,
+    /// "Made and done": its period, then the PnL and each count for it.
+    pub made_period: String,
+    pub made: Vec<String>,
+    /// The Now tab's resting orders, with each one's check.
+    pub orders: Vec<String>,
     /// The stored values its declaration does not take.
     pub unfit: Vec<String>,
 }
@@ -262,6 +290,8 @@ pub struct Algos {
     awaiting: Option<Awaiting>,
     /// The detail's tab.
     tab: Tab,
+    /// Which of [`PERIODS`] "Made and done" is of.
+    made_period: usize,
     /// An edit of limits or params in progress.
     editing: Option<tabs::Editing>,
     /// The dialog to open once the write being sent is answered: the raise
@@ -379,6 +409,10 @@ fn report_of(write: &Write, answer: &Result<Wrote, MarketsError>) -> Report {
         } else {
             format!("{name}'s params already stood so; nothing changed.")
         }),
+        (Write::Halt { venue, alias, .. }, Ok(Wrote::Halted(_))) => plain(format!(
+            "{venue}/{alias} is halted: galata-exec cancels every open order on it and places \
+             none. Resuming it is the operator's."
+        )),
         (_, Ok(_)) => plain(format!("{name}: done.")),
         (_, Err(MarketsError::Unanswered)) => problem(format!(
             "galata-markets did not answer. The change may or may not have gone through, and \
@@ -407,7 +441,8 @@ impl Algos {
             pending: None,
             report: None,
             awaiting: None,
-            tab: Tab::Overview,
+            tab: Tab::Now,
+            made_period: 0,
             editing: None,
             next: None,
             cash,
@@ -494,6 +529,9 @@ impl Algos {
                         .set_params(name, &batch.set, &batch.clear)
                         .await
                         .map(Wrote::Tuned),
+                    Write::Halt { venue, alias, .. } => {
+                        client.halt(venue, alias).await.map(Wrote::Halted)
+                    }
                 };
                 let _ = tx.send(answer);
             });
@@ -684,14 +722,45 @@ impl Algos {
                 },
             },
         };
-        let reset = Control {
-            id: "control-reset",
-            name: "Reset PnL",
-            icon: ui::reset_icon(),
-            unavailable: busy.or_else(|| state::reset_unavailable(algo).map(str::to_string)),
-            opens: Dialog::Reset { name },
+        // A paper algo's account is reset; a real algo's account is halted
+        // (`redesign-desk-algos`), and never resumed from the desk.
+        let last = if algo.on_paper() {
+            Control {
+                id: "control-reset",
+                name: "Reset paper account",
+                icon: ui::reset_icon(),
+                unavailable: busy.or_else(|| {
+                    algo.enabled.then(|| {
+                        format!(
+                            "Disable {name} first: an account is not reset under a running algo."
+                        )
+                    })
+                }),
+                opens: Dialog::Reset { name },
+            }
+        } else {
+            let account = self
+                .detail()
+                .filter(|d| d.name == algo.name)
+                .and_then(|d| d.account.as_ref());
+            Control {
+                id: "control-halt",
+                name: "Halt account",
+                icon: ui::pause_icon(),
+                unavailable: busy.or_else(|| match account {
+                    None => Some(
+                        "Its execution account cannot be read from galata-exec's report."
+                            .to_string(),
+                    ),
+                    Some(a) if a.halted == Some(true) => {
+                        Some("The account is halted. Resuming it is the operator's.".to_string())
+                    }
+                    Some(_) => None,
+                }),
+                opens: Dialog::Halt { name },
+            }
         };
-        vec![pause, power, reset]
+        vec![pause, power, last]
     }
 
     fn open(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
@@ -804,6 +873,16 @@ impl Algos {
                 };
                 Write::Reset { name, alias, cash }
             }
+            Dialog::Halt { name } => {
+                let Some(algo) = self.snapshot.algos.iter().find(|a| a.name == name) else {
+                    return;
+                };
+                Write::Halt {
+                    venue: algo.venue.clone(),
+                    alias: algo.alias.clone(),
+                    name,
+                }
+            }
         };
         self.dialog = None;
         self.report = None;
@@ -887,6 +966,16 @@ impl Algos {
             self.epoch = None;
             self.tell_feed();
         }
+        // The account check reads halted at once; the next read states it.
+        if let (Write::Halt { .. }, Ok(Wrote::Halted(h))) = (&write, &answer)
+            && let Some(account) = self
+                .snapshot
+                .detail
+                .as_mut()
+                .and_then(|d| d.account.as_mut())
+        {
+            account.halted = Some(h.halted);
+        }
         // Read at once, whatever it answered.
         #[cfg(not(test))]
         if let Some(feed) = &self.feed {
@@ -962,6 +1051,9 @@ impl Algos {
                 let state = state::state_of(algo);
                 let chosen = self.chosen.as_deref() == Some(algo.name.as_str());
                 drawn.list.push(format!("{}: {}", algo.name, state.label()));
+                drawn
+                    .shapes
+                    .push(format!("{}: {}", algo.name, detail::shape(state)));
                 let warning = match state {
                     State::NotReporting => Some("Enabled, and its runner is not reporting."),
                     State::Failed => Some("Its runner says it failed."),
@@ -992,7 +1084,7 @@ impl Algos {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(ui::state_mark(state))
+                            .child(detail::mark(state))
                             .child(
                                 div()
                                     .flex_1()
@@ -1105,6 +1197,15 @@ impl Algos {
             }
         };
         drawn.runner = runner.clone();
+        drawn.tag = detail::tag(algo).to_string();
+        let epoch = self.detail().filter(|d| d.name == algo.name).and_then(|d| {
+            d.figures
+                .last()
+                .and_then(|f| f.epoch)
+                .or(d.activity.as_ref().and_then(|a| a.epoch))
+        });
+        let trades_line = detail::trades_line(algo, epoch);
+        drawn.trades_line = trades_line.clone();
         let failure = algo
             .status
             .as_ref()
@@ -1182,20 +1283,31 @@ impl Algos {
                                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                             .child(algo.name.clone()),
                                     )
-                                    .child(ui::state_badge(state))
+                                    .child(
+                                        div()
+                                            .id("algo-tag")
+                                            .px(px(6.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Palette::rule())
+                                            .text_size(px(11.))
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .child(detail::tag(algo))
+                                            .test_support(),
+                                    )
+                                    .child(detail::badge(state))
                                     .when(algo.paused && state != State::Paused, |d| {
-                                        d.child(ui::state_badge(State::Paused))
+                                        d.child(detail::badge(State::Paused))
                                     }),
                             )
                             .child(
-                                h_flex()
-                                    .gap_2()
+                                div()
+                                    .id("trades-line")
                                     .font_family(MONO)
                                     .text_size(px(12.5))
                                     .text_color(Palette::muted())
-                                    .child(algo.strategy.clone())
-                                    .child("\u{b7}")
-                                    .child(algo.account()),
+                                    .child(trades_line)
+                                    .test_support(),
                             )
                             .child(
                                 div()
@@ -1344,101 +1456,81 @@ impl Algos {
                 .child(body)
                 .test_support()
         });
+        // Each period is read; the one "Made and done" is of is drawn.
+        let tile = tiles.collect::<Vec<_>>().into_iter().nth(self.made_period);
         h_flex()
             .id("pnl-tiles")
             .gap_3()
-            .flex_wrap()
+            .flex_1()
             .items_stretch()
-            .children(tiles)
+            .children(tile)
             .test_support()
             .into_any_element()
     }
 
-    fn holdings(&self, drawn: &mut Drawn) -> AnyElement {
-        let detail = self.detail();
-        let held: Vec<_> = detail
-            .map(|d| {
-                d.holdings
-                    .iter()
-                    .filter(|h| h.size.as_deref().is_some_and(|s| f::sign(s) != 0))
-                    .collect()
+    /// "Made and done": the PnL and the counts under one period switch
+    /// (`redesign-desk-algos`), the epoch for a paper algo, the whole
+    /// history for a real one.
+    fn made_and_done(&self, algo: &Algo, drawn: &mut Drawn, cx: &mut Context<Self>) -> AnyElement {
+        let tiles = self.tiles(algo, drawn);
+        let activity = self.activity(drawn);
+        let last = if algo.on_paper() { "Epoch" } else { "All time" };
+        let labels = ["24 hours", "7 days", "30 days", last];
+        drawn.made_period = labels[self.made_period].to_string();
+        if let Some(tile) = drawn.tiles.get(self.made_period) {
+            drawn.made.push(tile.clone());
+        }
+        let chosen = self.made_period;
+        let columns = self
+            .detail()
+            .and_then(|d| d.activity.as_ref())
+            .map(|a| {
+                (0..PERIODS.len())
+                    .filter(|ix| a.periods.contains_key(PERIODS[*ix].1))
+                    .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let cell = |text: String, width: f32| {
-            div()
-                .w(px(width))
-                .flex_shrink_0()
-                .font_family(MONO)
-                .text_size(px(12.5))
-                .child(text)
-        };
-        let head = |text: &'static str, width: f32| {
-            div()
-                .w(px(width))
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(Palette::faint())
-                .child(text)
-        };
-        let body: AnyElement = if detail.is_none() {
-            ui::placeholder(px(200.), px(14.)).into_any_element()
-        } else if held.is_empty() {
-            drawn.holdings.push("flat".into());
-            ui::label("Flat: it holds nothing now.").into_any_element()
-        } else {
-            v_flex()
-                .child(
-                    h_flex()
-                        .pb(px(5.))
-                        .child(head("INSTRUMENT", 150.))
-                        .child(head("POSITION", 130.))
-                        .child(head("ENTRY", 120.))
-                        .child(head("MARK", 120.))
-                        .child(head("UNREALISED", 120.)),
-                )
-                .children(held.into_iter().map(|h| {
-                    let size = h.size.clone().unwrap_or_default();
-                    let unrealised = money(h.unrealised.as_ref(), true);
-                    drawn.holdings.push(format!(
-                        "{} {} entry {} mark {} unrealised {}",
-                        h.ticker,
-                        size,
-                        h.entry.as_deref().unwrap_or("unknown"),
-                        h.mark.as_deref().unwrap_or("unknown"),
-                        unrealised
-                    ));
-                    h_flex()
-                        .py(px(5.))
-                        .border_t_1()
-                        .border_color(Palette::rule())
-                        .child(cell(h.ticker.clone(), 150.))
-                        .child(cell(size.clone(), 130.).text_color(ui::tone_of(f::sign(&size))))
-                        .child(cell(
-                            h.entry.clone().unwrap_or_else(|| "unknown".into()),
-                            120.,
-                        ))
-                        .child(cell(
-                            h.mark.clone().unwrap_or_else(|| "unknown".into()),
-                            120.,
-                        ))
-                        .child(
-                            cell(unrealised, 120.).text_color(
-                                h.unrealised
-                                    .as_ref()
-                                    .map(|u| ui::tone_of(f::sign(u)))
-                                    .unwrap_or(Palette::muted()),
-                            ),
-                        )
-                }))
-                .into_any_element()
-        };
+        let at = columns.iter().position(|ix| *ix == chosen).or_else(|| {
+            // An earlier epoch has its one period alone.
+            (columns.len() == 1).then_some(0)
+        });
+        for line in &drawn.activity {
+            match (line.split_once(": "), at) {
+                (Some((name, values)), Some(at)) => {
+                    let value = values.split(", ").nth(at).unwrap_or("unknown");
+                    drawn.made.push(format!("{name}: {value}"));
+                }
+                _ => drawn.made.push(line.clone()),
+            }
+        }
         ui::panel()
-            .id("holdings")
+            .id("made-and-done")
             .px_4()
             .py_3()
             .gap_2()
-            .child(ui::heading("HOLDING NOW"))
-            .child(body)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(ui::heading("MADE AND DONE"))
+                    .child(
+                        TabBar::new("made-period")
+                            .segmented()
+                            .xsmall()
+                            .selected_index(self.made_period)
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                this.made_period = *ix;
+                                cx.notify();
+                            }))
+                            .children(labels),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(div().w(px(260.)).flex_shrink_0().child(tiles))
+                    .child(div().flex_1().min_w_0().child(activity)),
+            )
             .test_support()
             .into_any_element()
     }
@@ -1502,6 +1594,19 @@ impl Algos {
                     .iter()
                     .filter_map(|ix| of(*ix).counted_from_micros)
                     .max();
+                // Only the period "Made and done" is of; an earlier epoch's
+                // one period alone.
+                let keep: Vec<usize> = match shown.iter().position(|ix| *ix == self.made_period) {
+                    Some(at) => vec![at],
+                    None => (0..shown.len()).collect(),
+                };
+                let shown: Vec<usize> = keep.iter().map(|at| shown[*at]).collect();
+                let rows: Vec<(String, Vec<String>)> = rows
+                    .into_iter()
+                    .map(|(name, values)| {
+                        (name, keep.iter().map(|at| values[*at].clone()).collect())
+                    })
+                    .collect();
                 let width = 110.;
                 v_flex()
                     .child(
@@ -1558,12 +1663,8 @@ impl Algos {
                     .into_any_element()
             }
         };
-        ui::panel()
+        div()
             .id("activity")
-            .px_4()
-            .py_3()
-            .gap_2()
-            .child(ui::heading("ACTIVITY"))
             .child(body)
             .test_support()
             .into_any_element()
@@ -1894,7 +1995,7 @@ impl Algos {
                     }
                     (
                         "confirm-reset",
-                        format!("Reset {name}'s PnL?"),
+                        format!("Reset {}?", algo.account()),
                         v_flex()
                             .gap_3()
                             .child(dialog::facts(about))
@@ -1905,13 +2006,39 @@ impl Algos {
                                     .map(|p| dialog::message_line("reset-problem", p, true)),
                             )
                             .child(dialog::note(
-                                "The account starts a new epoch flat, with this cash. Its PnL \
-                                 and counts start again from zero; the earlier epochs' trades \
-                                 and PnL stay readable.",
+                                "The account starts a new epoch flat, with this cash: its \
+                                 positions and open orders are cleared, and this cannot be \
+                                 undone. Its PnL and counts start again from zero; the earlier \
+                                 epochs' trades and PnL stay readable.",
                             ))
                             .into_any_element(),
-                        "Reset PnL".to_string(),
+                        "Reset paper account".to_string(),
                         cash.is_ok(),
+                    )
+                }
+                Dialog::Halt { .. } => {
+                    let account = algo.account();
+                    (
+                        "confirm-halt",
+                        format!("Halt {account}?"),
+                        v_flex()
+                            .gap_3()
+                            .child(dialog::note(format!(
+                                "This stops every order on {account}, not only {name}'s."
+                            )))
+                            .child(dialog::facts(vec![
+                                ("Execution account", dialog::mono(account.clone())),
+                                ("Its algo", dialog::mono(name.clone())),
+                                ("Environment", dialog::mono(self.environment_words())),
+                            ]))
+                            .child(dialog::note(
+                                "galata-exec cancels every open order on the account and places \
+                                 none until it is resumed. Resuming is the operator's: the desk \
+                                 offers no resume.",
+                            ))
+                            .into_any_element(),
+                        format!("Halt {account}"),
+                        true,
                     )
                 }
                 Dialog::Tune { .. } => {
@@ -2074,9 +2201,19 @@ impl Render for Algos {
                 drawn.report = report.clone().map(|r| r.text).unwrap_or_default();
                 drawn.report_problem = report.as_ref().is_some_and(|r| r.problem);
                 let pending = self.pending.is_some();
+                // The banner and the four checks, under the header (D7).
+                let state_now = state::state_of(&algo);
+                let banner = detail::banner(&algo, state_now, now);
+                drawn.banner = banner.clone().unwrap_or_default();
+                let chosen_detail = self.detail().filter(|d| d.name == algo.name);
+                let checks = detail::health(&algo, chosen_detail, now);
+                drawn.health = checks.iter().map(detail::Health::text).collect();
+                let made = self.made_and_done(&algo, &mut drawn, cx);
                 v_flex()
                     .gap_3()
+                    .children(banner.map(detail::banner_element))
                     .child(header)
+                    .child(detail::strip(&checks))
                     .when(pending, |d| {
                         d.child(
                             div()
@@ -2120,16 +2257,26 @@ impl Render for Algos {
                             .child(text)
                             .test_support()
                     }))
+                    .child(made)
                     .child(self.tab_bar(&mut drawn, cx))
                     .map(|d| match self.tab {
-                        Tab::Overview => d
-                            .child(self.tiles(&algo, &mut drawn))
-                            .child(self.holdings(&mut drawn))
-                            .child(self.activity(&mut drawn))
-                            .child(self.trades(&algo, &mut drawn, cx))
-                            .child(self.changes(&mut drawn)),
+                        Tab::Now => {
+                            let (mut holdings, mut orders) = (Vec::new(), Vec::new());
+                            let body = detail::now_tab(
+                                &algo,
+                                chosen_detail,
+                                now,
+                                &mut holdings,
+                                &mut orders,
+                            );
+                            drawn.holdings = holdings;
+                            drawn.orders = orders;
+                            d.child(body)
+                        }
+                        Tab::Trades => d.child(self.trades(&algo, &mut drawn, cx)),
                         Tab::Limits => d.child(self.limits_tab(&algo, &mut drawn, cx)),
                         Tab::Params => d.child(self.params_tab(&algo, &mut drawn, cx)),
+                        Tab::Changes => d.child(self.changes(&mut drawn)),
                     })
                     .into_any_element()
             }
@@ -2194,6 +2341,11 @@ impl Algos {
         self.cash.update(cx, |input, cx| {
             input.set_value(text.to_string(), window, cx)
         });
+    }
+
+    pub fn set_made_period(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.made_period = ix.min(PERIODS.len() - 1);
+        cx.notify();
     }
 
     pub fn shown_epoch(&self) -> Option<u32> {
@@ -2341,7 +2493,7 @@ mod demo {
                        "order_id": format!("a1-k3f9qa-{}", 212 - i)})
             })
             .collect();
-        let detail = Detail {
+        let detail = Detail { account: None, orders: None,
             name: "a1".into(),
             asked_epoch: None,
             figures: vec![
@@ -2420,7 +2572,7 @@ impl Algos {
             Some("params") => self.tab = Tab::Params,
             _ => {}
         }
-        if has("edit=1") && self.tab != Tab::Overview {
+        if has("edit=1") && matches!(self.tab, Tab::Limits | Tab::Params) {
             self.start_editing(self.tab, window, cx);
             let typed: &[(&str, &str)] = if self.tab == Tab::Limits {
                 &[

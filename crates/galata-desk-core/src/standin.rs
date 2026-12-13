@@ -482,6 +482,10 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
             _ => refuse(404, "no paper account by that name"),
         },
         ("GET", ["v1", "exec", "accounts"]) => said(200, exec_accounts(world.halted)),
+        ("POST", ["v1", "exec", "hyperliquid", "acct", "halt"]) => {
+            world.halted = true;
+            said(200, json!({"halted": true, "by": "desk", "at": 1}))
+        }
         (_, ["v1", "exec", venue, alias, "orders", rest @ ..]) => {
             orders(&mut world, &method, venue, alias, rest, &query, body)
         }
