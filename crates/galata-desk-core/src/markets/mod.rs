@@ -813,6 +813,12 @@ impl Client {
             .ok_or(MarketsError::Unexpected { status: 200 })
     }
 
+    /// `GET /v1/accounts/{venue}/{alias}/now`: an account's state now, as
+    /// served.
+    pub async fn account_now_value(&self, venue: &str, alias: &str) -> Result<Value, MarketsError> {
+        self.get(&format!("/v1/accounts/{venue}/{alias}/now")).await
+    }
+
     /// `GET /v1/grants`: what this login is granted in this environment
     /// (`tailnet-admission`). `Ok(None)` where this galata-markets does not
     /// serve the read: an older one, which has not stated its grants.

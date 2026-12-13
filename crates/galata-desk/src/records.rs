@@ -778,6 +778,8 @@ impl Records {
                     taker: Some(buy),
                     order_id: "1001".into(),
                     trade_id: "t".into(),
+                    placed_by: galata_desk_core::placed::PlacedBy::Unknown,
+                    protective: false,
                 }
             };
         let read = Read {
@@ -799,6 +801,8 @@ impl Records {
                 reduce_only: true,
                 status: "filled".into(),
                 order_id: "1001".into(),
+                placed_by: galata_desk_core::placed::PlacedBy::Unknown,
+                protective: false,
             }],
             payments: vec![Payment {
                 account: two.clone(),

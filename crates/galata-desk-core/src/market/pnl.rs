@@ -176,6 +176,7 @@ mod tests {
             liquidation: None,
             margin: Decimal::ZERO,
             funding: Decimal::ZERO,
+            option: None,
         }
     }
 

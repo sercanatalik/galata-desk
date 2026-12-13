@@ -1146,6 +1146,7 @@ impl BookFunding {
                 margin: Decimal::ZERO,
                 funding: dec("-1.25"),
                 asset: None,
+                option: None,
             };
         self.set_positions(
             vec![

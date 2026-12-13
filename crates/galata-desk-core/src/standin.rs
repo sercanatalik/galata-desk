@@ -74,6 +74,8 @@ struct World {
     /// Whether it serves `/v1/grants`, as a galata-markets from before the
     /// read does not.
     serves_grants: bool,
+    /// Whether it lists a Derive account holding options.
+    options: bool,
 }
 
 struct Shared {
@@ -130,6 +132,7 @@ impl StandIn {
                 services: Vec::new(),
                 watcher_health: Some(json!({"last_ok_ms": now_ms()})),
                 serves_grants: true,
+                options: false,
             }),
             events,
         });
@@ -165,6 +168,12 @@ impl StandIn {
     /// routes answers that it is not admitted.
     pub fn refuses_the_login(&self) {
         self.world().admits = false;
+    }
+
+    /// List a Derive account holding a long call (delta 0.45) and a long
+    /// put (delta −0.30), each with its underlying's mark.
+    pub fn holds_options(&self) {
+        self.world().options = true;
     }
 
     /// Answer as a galata-markets from before the grants read.
@@ -353,7 +362,16 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 },
             }),
         ),
-        ("GET", ["v1", "accounts"]) => said(200, accounts()),
+        ("GET", ["v1", "accounts"]) => {
+            let mut listed = accounts();
+            if world.options {
+                listed["accounts"].as_array_mut().unwrap().push(json!({
+                    "venue": "derive-xyz", "alias": "opts", "name": null, "paper": false,
+                    "role": "sub_account", "kinds": {"margin": 100, "positions": 100}}));
+            }
+            said(200, listed)
+        }
+        ("GET", ["v1", "accounts", "derive-xyz", "opts", "now"]) => said(200, options_now()),
         ("GET", ["v1", "accounts", venue, alias, "now"]) => said(200, now(venue, alias)),
         ("GET", ["v1", "accounts", venue, alias, kind]) => {
             said(200, history(venue, alias, kind, &query))
@@ -505,11 +523,32 @@ fn live(shared: Arc<Shared>, path: &str, full: String) -> Response {
 fn accounts() -> Value {
     json!({"stream_reached": true, "accounts": [
         {"venue": "hyperliquid", "alias": "acct", "name": null, "paper": false,
+         "role": "master",
          "kinds": {"margin": 100, "positions": 100, "orders": 100, "fills": 90}},
         {"venue": "hyperliquid", "alias": "acct_s2", "name": null, "paper": false,
+         "role": "sub_account",
          "kinds": {"margin": 100, "positions": 100, "orders": null, "fills": null}},
         {"venue": "paper", "alias": "p1", "name": null, "paper": true, "epoch": 3,
          "kinds": {"positions": 100}}]})
+}
+
+/// A Derive account's state: two option positions.
+fn options_now() -> Value {
+    let set = |rows: Vec<Value>| json!({"read_micros": 100, "source": "rest", "rows": rows});
+    json!({"venue": "derive-xyz", "alias": "opts", "kinds": {
+        "margin": set(vec![row("derive-xyz", "opts", None, 100, json!({
+            "account_value": "5000", "margin_used": "100"}))]),
+        "positions": set(vec![
+            row("derive-xyz", "opts", Some("ETH-C"), 100, json!({
+                "instrument_type": "option", "size": "2", "entry_price": "150",
+                "mark": "160", "position_value": "320", "unrealised_pnl": "20",
+                "delta": "0.45", "underlying_mark": "4050"})),
+            row("derive-xyz", "opts", Some("BTC-P"), 100, json!({
+                "instrument_type": "option", "size": "0.1", "entry_price": "950",
+                "mark": "900", "position_value": "90", "unrealised_pnl": "-5",
+                "delta": "-0.30", "underlying_mark": "101000"})),
+        ]),
+    }})
 }
 
 fn row(venue: &str, alias: &str, ticker: Option<&str>, at: i64, own: Value) -> Value {
@@ -571,7 +610,8 @@ fn history(venue: &str, alias: &str, kind: &str, query: &BTreeMap<String, String
             80,
             json!({
                 "side": "bid", "size": "0.05", "price": "99000", "fee": "0.4",
-                "closed_pnl": "0", "order_id": "501", "trade_id": "t1"}),
+                "closed_pnl": "0", "order_id": "501", "trade_id": "t1",
+                "placed_by": {"kind": "client", "name": "desk"}, "protective": false}),
         )],
         "funding_payments" => vec![row(
             venue,

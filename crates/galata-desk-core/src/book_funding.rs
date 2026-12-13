@@ -308,6 +308,7 @@ mod tests {
             liquidation: None,
             margin: Decimal::ZERO,
             asset: None,
+            option: None,
         }
     }
 

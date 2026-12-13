@@ -618,3 +618,48 @@ async fn the_grants_are_read_and_an_older_galata_markets_states_none() {
     older.serves_no_grants();
     assert_eq!(older.client().grants().await, Ok(None));
 }
+
+#[tokio::test]
+async fn roles_makers_and_options_are_read_through_the_client() {
+    use galata_desk_core::placed::PlacedBy;
+    let lab = StandIn::trading_real_accounts("main").await;
+    lab.holds_options();
+    let client = lab.client();
+    let listed = client.accounts().await.unwrap();
+    let role = |alias: &str| {
+        listed
+            .iter()
+            .find(|a| a.alias == alias)
+            .and_then(|a| a.role.clone())
+    };
+    assert_eq!(role("acct").as_deref(), Some("master"));
+    assert_eq!(role("acct_s2").as_deref(), Some("sub_account"));
+    assert_eq!(role("opts").as_deref(), Some("sub_account"));
+    // A fill says who placed it.
+    let account = galata_desk_core::model::AccountRef::new("hyperliquid", "acct");
+    let read = galata_desk_core::records::read(
+        &client,
+        &[account],
+        &[galata_desk_core::records::Tab::Trades],
+        0,
+        1_000,
+    )
+    .await;
+    assert_eq!(read.trades[0].placed_by, PlacedBy::Client("desk".into()));
+    assert!(!read.trades[0].protective);
+    // An option position is counted at delta.
+    let now = client
+        .account_now_value("derive-xyz", "opts")
+        .await
+        .unwrap();
+    let at = galata_desk_core::model::AccountRef::new("derive-xyz", "opts");
+    let (holdings, _, _) = galata_desk_core::book::account_rows(
+        &at,
+        &now,
+        &galata_desk_core::paper::PaperIds::default(),
+    );
+    let call = &holdings.positions[0];
+    assert_eq!(call.usd_equivalent(), Some("3645".parse().unwrap()));
+    let put = &holdings.positions[1];
+    assert_eq!(put.usd_equivalent(), Some("-3030".parse().unwrap()));
+}

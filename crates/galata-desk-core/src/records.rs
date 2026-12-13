@@ -107,6 +107,10 @@ pub struct Trade {
     pub taker: Option<bool>,
     pub order_id: String,
     pub trade_id: String,
+    /// Who placed its order, as galata-markets states it.
+    pub placed_by: crate::placed::PlacedBy,
+    /// A protective order's fill.
+    pub protective: bool,
 }
 
 /// One change of an order's status.
@@ -126,6 +130,9 @@ pub struct OrderUpdate {
     /// The status, in the venue's words; empty where it stated none.
     pub status: String,
     pub order_id: String,
+    /// Who placed it, as galata-markets states it.
+    pub placed_by: crate::placed::PlacedBy,
+    pub protective: bool,
 }
 
 /// Funding one position paid or received in one settlement.
@@ -238,6 +245,8 @@ fn trade(account: &AccountRef, row: &Value) -> Option<Trade> {
         taker: row["crossed"].as_bool(),
         order_id: text(row, "order_id").unwrap_or_default(),
         trade_id: text(row, "trade_id").unwrap_or_default(),
+        placed_by: crate::placed::PlacedBy::of(row),
+        protective: crate::placed::protective(row),
     })
 }
 
@@ -255,6 +264,8 @@ fn order(account: &AccountRef, row: &Value) -> Option<OrderUpdate> {
         reduce_only: row["reduce_only"].as_bool().unwrap_or(false),
         status: text(row, "status").unwrap_or_default(),
         order_id: text(row, "order_id")?,
+        placed_by: crate::placed::PlacedBy::of(row),
+        protective: crate::placed::protective(row),
     })
 }
 

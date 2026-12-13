@@ -5,4 +5,5 @@
 
 pub mod feed;
 pub mod format;
+pub mod lines;
 pub mod state;

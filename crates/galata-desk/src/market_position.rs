@@ -335,6 +335,7 @@ mod tests {
             liquidation: Some(d("1412.6")),
             margin: d("4743.08"),
             funding: d("-18.42"),
+            option: None,
         }
     }
 

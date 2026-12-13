@@ -264,6 +264,7 @@ fn position(market: &str, dex: &str, value: i64) -> PositionRow {
         liquidation: None,
         margin: Decimal::ZERO,
         funding: Decimal::ZERO,
+        option: None,
     }
 }
 
@@ -1452,6 +1453,7 @@ mod book;
 mod book_funding;
 mod book_orders;
 mod book_positions;
+mod book_redesign;
 mod book_tpsl;
 mod choosing;
 mod environment;
@@ -1498,6 +1500,7 @@ fn eth_long_row() -> PositionRow {
         liquidation: Some(dec("1412.6")),
         margin: dec("4743.08"),
         funding: dec("-18.42"),
+        option: None,
     }
 }
 

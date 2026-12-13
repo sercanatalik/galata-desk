@@ -21,6 +21,10 @@ pub struct Account {
     pub name: Option<String>,
     #[serde(default)]
     pub paper: bool,
+    /// `master` or `sub_account`, as its ledger last recorded it; `None`
+    /// where none is recorded, or from a galata-markets that states none.
+    #[serde(default)]
+    pub role: Option<String>,
     /// A paper account's epoch.
     #[serde(default)]
     pub epoch: Option<u32>,

@@ -38,6 +38,8 @@ pub struct AccountState {
     pub account: AccountRef,
     /// The venue's own name for it, where it has one.
     pub name: Option<String>,
+    /// `master` or `sub_account`, where galata-markets states it.
+    pub role: Option<String>,
     /// Its account value; `None` until it has been read, or where
     /// galata-markets holds no margin state of it.
     pub equity: Option<Decimal>,
@@ -123,6 +125,14 @@ fn rows<'a>(now: &'a Value, kind: &str) -> &'a [Value] {
         .unwrap_or(&[])
 }
 
+/// Whether a position row is an option's: as galata-markets states its
+/// instrument's type, or by the option fields it carries.
+fn is_option(row: &Value) -> bool {
+    row["instrument_type"].as_str() == Some("option")
+        || row["contract_type"].as_str() == Some("option")
+        || row["option_type"].is_string()
+}
+
 /// One account's holdings and open orders from its `/now` answer, each row
 /// naming the account.
 pub fn account_rows(
@@ -140,6 +150,14 @@ pub fn account_rows(
         }
         if row["mode"].as_str() == Some("isolated") {
             position.mode = crate::model::MarginMode::Isolated;
+        }
+        // An option is counted at delta (`redesign-desk-portfolio` D3): its
+        // per-unit delta and its underlying's mark, each where stated.
+        if is_option(row) {
+            position.option = Some(crate::model::OptionDelta {
+                delta: dec(row, "delta"),
+                underlying_mark: dec(row, "underlying_mark").or_else(|| dec(row, "index_price")),
+            });
         }
     }
     for balance in &mut holdings.balances {
@@ -267,6 +285,7 @@ async fn read(
                 AccountState {
                     account: at,
                     name: account.name.clone(),
+                    role: account.role.clone(),
                     equity: margin.equity,
                     margin_used: margin.used,
                     withdrawable: margin.withdrawable,
@@ -296,6 +315,7 @@ async fn read(
                 AccountState {
                     account: at,
                     name: account.name.clone(),
+                    role: account.role.clone(),
                     // As last read: old, and said to be.
                     equity: before.and_then(|a| a.equity),
                     margin_used: before.and_then(|a| a.margin_used),

@@ -76,9 +76,42 @@ pub struct PositionRow {
     /// The market as an action names it. `None` until the venue's list of
     /// the dex's markets is known; the position cannot be acted on then.
     pub asset: Option<Asset>,
+    /// For an option: its delta and its underlying's mark, each `None`
+    /// where not stated. `None` for a perpetual, whose delta is 1.
+    pub option: Option<OptionDelta>,
+}
+
+/// What an option position is counted at (`redesign-desk-portfolio` D3).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OptionDelta {
+    /// Delta per unit of the position, signed: a put's is negative.
+    pub delta: Option<Decimal>,
+    /// The underlying's mark.
+    pub underlying_mark: Option<Decimal>,
 }
 
 impl PositionRow {
+    /// Its delta: 1 for a perpetual, the option's where stated.
+    pub fn delta(&self) -> Option<Decimal> {
+        match &self.option {
+            None => Some(Decimal::ONE),
+            Some(o) => o.delta,
+        }
+    }
+
+    /// Its USD equivalent, signed: size × mark for a perpetual, size ×
+    /// delta × the underlying's mark for an option. `None` where a figure
+    /// it needs is not stated.
+    pub fn usd_equivalent(&self) -> Option<Decimal> {
+        match &self.option {
+            None => self
+                .mark
+                .map(|mark| self.size * mark)
+                .or(Some(self.signed_value())),
+            Some(o) => Some(self.size * o.delta? * o.underlying_mark?),
+        }
+    }
+
     pub fn is_long(&self) -> bool {
         self.size >= Decimal::ZERO
     }

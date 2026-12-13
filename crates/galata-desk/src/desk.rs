@@ -407,6 +407,15 @@ impl Desk {
                 }
             }),
         ];
+        // Portfolio's "Open Algos" shows the Algos section.
+        {
+            let desk = cx.weak_entity();
+            book.update(cx, |book, _| {
+                book.set_open_algos(std::rc::Rc::new(move |cx| {
+                    let _ = desk.update(cx, |desk, cx| desk.show_room(Room::Algos, cx));
+                }))
+            });
+        }
         let algos = cx.new(|cx| {
             let mut algos = Algos::new(client.clone(), window, cx);
             algos.set_environment(environment_words.clone());
