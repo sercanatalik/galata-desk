@@ -3226,6 +3226,19 @@ impl Markets {
         self.model.update(cx, |m, _| m.open_history = Some(open));
     }
 
+    /// A market's mark, where galata-markets states one now.
+    pub fn mark_of(
+        &self,
+        market: &str,
+        cx: &gpui_kit::App,
+    ) -> Option<galata_desk_core::rust_decimal::Decimal> {
+        self.model
+            .read(cx)
+            .tile_of(&MarketId::new(market))
+            .live
+            .map(|live| live.mark)
+    }
+
     /// The grid under the chart.
     #[cfg(test)]
     pub fn grid(&self) -> Entity<blotter::BlotterPanel> {

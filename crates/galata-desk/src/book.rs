@@ -1028,6 +1028,16 @@ impl Render for Book {
 
 impl Book {
     /// The open orders as the Orders tab draws them, for Markets' grid.
+    /// Every held position, as last read.
+    pub fn held_positions(&self) -> Vec<galata_desk_core::model::PositionRow> {
+        self.snapshot
+            .holdings
+            .data
+            .as_ref()
+            .map(|h| h.positions.clone())
+            .unwrap_or_default()
+    }
+
     pub fn orders_grid<'a>(&self, cx: &'a gpui_kit::App) -> &'a Grid {
         self.orders.read(cx).delegate()
     }

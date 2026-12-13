@@ -74,6 +74,8 @@ enum Stage {
         _algo_lines: Subscription,
         /// Hands Watcher the book's risk limits.
         _limits: Subscription,
+        /// Hands Watcher the held positions, and redraws its marks.
+        _held: Vec<Subscription>,
         /// Hands Markets' grid the book's orders and History's fills.
         _grid_inputs: Vec<Subscription>,
     },
@@ -498,6 +500,27 @@ impl Desk {
         markets.update(cx, |view, cx| {
             view.set_watcher(Some(watcher_link.clone()), cx)
         });
+        // Watcher's rows: each level's market mark, and each held position
+        // against its liquidation price (`redesign-desk-watcher`).
+        watcher.update(cx, |view, _| {
+            let markets = markets.downgrade();
+            view.set_mark_source(std::rc::Rc::new(move |market, cx| {
+                markets.upgrade()?.read(cx).mark_of(market, cx)
+            }));
+        });
+        let _held = vec![
+            cx.observe(&book, {
+                let watcher = watcher.clone();
+                move |_, book, cx| {
+                    let held = book.read(cx).held_positions();
+                    watcher.update(cx, |view, cx| view.set_held(held, cx));
+                }
+            }),
+            cx.observe(&markets, {
+                let watcher = watcher.clone();
+                move |_, _, cx| watcher.update(cx, |_, cx| cx.notify())
+            }),
+        ];
         let name = environment.read(cx).name();
         let squawk = cx.new(|cx| Squawk::new(player(), client, name, cx));
         self.stage = Stage::Open {
@@ -520,6 +543,7 @@ impl Desk {
             _guards,
             _algo_lines,
             _limits,
+            _held,
             _grid_inputs,
         };
         cx.notify();

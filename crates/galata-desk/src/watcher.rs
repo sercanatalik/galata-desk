@@ -40,9 +40,18 @@ struct Editing {
     direction: Direction,
 }
 
+/// Where a market's mark is read from: galata-markets, through Markets.
+pub type MarkSource = std::rc::Rc<dyn Fn(&str, &gpui_kit::App) -> Option<Decimal>>;
+
 pub struct WatcherSection {
     link: Entity<WatcherLink>,
     add: Entity<LevelForm>,
+    /// The add form is open ("Add a level…").
+    adding: bool,
+    /// Each level's market mark.
+    marks: Option<MarkSource>,
+    /// The held positions, each a near-liquidation row.
+    held: Vec<galata_desk_core::model::PositionRow>,
     editing: Option<Editing>,
     near_liq: Entity<InputState>,
     move_pct: Entity<InputState>,
@@ -62,10 +71,14 @@ impl WatcherSection {
         let near_liq = cx.new(|cx| InputState::new(window, cx).placeholder("15"));
         let move_pct = cx.new(|cx| InputState::new(window, cx).placeholder("1"));
         let on_add = cx.subscribe(&add, |this, _, event, cx| {
-            if let LevelFormEvent::Saved = event {
-                this.message = Some(("Level saved. It is armed.".into(), false));
-                cx.notify();
+            match event {
+                LevelFormEvent::Saved => {
+                    this.message = Some(("Level saved. It is armed.".into(), false));
+                    this.adding = false;
+                }
+                LevelFormEvent::Cancelled => this.adding = false,
             }
+            cx.notify();
         });
         let link_changes = cx.observe_in(&link, window, |this, link, window, cx| {
             this.on_snapshot(&link, window, cx);
@@ -74,6 +87,9 @@ impl WatcherSection {
         let mut this = Self {
             link: link.clone(),
             add,
+            adding: false,
+            marks: None,
+            held: Vec::new(),
             editing: None,
             near_liq,
             move_pct,
@@ -432,15 +448,35 @@ impl WatcherSection {
             .config()
             .map(|c| c.levels.clone())
             .unwrap_or_default();
+        let liquidation = self.liquidation_rows_panel(cx);
+        // "Add a level…" opens the add form; nothing is saved until it is.
+        let add = match self.adding {
+            true => div().pb_2().child(self.add.clone()).into_any_element(),
+            false => div()
+                .pb_2()
+                .child(
+                    Button::new("add-level-open")
+                        .small()
+                        .outline()
+                        .label("Add a level\u{2026}")
+                        .disabled(!editable)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.adding = true;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        };
         let rows = levels.into_iter().enumerate().map(|(ix, level)| {
             let id = level.id.clone().unwrap_or_default();
             let editing = self.editing.as_ref().filter(|e| e.id == id);
-            let state = match level.fired() {
-                Some(t) => div()
-                    .text_color(Palette::muted())
-                    .child(format!("fired {}", clock(t))),
-                None => div().text_color(Palette::amber()).child("armed"),
-            };
+            let state = div()
+                .text_color(if level.fired().is_some() {
+                    Palette::muted()
+                } else {
+                    Palette::amber()
+                })
+                .child(self.level_state(&level, cx));
             let row = h_flex()
                 .id(("level-row", ix))
                 .gap_3()
@@ -507,7 +543,7 @@ impl WatcherSection {
                             .text_color(Palette::muted())
                             .child(level.note.clone().unwrap_or_default()),
                     )
-                    .child(div().w(px(110.)).text_size(px(12.5)).child(state))
+                    .child(div().w(px(230.)).text_size(px(12.5)).child(state))
                     .when(fired, |d| {
                         d.child(
                             Button::new(("level-rearm", ix))
@@ -551,8 +587,9 @@ impl WatcherSection {
             .child(ui::label(
                 "Each fires once when the price crosses it, judged on the minute's high and low, then waits to be re-armed. Armed levels are drawn on the Markets chart.",
             ))
-            .child(div().pb_2().child(self.add.clone()))
+            .child(add)
             .children(rows)
+            .child(liquidation)
             .into_any_element()
     }
 
@@ -1039,5 +1076,137 @@ impl WatcherSection {
             e.note
                 .update(cx, |i, cx| i.set_value(note.to_string(), window, cx));
         }
+    }
+}
+
+impl WatcherSection {
+    /// Where each level's market mark is read from.
+    pub fn set_mark_source(&mut self, marks: MarkSource) {
+        self.marks = Some(marks);
+    }
+
+    /// The held positions, for their near-liquidation rows.
+    pub fn set_held(
+        &mut self,
+        held: Vec<galata_desk_core::model::PositionRow>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.held != held {
+            self.held = held;
+            cx.notify();
+        }
+    }
+
+    fn mark(&self, market: &str, cx: &gpui_kit::App) -> Option<Decimal> {
+        self.marks.as_ref().and_then(|marks| marks(market, cx))
+    }
+
+    /// A level's state: fired with its time, or the market's mark and how
+    /// far it is from the level, as a share of the mark to one decimal.
+    fn level_state(&self, level: &galata_desk_core::watcher::Level, cx: &gpui_kit::App) -> String {
+        if let Some(t) = level.fired() {
+            return format!("fired {}", clock(t));
+        }
+        match self.mark(&level.market, cx).filter(|m| !m.is_zero()) {
+            Some(mark) => format!(
+                "mark {} \u{b7} waiting, {:.1}% away",
+                f::price(mark),
+                ((level.price - mark).abs() / mark * Decimal::from(100)).round_dp(1)
+            ),
+            None => "mark unknown".to_string(),
+        }
+    }
+
+    /// Each call level as listed: market, alert, level and state, for tests.
+    #[cfg(test)]
+    pub fn level_rows(&self, cx: &gpui_kit::App) -> Vec<String> {
+        self.snapshot(cx)
+            .config
+            .config()
+            .map(|c| c.levels.clone())
+            .unwrap_or_default()
+            .iter()
+            .map(|level| {
+                format!(
+                    "{} \u{b7} {} {} \u{b7} {}",
+                    level.market,
+                    level.direction.label(),
+                    f::price(level.price),
+                    self.level_state(level, cx)
+                )
+            })
+            .collect()
+    }
+
+    /// One row per held position: near liquidation within the watcher's
+    /// distance, its mark, and clear or near with how far it is. No edit:
+    /// the distance is set in the Near liquidation panel.
+    pub fn liquidation_rows(&self, cx: &gpui_kit::App) -> Vec<(String, bool)> {
+        let within = self
+            .snapshot(cx)
+            .config
+            .config()
+            .map(|c| c.near_liquidation_pct);
+        let within_words = within
+            .map(|w| format!("within {}%", w.normalize()))
+            .unwrap_or_else(|| "within the watcher's distance".into());
+        self.held
+            .iter()
+            .filter(|p| !p.size.is_zero())
+            .map(|p| {
+                let account = p
+                    .account
+                    .as_ref()
+                    .map(|a| format!(" \u{b7} {}", a.label()))
+                    .unwrap_or_default();
+                let mark = p.mark.filter(|m| !m.is_zero());
+                let (state, near) = match (mark, p.liquidation) {
+                    (_, None) => ("clear, no liquidation price".to_string(), false),
+                    (None, Some(_)) => ("mark unknown".to_string(), false),
+                    (Some(mark), Some(liq)) => {
+                        let away = ((mark - liq).abs() / mark * Decimal::from(100)).round_dp(1);
+                        match within {
+                            Some(w) if away <= w => (format!("near, {away:.1}% away"), true),
+                            _ => ("clear".to_string(), false),
+                        }
+                    }
+                };
+                (
+                    format!(
+                        "{}{account} \u{b7} near liquidation, {within_words} \u{b7} mark {} \u{b7} {state}",
+                        p.market,
+                        mark.map(f::price).unwrap_or_else(|| "unknown".into())
+                    ),
+                    near,
+                )
+            })
+            .collect()
+    }
+
+    fn liquidation_rows_panel(&self, cx: &gpui_kit::App) -> AnyElement {
+        let rows = self.liquidation_rows(cx);
+        v_flex()
+            .id("near-liquidation-rows")
+            .pt_2()
+            .children(rows.into_iter().enumerate().map(|(ix, (text, near))| {
+                h_flex()
+                    .id(("liq-row", ix))
+                    .gap_2()
+                    .py(px(5.))
+                    .border_b_1()
+                    .border_color(Palette::line())
+                    .text_size(px(12.5))
+                    .text_color(if near {
+                        Palette::amber_text()
+                    } else {
+                        Palette::muted()
+                    })
+                    .when(near, |d| d.child("\u{25B2}"))
+                    .child(SharedString::from(text.clone()))
+                    .aria_label(SharedString::from(text))
+                    .test_support()
+            }))
+            .test_support()
+            .into_any_element()
     }
 }
