@@ -103,6 +103,19 @@ fn day_start(now: u64) -> u64 {
         .unwrap_or_else(|| now.saturating_sub(24 * 60 * 60 * 1000))
 }
 
+/// The panel's four switches: id, name, and the voice service's topics it
+/// turns on or off together. What each speaks is said by its topics' rules.
+const SWITCHES: [(&str, &str, &[Topic]); 4] = [
+    ("topic-markets", "Market updates", &[Topic::Markets]),
+    ("topic-algos", "Algo trades", &[Topic::Algos]),
+    (
+        "topic-book-risk",
+        "Book and risk alerts",
+        &[Topic::Book, Topic::Risk],
+    ),
+    ("topic-ops", "Ops messages", &[Topic::Ops]),
+];
+
 fn topic_colour(topic: Topic) -> Hsla {
     match topic {
         Topic::Risk => Palette::rose(),
@@ -131,8 +144,15 @@ impl Squawk {
         let settings = Core::get(cx).store.settings();
         // The switches and the volume are the user's on this Mac; the last
         // entry handled is this environment's own.
+        // The switches are this environment's (`redesign-desk-watcher`
+        // D4), or where it has none yet the last ones used.
         let saved = Kept {
             last_entry: settings.squawk_last.get(&environment).copied().unwrap_or(0),
+            off: settings
+                .squawk_off
+                .get(&environment)
+                .cloned()
+                .unwrap_or_else(|| settings.squawk.off.clone()),
             ..settings.squawk
         };
         let mut this = Self {
@@ -357,6 +377,9 @@ impl Squawk {
         settings
             .squawk_last
             .insert(self.environment.clone(), kept.last_entry);
+        settings
+            .squawk_off
+            .insert(self.environment.clone(), kept.off.clone());
         // Not remembered is not a reason to stop playing.
         if store.save_settings(&settings).is_ok() {
             self.saved = kept;
@@ -463,14 +486,28 @@ impl Squawk {
     // ---- the panels --------------------------------------------------------------
 
     fn topics_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = Topic::ALL.into_iter().map(|topic| {
-            let on = self.rules.is_on(topic);
-            let switch = Button::new(SharedString::from(format!("topic-{}", topic.name())))
+        // Four switches (`redesign-desk-watcher` D4): book and risk alerts
+        // share one, over the voice service's five topics.
+        let rows = SWITCHES.into_iter().map(|(id, name, topics)| {
+            let topic = topics[0];
+            let rule = match topics {
+                [only] => only.rule().to_string(),
+                _ => topics
+                    .iter()
+                    .map(|t| format!("{}: {}", t.name(), t.rule().to_lowercase()))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            };
+            let on = topics.iter().any(|t| self.rules.is_on(*t));
+            let switch = Button::new(id)
                 .small()
                 .label(if on { "On" } else { "Off" })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let on = !this.rules.is_on(topic);
-                    let commands = this.rules.set_topic(topic, on);
+                    let on = !topics.iter().any(|t| this.rules.is_on(*t));
+                    let mut commands = Vec::new();
+                    for t in topics {
+                        commands.extend(this.rules.set_topic(*t, on));
+                    }
                     this.act(commands, cx);
                 }));
             let switch = if on { switch.primary() } else { switch };
@@ -482,12 +519,8 @@ impl Squawk {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child(topic.name()),
-                        )
-                        .child(ui::label(topic.rule())),
+                        .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(name))
+                        .child(ui::label(rule)),
                 )
                 .child(switch)
         });

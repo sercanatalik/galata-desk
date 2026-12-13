@@ -272,10 +272,23 @@ fn squawk_is_no_section_its_panel_opens_from_the_footer_and_it_plays_on_risk(
 #[gpui_kit::test]
 fn each_topic_has_a_switch_and_mute_all_restores_them(cx: &mut TestAppContext) {
     let s = stage(cx);
-    s.click(cx, "topic-book");
+    // Four switches (`redesign-desk-watcher` D4): book and risk share one.
+    s.click(cx, "topic-book-risk");
     assert!(!s.update(cx, |view, _| view.rules().is_on(Topic::Book)));
-    // Remembered: the settings file holds the switch.
-    assert_eq!(s.file()["squawk"]["off"], serde_json::json!(["book"]));
+    assert!(!s.update(cx, |view, _| view.rules().is_on(Topic::Risk)));
+    // Remembered: the settings file holds the switch, for this environment.
+    assert_eq!(
+        s.file()["squawk"]["off"],
+        serde_json::json!(["risk", "book"])
+    );
+    let by_environment = s.file()["squawk"]["off_by"].clone();
+    assert_eq!(
+        by_environment
+            .as_object()
+            .map(|m| m.values().cloned().collect::<Vec<_>>()),
+        Some(vec![serde_json::json!(["risk", "book"])])
+    );
+
     s.read(cx, vec![entry(1, Topic::Book)]);
     assert_eq!((s.state(cx, 1), s.calls().len()), (State::TopicOff, 0));
 
@@ -291,10 +304,13 @@ fn each_topic_has_a_switch_and_mute_all_restores_them(cx: &mut TestAppContext) {
     );
     s.click(cx, "mute-all");
     let on = s.update(cx, |view, _| Topic::ALL.map(|t| view.rules().is_on(t)));
-    assert_eq!(on, [true, true, false, true, true], "book stays off");
+    assert_eq!(
+        on,
+        [false, true, false, true, true],
+        "book and risk stay off"
+    );
 
     for (id, topic) in [
-        ("topic-risk", Topic::Risk),
         ("topic-markets", Topic::Markets),
         ("topic-ops", Topic::Ops),
         ("topic-algos", Topic::Algos),
@@ -302,8 +318,10 @@ fn each_topic_has_a_switch_and_mute_all_restores_them(cx: &mut TestAppContext) {
         s.click(cx, id);
         assert!(!s.update(cx, |view, _| view.rules().is_on(topic)), "{id}");
     }
-    s.click(cx, "topic-book");
+    // The shared switch turns both on again.
+    s.click(cx, "topic-book-risk");
     assert!(s.update(cx, |view, _| view.rules().is_on(Topic::Book)));
+    assert!(s.update(cx, |view, _| view.rules().is_on(Topic::Risk)));
 }
 
 #[gpui_kit::test]
