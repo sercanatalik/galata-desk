@@ -71,6 +71,9 @@ struct World {
     /// The watcher's health answer through the forwarding route: `None`
     /// answers that the watcher does not answer.
     watcher_health: Option<Value>,
+    /// Whether it serves `/v1/grants`, as a galata-markets from before the
+    /// read does not.
+    serves_grants: bool,
 }
 
 struct Shared {
@@ -126,6 +129,7 @@ impl StandIn {
                 closed: 0,
                 services: Vec::new(),
                 watcher_health: Some(json!({"last_ok_ms": now_ms()})),
+                serves_grants: true,
             }),
             events,
         });
@@ -161,6 +165,11 @@ impl StandIn {
     /// routes answers that it is not admitted.
     pub fn refuses_the_login(&self) {
         self.world().admits = false;
+    }
+
+    /// Answer as a galata-markets from before the grants read.
+    pub fn serves_no_grants(&self) {
+        self.world().serves_grants = false;
     }
 
     /// The services the health judgement lists: each `(service, state)`,
@@ -329,6 +338,21 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
             None => refuse(502, "watcher not answering"),
         },
         _ if !world.admits => refuse(401, "this login is not admitted"),
+        ("GET", ["v1", "grants"]) if world.serves_grants => said(
+            200,
+            json!({
+                "client": "desk",
+                "reads": {"markets": true, "accounts": true, "risk": true, "paper": true},
+                "writes": {"watchlist": true, "strategies": true, "paper": true},
+                "algos": {"switch": true},
+                "execution": {"halt": true, "resume": false},
+                "real_orders": if world.trades_real_accounts {
+                    json!([{"venue": "hyperliquid", "alias": "acct"}])
+                } else {
+                    json!([])
+                },
+            }),
+        ),
         ("GET", ["v1", "accounts"]) => said(200, accounts()),
         ("GET", ["v1", "accounts", venue, alias, "now"]) => said(200, now(venue, alias)),
         ("GET", ["v1", "accounts", venue, alias, kind]) => {

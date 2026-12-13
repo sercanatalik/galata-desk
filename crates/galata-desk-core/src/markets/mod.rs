@@ -447,6 +447,54 @@ pub struct Health {
     pub trades_real_accounts: Option<bool>,
 }
 
+/// What an admitted login is granted, as galata-markets states it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Grants {
+    #[serde(default)]
+    pub client: String,
+    #[serde(default)]
+    pub reads: GrantedReads,
+    #[serde(default)]
+    pub algos: GrantedAlgos,
+    #[serde(default)]
+    pub execution: GrantedExecution,
+    /// The shared accounts this login may place real orders on.
+    #[serde(default)]
+    pub real_orders: Vec<GrantedAccount>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct GrantedReads {
+    #[serde(default)]
+    pub markets: bool,
+    #[serde(default)]
+    pub accounts: bool,
+    #[serde(default)]
+    pub risk: bool,
+    #[serde(default)]
+    pub paper: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct GrantedAlgos {
+    #[serde(default)]
+    pub switch: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct GrantedExecution {
+    #[serde(default)]
+    pub halt: bool,
+    #[serde(default)]
+    pub resume: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GrantedAccount {
+    pub venue: String,
+    pub alias: String,
+}
+
 /// The limits an order of this login's is refused by, as decimal text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct OrderLimits {
@@ -763,6 +811,17 @@ impl Client {
             .as_str()
             .map(str::to_string)
             .ok_or(MarketsError::Unexpected { status: 200 })
+    }
+
+    /// `GET /v1/grants`: what this login is granted in this environment
+    /// (`tailnet-admission`). `Ok(None)` where this galata-markets does not
+    /// serve the read: an older one, which has not stated its grants.
+    pub async fn grants(&self) -> Result<Option<Grants>, MarketsError> {
+        match self.get::<Grants>("/v1/grants").await {
+            Ok(grants) => Ok(Some(grants)),
+            Err(MarketsError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// `GET /v1/health`: the deployment's whole judgement, each service by

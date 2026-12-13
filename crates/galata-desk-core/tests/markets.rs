@@ -592,3 +592,29 @@ async fn the_footer_reads_galata_exec_by_venue_and_the_watcher_through_galata_ma
         Watcher::NotAnswering
     );
 }
+
+#[tokio::test]
+async fn the_grants_are_read_and_an_older_galata_markets_states_none() {
+    let real = StandIn::trading_real_accounts("main").await;
+    let grants = real.client().grants().await.unwrap().expect("stated");
+    assert_eq!(grants.client, "desk");
+    assert!(grants.reads.accounts && grants.reads.risk && grants.algos.switch);
+    assert!(grants.execution.halt && !grants.execution.resume);
+    assert_eq!(grants.real_orders.len(), 1);
+
+    let paper = StandIn::start("lab").await;
+    assert!(
+        paper
+            .client()
+            .grants()
+            .await
+            .unwrap()
+            .unwrap()
+            .real_orders
+            .is_empty()
+    );
+
+    let older = StandIn::start("old").await;
+    older.serves_no_grants();
+    assert_eq!(older.client().grants().await, Ok(None));
+}
