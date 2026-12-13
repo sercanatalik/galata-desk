@@ -708,7 +708,9 @@ fn tape_funding(query: &BTreeMap<String, String>) -> Result<Value, String> {
     };
     let (venue, ticker) = (query.get("venue"), query.get("ticker"));
     let mut rows: Vec<(i64, Value)> = Vec::new();
-    if ticker.map(String::as_str) == Some("BTC") {
+    // As galata-markets names them: a market on a dex by its own name
+    // (`CL`), never under the dex (`xyz:CL`), which answers no rows.
+    if matches!(ticker.map(String::as_str), Some("BTC" | "CL")) {
         let first =
             (from.max(FUNDING_TAPE_STARTS_MICROS) - FUNDING_TAPE_STARTS_MICROS).div_euclid(HOUR);
         for hour in first.. {

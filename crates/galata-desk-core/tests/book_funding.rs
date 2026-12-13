@@ -191,3 +191,29 @@ async fn a_part_that_could_not_be_read_fails_the_read_in_galata_markets_words() 
         ))
     );
 }
+
+#[tokio::test]
+async fn a_market_on_a_dex_is_asked_for_by_the_tapes_name_and_draws() {
+    let lab = StandIn::start("lab").await;
+    let now = FUNDING_TAPE_STARTS_MICROS + 10 * DAY + HOUR / 2;
+    // The desk names a dex position `dex:MARKET`; the tape names it `MARKET`.
+    let read = rate_history(
+        &lab.client(),
+        "hyperliquid",
+        "xyz:CL",
+        Resolution::Hour,
+        now,
+    )
+    .await
+    .unwrap();
+    let asked = tape_requests(&lab);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains("venue=hyperliquid&ticker=CL&"),
+        "asked under the tape's name: {}",
+        asked[0]
+    );
+    let shown = read.history.window(Resolution::Hour);
+    assert_eq!(shown.buckets.len(), 168, "the whole window draws");
+    assert_eq!(read.history.missing_hours(&shown), 0);
+}

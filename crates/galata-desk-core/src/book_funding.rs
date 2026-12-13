@@ -262,6 +262,9 @@ pub async fn rate_history(
     let to = now_micros.saturating_add(1);
     let mut from = from_ms as i64 * 1_000;
     let mut rows = Vec::new();
+    // The tape names a market on a dex by the market alone (`CL`, not
+    // `xyz:CL`), and answers the dex's name with no rows and no error.
+    let ticker = ticker.rsplit_once(':').map_or(ticker, |(_, market)| market);
     while from < to {
         let part_to = from.saturating_add(TAPE_PART_MICROS).min(to);
         // One row an hour, the newest in it: the tape is every update the
