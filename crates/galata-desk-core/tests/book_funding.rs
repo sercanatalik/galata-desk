@@ -38,6 +38,11 @@ async fn a_week_by_the_hour_is_read_in_one_request_as_json() {
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert!(asked[0].contains("format=json"), "{}", asked[0]);
     assert!(asked[0].contains("venue=hyperliquid&ticker=BTC"));
+    assert!(
+        asked[0].contains("every=3600000000"),
+        "one row an hour: {}",
+        asked[0]
+    );
 
     let shown = read.history.window(Resolution::Hour);
     assert_eq!(shown.buckets.len(), 168, "the whole window");
@@ -122,6 +127,44 @@ async fn a_tape_that_stopped_is_hours_behind_and_a_hole_is_counted() {
     );
     let shown = read.history.window(Resolution::Hour);
     assert_eq!(read.history.missing_hours(&shown), 2);
+}
+
+#[tokio::test]
+async fn untimed_rows_are_placed_by_receipt_and_asked_for_one_an_hour() {
+    let lab = StandIn::start("lab").await;
+    let now = FUNDING_TAPE_STARTS_MICROS + DAY;
+    // The tape as galata-markets reduces it: no venue time, received 59
+    // minutes into each hour.
+    let rows: Vec<_> = (0..24)
+        .map(|hour| {
+            json!({"at_micros": null,
+                   "recv_micros": FUNDING_TAPE_STARTS_MICROS + hour * HOUR + 59 * 60_000_000,
+                   "rate": funding_tape_rate(hour), "next_micros": null, "premium": null})
+        })
+        .collect();
+    lab.answers(
+        "GET",
+        "/v1/tape/funding",
+        200,
+        json!({"kind": "funding", "venue": "hyperliquid", "ticker": "BTC", "bound": 9,
+               "rows": rows}),
+    );
+    let read = rate_history(&lab.client(), "hyperliquid", "BTC", Resolution::Hour, now)
+        .await
+        .unwrap();
+    let asked = tape_requests(&lab);
+    assert!(
+        asked.iter().all(|a| a.contains("every=3600000000")),
+        "{asked:?}"
+    );
+    let shown = read.history.window(Resolution::Hour);
+    let drawn: Vec<_> = shown
+        .buckets
+        .iter()
+        .filter(|b| b.end_ms as i64 * 1_000 >= FUNDING_TAPE_STARTS_MICROS)
+        .collect();
+    assert_eq!(drawn.len(), 24, "every hour has its rate");
+    assert_eq!(drawn[5].rate, dec(funding_tape_rate(5)));
 }
 
 #[tokio::test]

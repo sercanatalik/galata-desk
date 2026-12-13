@@ -275,19 +275,22 @@ impl Client {
         .await
     }
 
-    /// `GET /v1/tape/funding?format=json`: an instrument's funding rows
-    /// over `[from, to)` of venue time, in microseconds. More than 31 days
-    /// is refused, never cut short.
+    /// `GET /v1/tape/funding?format=json&every`: an instrument's funding
+    /// over `[from, to)`, in microseconds, as the newest row of each span of
+    /// `every_micros`. A row is placed by its venue time, or by when it was
+    /// received where the venue stated none. More than 31 days is refused,
+    /// never cut short.
     pub async fn funding_tape(
         &self,
         venue: &str,
         ticker: &str,
         from_micros: i64,
         to_micros: i64,
+        every_micros: i64,
     ) -> Result<FundingTape, MarketsError> {
         self.get(&format!(
             "/v1/tape/funding?venue={venue}&ticker={ticker}\
-             &from={from_micros}&to={to_micros}&format=json"
+             &from={from_micros}&to={to_micros}&format=json&every={every_micros}"
         ))
         .await
     }

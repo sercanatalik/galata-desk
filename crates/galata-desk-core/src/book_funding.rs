@@ -202,13 +202,17 @@ pub fn csv(rows: &[MarketPayments]) -> String {
 const TAPE_PART_MICROS: i64 = 30 * 24 * 3_600_000_000;
 
 /// The tape's funding rows as times, in milliseconds, and rates, oldest
-/// first. A row with no venue time or no rate is left out: it cannot be
-/// placed in an hour.
+/// first. A row is placed by its venue time, or by when it was received
+/// where the venue stated none, as galata-markets places it; one with
+/// neither, or with no rate, is left out.
 pub fn tape_rates(rows: &[Value]) -> Vec<(u64, Decimal)> {
     let mut rates: Vec<(u64, Decimal)> = rows
         .iter()
         .filter_map(|row| {
-            let at = u64::try_from(row["at_micros"].as_i64()?).ok()? / 1_000;
+            let at = row["at_micros"]
+                .as_i64()
+                .or_else(|| row["recv_micros"].as_i64())?;
+            let at = u64::try_from(at).ok()? / 1_000;
             let rate = match &row["rate"] {
                 Value::String(s) => Decimal::from_str(s).ok()?,
                 Value::Number(n) => Decimal::from_str(&n.to_string()).ok()?,
@@ -260,7 +264,11 @@ pub async fn rate_history(
     let mut rows = Vec::new();
     while from < to {
         let part_to = from.saturating_add(TAPE_PART_MICROS).min(to);
-        let read = client.funding_tape(venue, ticker, from, part_to).await?;
+        // One row an hour, the newest in it: the tape is every update the
+        // venue sends, about 160,000 rows a market a day.
+        let read = client
+            .funding_tape(venue, ticker, from, part_to, HOUR_MS as i64 * 1_000)
+            .await?;
         rows.extend(tape_rates(&read.rows));
         from = part_to;
     }
@@ -347,17 +355,17 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_rate_of_an_hour_is_the_hours_and_a_row_without_a_time_is_left_out() {
+    fn the_newest_rate_of_an_hour_is_the_hours_and_an_untimed_row_is_placed_by_receipt() {
         use serde_json::json;
         let hour = 3_600_000_000_i64;
         let rates = tape_rates(&[
             json!({"at_micros": 2 * hour + 5, "rate": "0.00003"}),
             json!({"at_micros": hour, "rate": "0.00001"}),
             json!({"at_micros": null, "rate": "0.5"}),
-            json!({"at_micros": hour + 10, "rate": "0.00002"}),
+            json!({"at_micros": null, "recv_micros": hour + 10, "rate": "0.00002"}),
             json!({"at_micros": 3 * hour, "rate": null}),
         ]);
-        assert_eq!(rates.len(), 3);
+        assert_eq!(rates.len(), 3, "no time at all, or no rate: left out");
         let mut history = History::default();
         history.merge_page(HOUR_MS, rates);
         let shown = history.window(Resolution::Hour);

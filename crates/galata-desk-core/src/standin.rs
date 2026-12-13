@@ -658,8 +658,10 @@ fn candles(query: &BTreeMap<String, String>) -> Value {
 }
 
 /// Where the stand-in's funding tape begins: 2026-11-25 00:00 UTC. It
-/// holds a row for BTC at every hour from then on, and none for any other
-/// instrument.
+/// holds BTC's funding from then on, and none for any other instrument, as
+/// galata-markets' tape holds it: many updates an hour, with no venue time,
+/// only when each was received, a minute apart. Each update of an hour
+/// states that hour's [`funding_tape_rate`].
 pub const FUNDING_TAPE_STARTS_MICROS: i64 = 1_795_564_800_000_000;
 
 /// The rate the stand-in's funding tape states for BTC at an hour, counted
@@ -691,21 +693,54 @@ fn tape_funding(query: &BTreeMap<String, String>) -> Result<Value, String> {
             "the window is longer than the 31-day limit for funding; ask again in parts".into(),
         );
     }
+    const UPDATES: i64 = 60;
+    const MINUTE: i64 = 60_000_000;
+    let every = match query.get("every") {
+        None => None,
+        Some(every) => match every.parse::<i64>() {
+            Ok(every) if every > 0 => Some(every),
+            _ => {
+                return Err(format!(
+                    "every={every} is not a span; give a positive count of microseconds"
+                ));
+            }
+        },
+    };
     let (venue, ticker) = (query.get("venue"), query.get("ticker"));
-    let mut rows = Vec::new();
+    let mut rows: Vec<(i64, Value)> = Vec::new();
     if ticker.map(String::as_str) == Some("BTC") {
-        let first = (from.max(FUNDING_TAPE_STARTS_MICROS) - FUNDING_TAPE_STARTS_MICROS + HOUR - 1)
-            .div_euclid(HOUR);
+        let first =
+            (from.max(FUNDING_TAPE_STARTS_MICROS) - FUNDING_TAPE_STARTS_MICROS).div_euclid(HOUR);
         for hour in first.. {
             let at = FUNDING_TAPE_STARTS_MICROS + hour * HOUR;
             if at >= to {
                 break;
             }
-            rows.push(json!({
-                "venue": venue, "ticker": ticker, "at_micros": at, "recv_micros": at + 250_000,
-                "rate": funding_tape_rate(hour), "next_micros": at + HOUR, "premium": "0.0001"}));
+            for update in 0..UPDATES {
+                let received = at + update * MINUTE;
+                if received < from || received >= to {
+                    continue;
+                }
+                let rate = funding_tape_rate(hour);
+                rows.push((
+                    received,
+                    json!({
+                    "venue": venue, "ticker": ticker, "at_micros": null,
+                    "recv_micros": received, "rate": rate, "next_micros": null,
+                    "premium": "0.0001"}),
+                ));
+            }
         }
     }
+    // galata-markets' reduction: the newest row of each span.
+    if let Some(every) = every {
+        let mut newest: BTreeMap<i64, Value> = BTreeMap::new();
+        for (received, row) in rows {
+            newest.insert(received.div_euclid(every), row);
+        }
+        rows = newest.into_iter().collect();
+    }
+    let rows: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
     Ok(
         json!({"kind": "funding", "venue": venue, "ticker": ticker, "from": from, "to": to,
               "bound": 9, "rows": rows}),
