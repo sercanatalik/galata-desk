@@ -5,36 +5,31 @@ cargo run -p galata-desk                                # the app
 cargo test --workspace                                  # no network needed
 cargo clippy --workspace --all-targets -- -D warnings
 
-cargo run -p galata-desk-core --example portfolio -- 0x<address>   # a portfolio in the terminal
-cargo run -p galata-desk-core --example markets -- BTC xyz:NVDA    # live tiles in the terminal
-cargo run -p galata-desk-core --example signing                    # check signing against the venue
+cargo run -p galata-desk-core --example discover        # the environments this Mac's Tailscale finds
 ```
 
 ## Layout
 
 ```text
-crates/galata-desk-core/   no UI: venue client, figures, feeds, signing, store
+crates/galata-desk-core/   no UI: the galata-markets client, Tailscale discovery,
+                           figures, Squawk's rules, the store, and a stand-in
+                           galata-markets for tests
 crates/galata-desk/        the GPUI app
-connect/                   the connect page, built to connect/dist (committed)
 docs/                      this book (mdBook)
 site/                      the landing page, and the build of both (site/README.md)
 ```
 
 Everything that can be tested without a window lives in the core. Its tests
-run against recorded venue answers and an in-process WebSocket server. The
-app's tests click through a headless window.
-
-After changing the connect page, rebuild it with
-`cd connect && pnpm install && pnpm build`, and commit `connect/dist`.
+run against an in-process stand-in galata-markets. The app's tests click
+through a headless window.
 
 ## Data and polling
 
-The app refreshes holdings every 5 seconds, orders every 10 and history every
-60, and backs off when Hyperliquid asks it to. The History section asks for
-nothing until a tab is opened. Market data comes over one WebSocket
-connection; an option's figures come from galata-markets instead, every two
-seconds, as does the shared watchlist. History loading paces itself within the
-venue's request budget however many markets are watched.
+Every section reads the open environment's galata-markets and nothing else:
+the Algos section every three seconds, Risk every 30 seconds, the book's
+history every five minutes, and live figures over galata-markets' streams.
+The History section asks for nothing until a tab is opened. No request goes
+to a venue.
 
 ## Environment switches
 
@@ -43,7 +38,6 @@ None are needed normally.
 | Variable | Effect |
 |---|---|
 | `GALATA_DESK_DIR` | Use this data directory instead. |
-| `GALATA_DESK_INFO_URL`, `GALATA_DESK_WS_URL` | Use other endpoints. Makes the app read-only. |
 | `GALATA_DESK_SIZE` | Window size, for example `1100x700`. |
 
 ## Rendering to a file
@@ -53,26 +47,15 @@ The `shot` feature renders the window offscreen to a PNG and quits:
 ```sh
 cargo build -p galata-desk --features shot
 GALATA_DESK_SHOT=/tmp/desk.png GALATA_DESK_SHOT_AFTER_MS=5000 \
-GALATA_DESK_SHOT_STATE=section=markets,select=xyz:NVDA ./target/debug/galata-desk
+GALATA_DESK_SHOT_STATE=demo ./target/debug/galata-desk
 ```
 
-`GALATA_DESK_SHOT_STATE` picks the screen and state to render:
-
-- `section=`, `select=`, `tab=` choose what is shown. In History,
-  `htab=orders|funding|transfers`, `hgroup=0`, `hview=every`, `hperiod=all`
-  choose its tab and views, and `hstale=1` shows its orders as not current.
-- `funding=`, `orders=`, `positions=` and `ticket=` stage a dialog or a
-  result. For example, `positions=market` opens the market-close dialog,
-  `orders=amend` opens the amend form, and `ticket=tpsl` (with
-  `section=markets`) opens the order ticket with a take-profit and stop-loss.
-
-A `shot` build keeps no keys and uses a stand-in for the exchange, so it can
-send nothing.
-
-`GALATA_DESK_SHOT_MARKETS_TOKEN` gives a screenshot run a galata-markets
-token, held in memory for that run, so it can show Derive options. A shot
-build never reads Derive accounts or lists paper accounts, so a published
-picture shows no positions, trades or account names of the owner's.
+`GALATA_DESK_SHOT_STATE` picks what to render, comma-separated. Each choice
+opens an invented environment with invented figures: `demo` on Algos,
+`book=1` on Portfolio, `markets=1`, `history=1`, `funding=1` and `squawk=1`
+on those sections, and `real=1` makes it one that trades real accounts. A
+screenshot run reads no galata-markets and remembers nothing, so a published
+picture shows no account, position or figure of a real deployment.
 
 ## A packaged app
 
@@ -90,7 +73,7 @@ built it. `--universal` builds it for Apple silicon and Intel, and
 Set the version in the root `Cargo.toml`, merge it, then tag that commit:
 
 ```sh
-git tag v1.0.0 && git push origin v1.0.0
+git tag v2.0.0 && git push origin v2.0.0
 ```
 
 The **Release** workflow builds the universal app on macOS and attaches the

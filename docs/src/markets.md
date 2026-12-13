@@ -4,16 +4,15 @@
 
 ## Tiles
 
-A heatmap of the markets you watch. **+ Add market** adds one.
+A heatmap of the markets the open environment watches. **+ Add market** adds
+one.
 
-**The watchlist is shared** once galata-markets is set in
-[Settings](settings.md): it is the one list galata-datawatch captures, the
-watcher alerts on and every desk shows, kept by galata-markets. A market
+**The watchlist is the environment's**: it is the one list galata-datawatch
+captures, the watcher alerts on and every desk shows, kept by galata-markets. A market
 added or removed on another machine appears or goes here within a few
 seconds, and the selected market stays this machine's own. The first time
 galata-markets is reached, the markets this desk watched are copied to the
-shared list, once; any it refuses are named. Without galata-markets the
-watchlist stays on this machine, as before.
+shared list, once; any it refuses are named.
 
 - **What can be added** comes from galata-markets: the perpetuals capture's
   listing shows (delisted ones are left out), main dex first, each marked
@@ -26,7 +25,8 @@ watchlist stays on this machine, as before.
   volatility and delta from galata-markets, and the time left. Selecting one
   shows its detail: bid and ask with sizes, the implied volatilities, delta,
   gamma, vega and theta as the venue printed them, the underlying's index and
-  the open interest. There is no chart and no order control.
+  the open interest. There is no order control: options are watched here,
+  not traded.
 - **Pinned** markets are declared in the deployment's configuration: they
   show **Pinned** and have no remove action.
 - **An expired option** stays, greyed, with its expiry time, until you remove
@@ -34,23 +34,22 @@ watchlist stays on this machine, as before.
 - **While galata-markets cannot be reached** the tiles stay as last received
   and adding and removing are disabled until it answers again.
 
-
 - Each tile shows the last price, the change and volatility over the period
-  you pick (3 minutes to 1 year), and a dot when you hold a position there.
+  you pick, and a dot when a position is held there.
 - A held market's tile also shows the position's value and its 30-day,
   year-to-date and all-time PNL.
 - Tiles sort by change, volatility, funding or name, and are coloured by
   change, volatility or funding.
 
 Selecting a tile opens the panel above the tiles: market details on the left,
-the chart in the middle and your position on the right.
+the chart in the middle and the position on the right.
 
 ## Market details
 
 Price and change, mark and oracle price, premium, hourly and yearly funding,
 24-hour volume, open interest, the period's low and high, volatility and the
 maximum leverage. **Buy / Long** and **Sell / Short** open the
-[order ticket](trading.md#order-ticket).
+[order ticket](orders.md#order-ticket).
 
 ## Chart
 
@@ -60,8 +59,8 @@ A candlestick chart over the selected period.
 - Your resting orders are tagged at their prices on the right.
 - While you hold a position, a dashed line marks its entry price, labelled
   with the price and the signed size.
-- With a [watcher](watcher.md) connected, its armed call levels are dashed
-  amber lines tagged **Alert**.
+- The [watcher](watcher.md)'s armed call levels are dashed amber lines tagged
+  **Alert**.
 
 Right-clicking the chart offers **Alert at** the price under the pointer.
 Right-clicking a tile offers **Alert for** that market at its last price.
@@ -69,7 +68,7 @@ Cancel, ×, Esc or a click outside closes that form without saving.
 
 ## Position panel
 
-The right-hand column shows the account's position in the selected market.
+The right-hand column shows the position held in the selected market.
 
 - **Header**: the side (`LONG` or `SHORT`), leverage and margin mode, or
   `Flat`, and a bell for the market's alerts.
@@ -86,7 +85,7 @@ The right-hand column shows the account's position in the selected market.
   size and price, with a cancel button, and **Cancel all** cancels every
   order in this market only.
 - **Set TP / SL** and **Close position** open the same dialogs as the
-  Positions tab.
+  Positions tab ([Orders](orders.md)).
 
 Both collapsible sections start collapsed and keep their state while the app
 runs. When trading is not possible, the buttons stay visible but disabled and
@@ -102,7 +101,7 @@ Pressing it opens a menu that:
   price;
 - shows the account-wide stop-alerts switch and near-liquidation distance.
 
-The bell is disabled while no watcher is connected or it cannot be reached.
+The bell is disabled while the environment's watcher cannot be reached.
 
 ## Fullscreen workspace
 
@@ -127,7 +126,7 @@ largest panel:
   charts drop the price axis rather than cut figures off.
 - **Watchlist tiles**: the tiles, with the same colours, sort and figures.
 - **Market detail**, with Buy and Sell.
-- **Position**: the account's position in a market.
+- **Position**: the position held in a market.
 - **Order ticket**: the ticket, docked. There is only ever one; while it is
   there, Buy and Sell fill it in instead of opening it over the screen.
 - **Blotter**: Positions, Open orders, Trade history and Funding, as Portfolio,
@@ -169,10 +168,9 @@ watched here, never traded:
   period. Pointing at a candle shows its mark and the volatility at its close.
   Your trades in it over the last 31 days, from every Derive subaccount the
   desk can read, are marked **B** and **S** on their candles, as on a
-  perpetual's chart. The newest candle follows the live mark. The chart says when the option
-  expired, or where its record begins if that is inside the period. Without
-  galata-markets in [Settings](settings.md) it says so instead of loading.
-  Option charts need a galata-markets that serves `series=mark` and
+  perpetual's chart. The newest candle follows the live mark. The chart says
+  when the option expired, or where its record begins if that is inside the
+  period. Option charts need a galata-markets that serves `series=mark` and
   `series=iv` candles.
 - **Position** shows your position in it, **read only**, summed over every
   Derive subaccount galata-markets lets the desk read:
@@ -189,8 +187,7 @@ watched here, never traded:
 
   An option no subaccount holds reads **Flat**, and an expired one awaiting
   settlement **Settling**, with what it would settle at the index now. The
-  panel has no alerts and no close or cancel. It needs a galata-markets token
-  with account access; without one it says so and offers **Open Settings**.
+  panel has no alerts and no close or cancel.
 - **The order ticket** never takes an option from a link: it keeps its
   market.
 

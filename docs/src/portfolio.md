@@ -2,16 +2,22 @@
 
 ![Portfolio](images/portfolio.png)
 
-- Account value, 14-day volume and fee rates.
-- PNL, volume and max drawdown over 24 hours, 7 days, 30 days or all time.
-- Equity by kind: perpetuals, spot, vaults and staking.
-- A chart of account value or PNL.
+Every real account the open environment trades, on every venue, in one view.
 
-Below are three tabs:
+- Account value and its breakdown, by account and by kind.
+- A chart of value or PNL over a period.
+- Margin used and available.
 
-- **Positions** on every perpetuals dex, including builder dexes such as
-  `xyz`, with **Close** and **TP/SL** on each row and **Close all**.
+Below are the tabs:
+
+- **Positions** on every account and venue, with **Close** and **TP/SL** on
+  each row and **Close all**.
 - **Balances**.
 - **Open orders**, with **Cancel**, **Cancel all** and **Amend**.
 
-What those controls do is under [Trading](trading.md).
+Only your own orders and levels carry controls. An algo's order, or one
+placed outside Galata, is shown and labelled, with no control. What the
+controls do is under [Orders](orders.md).
+
+A paper account is not shown here: it is shown in [Algos](algos.md), with the
+algo that trades it.

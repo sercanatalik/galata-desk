@@ -1,17 +1,18 @@
 # History
 
-What the account did over 24 hours, 7 days, 30 days or all time, with totals
-for what is listed and **Export CSV**.
+What the book's accounts did over 24 hours, 7 days, 30 days or all time, read
+from the environment's records, with totals for what is listed and
+**Export CSV**.
 
-- **Trades**: every fill, with its direction, fee, maker or taker, and closed
-  PNL; or each order's fills together.
+- **Trades**: every fill, with its account, direction, fee, maker or taker,
+  and closed PNL.
 - **Orders**: every order once, at its latest status: open, filled,
-  cancelled, triggered or rejected, with the venue's reason on hover.
-- **Funding payments**: paid and received per market, or every payment.
-- **Deposits and withdrawals**: deposits, withdrawals, transfers between spot
-  and perpetuals, sends, and vault deposits and withdrawals, each with its
-  transaction hash to copy.
+  cancelled, triggered or rejected, with the venue's reason where it gave
+  one.
+- **Funding payments**: paid and received per account and market, or every
+  payment.
+- **Deposits and withdrawals**: deposits, withdrawals and transfers, each
+  with its account.
 
-Hyperliquid keeps an account's latest 10,000 fills and 2,000 order updates.
-When the period reaches further back than that, the tab says from when its
-rows are shown.
+Where the environment's records do not reach as far back as the period, the
+tab says from when its rows are shown.
