@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>galata desk</title>
-<meta name="description" content="A native macOS multi-venue aggregator: your Hyperliquid account and your Derive options in one desk, with the whole book's risk across venues.">
+<meta name="description" content="The native macOS desk of a Galata stack: the whole book, its markets, its algos and its risk, read and traded through galata-markets, signed in by Tailscale.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/favicon.png" type="image/png">
 <style>
@@ -78,7 +78,6 @@ section { padding: 72px 0; border-bottom: 1px solid var(--line); }
 .safeguards li { margin-bottom: 10px; }
 .safeguards li::marker { color: var(--brand); }
 .safeguards code { font: 400 14px var(--mono); color: var(--text); }
-.connect img { border: 1px solid var(--line); border-radius: 6px; }
 
 footer { padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
 footer .wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
@@ -126,9 +125,9 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
     <div class="wrap">
       <div class="hero-top">
         <div>
-          <div class="eyebrow">macOS · Hyperliquid · Derive · Rust</div>
-          <h1>A native macOS multi-venue aggregator.</h1>
-          <p class="lead">Your Hyperliquid account and your Derive options in one desk, with the whole book's risk across venues. Hyperliquid is traded from the same window; every other venue is read only.</p>
+          <div class="eyebrow">macOS · Galata · Tailscale · Rust</div>
+          <h1>The desk of a Galata stack.</h1>
+          <p class="lead">The whole book, its markets, its algos and its risk, read and traded through galata-markets, signed in by Tailscale. The desk holds no key, no token and no wallet, and sends no request to a venue.</p>
           <div class="buttons">
             <a class="button primary" href="https://github.com/sercanatalik/galata-desk/releases/latest">Download for macOS</a>
             <a class="button secondary" href="docs/getting-started.html">Get started</a>
@@ -140,22 +139,22 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
         </div>
       </div>
       <a class="shot" href="assets/screenshots/workspace.png"><img src="assets/screenshots/workspace.png" width="2960" height="1920" alt="Markets in fullscreen: the watchlist with Derive options beside Hyperliquid perpetuals, an option's detail and its mark candles with implied volatility, and a Hyperliquid position and chart"></a>
-      <p class="caption">Markets in fullscreen: Derive options beside Hyperliquid perpetuals, an option's mark candles with implied volatility, and a Hyperliquid position. The account shown is one of Hyperliquid's own public vaults.</p>
+      <p class="caption">Markets in fullscreen: Derive options beside perpetuals, an option's mark candles with implied volatility, and a position. Taken with 1.x against a public account; 2.0 lays Markets out the same way.</p>
     </div>
   </div>
 
   <div class="notice">
-    <div class="wrap"><p><strong>Status: 0.x, macOS only.</strong> macOS 12 or later, on Apple silicon and Intel Macs.</p></div>
+    <div class="wrap"><p><strong>Status: 2.0, macOS only.</strong> macOS 12 or later, on Apple silicon and Intel Macs. It needs a Galata stack whose galata-markets admits this Mac by its Tailscale login: it does not work on its own against a venue account.</p></div>
   </div>
 
   <section id="sections">
     <div class="wrap">
-      <h2>The account, section by section</h2>
+      <h2>The book, section by section</h2>
 
       <div class="row">
         <div>
           <h3>Portfolio</h3>
-          <p>Account value, PNL, volume and drawdown by period, equity breakdown, a value/PNL chart, and tabs for positions, balances and open orders.</p>
+          <p>Every real account the environment trades, on every venue: value, margin, a value/PNL chart, and tabs for positions, balances and open orders, each row by its account.</p>
           <a class="more" href="docs/portfolio.html">Portfolio in the docs →</a>
         </div>
         <a class="shot" href="assets/screenshots/portfolio.png"><img src="assets/screenshots/portfolio.png" width="2960" height="1920" loading="lazy" alt="Portfolio: account value, breakdown, PNL chart and positions"></a>
@@ -165,8 +164,8 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
         <a class="shot" href="assets/screenshots/markets.png"><img src="assets/screenshots/markets.png" width="2960" height="1920" loading="lazy" alt="Markets: the selected market's detail, candlestick chart and position above heatmap tiles, Derive options among them"></a>
         <div>
           <h3>Markets</h3>
-          <p>A heatmap of up to 40 watched markets. Selecting one shows its details, a candlestick chart with your fills and entry price, and a position panel with PNL, last trade, open orders and alerts.</p>
-          <p>With galata-markets, Derive options are watched too: their mark as candles with an implied-volatility line, your trades marked on them, and your position, read only.</p>
+          <p>A heatmap of the markets the environment watches. Selecting one shows its details, a candlestick chart with fills and entry price, and a position panel with PNL, last trade, open orders and alerts.</p>
+          <p>Derive options are watched beside perpetuals: their mark as candles with an implied-volatility line, trades marked on them, and the position, read only.</p>
           <a class="more" href="docs/markets.html">Markets in the docs →</a>
         </div>
       </div>
@@ -174,12 +173,12 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
       <div class="cards">
         <div class="card" id="risk">
           <h3>Risk</h3>
-          <p>The whole book across every venue, as galata-markets serves it: one-day VaR at 99%, gross exposure, each factor's share of VaR, and each limit's state.</p>
+          <p>The whole book across every venue, as galata-risk measures it: one-day VaR at 99%, gross exposure, each factor's and each strategy's share of VaR, and each limit's state.</p>
           <a class="more" href="docs/risk.html">Risk →</a>
         </div>
         <div class="card">
           <h3>Funding</h3>
-          <p>What your positions pay and earn, current rates, and rate history.</p>
+          <p>What the book's positions pay and earn, current rates, and each market's rate over time.</p>
           <a class="more" href="docs/funding.html">Funding →</a>
         </div>
         <div class="card">
@@ -189,8 +188,23 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
         </div>
         <div class="card">
           <h3>Watcher</h3>
-          <p>With galata-watcher connected, edit its call levels, stop alerts and liquidation distance. Levels are drawn on the chart.</p>
+          <p>The environment's galata-watcher, reached through galata-markets: edit its call levels, stop alerts and liquidation distance. Levels are drawn on the chart.</p>
           <a class="more" href="docs/watcher.html">Watcher →</a>
+        </div>
+        <div class="card">
+          <h3>Algos</h3>
+          <p>The environment's algos, real and paper: their state, PnL, holdings, orders, limits and params, with pause, enable and reset asked for once and followed until the runner agrees.</p>
+          <a class="more" href="docs/algos.html">Algos →</a>
+        </div>
+        <div class="card">
+          <h3>Squawk</h3>
+          <p>The watcher's messages, spoken by the voice service as they arrive, playing whichever section is shown.</p>
+          <a class="more" href="docs/squawk.html">Squawk →</a>
+        </div>
+        <div class="card">
+          <h3>Environments</h3>
+          <p>Every galata-markets on your tailnet, listed under its own name. Open one, switch to another; nothing of one is shown in another.</p>
+          <a class="more" href="docs/environments.html">Environments →</a>
         </div>
       </div>
     </div>
@@ -198,33 +212,36 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
 
   <section id="trading">
     <div class="wrap">
-      <h2>What it takes to trade</h2>
-      <p class="lead">You connect by signing a message in your browser wallet. Nothing is signed for trading unless you save an API key and confirm an action.</p>
+      <h2>How an order is sent</h2>
+      <p class="lead">Every order, amendment, cancel and close is one request to the environment's galata-markets, which checks it against your login's limits; galata-exec signs it and sends it to the venue. The desk signs nothing.</p>
       <div class="safeguards">
         <div>
           <h3>Before anything is sent</h3>
           <ul>
-            <li>Trading needs an API wallet key, saved in Settings and kept in the macOS Keychain.</li>
-            <li>Nothing is sent until you confirm.</li>
-            <li>Mainnet trading also needs <em>Allow trading on mainnet</em>, off by default.</li>
-            <li>Every action passes one gate in the core (<code>trade::gate</code>) that checks the network, the key and that the key is an approved API wallet of the account.</li>
+            <li>You open an environment yourself; its name, marked <em>REAL ACCOUNTS</em> where it trades them, is in every confirmation.</li>
+            <li>Nothing is sent until you confirm a dialog that names what will change, the account and the environment.</li>
+            <li>galata-markets checks your login's order and holding limits, the price band and the rate.</li>
           </ul>
         </div>
         <div>
           <h3>It never</h3>
           <ul>
-            <li>asks for a seed phrase or a private key to connect;</li>
+            <li>holds a key, a token or a wallet;</li>
+            <li>sends a request to a venue;</li>
             <li>retries an order on its own;</li>
-            <li>writes a key or seed phrase to its storage;</li>
             <li>closes a position other than reduce-only.</li>
           </ul>
         </div>
-        <div class="connect">
-          <a href="assets/screenshots/connect.png"><img src="assets/screenshots/connect.png" width="700" height="420" loading="lazy" alt="The connect page in a browser"></a>
-          <p class="caption">The connect page, served by the app to your browser. Signing in is not a transaction and grants no permission to trade.</p>
+        <div>
+          <h3>Only your own</h3>
+          <ul>
+            <li>Only your own orders and levels carry controls; an algo's, or one placed outside Galata, is shown and labelled.</li>
+            <li>A take-profit or stop-loss covers the whole position, and changing one amends it in place.</li>
+            <li>An algo's account is listed in the ticket and cannot be chosen.</li>
+          </ul>
         </div>
       </div>
-      <p style="margin-top:24px"><a class="more" style="color:var(--brand);text-decoration:none;font-weight:500" href="docs/trading.html">Trading in the docs →</a></p>
+      <p style="margin-top:24px"><a class="more" style="color:var(--brand);text-decoration:none;font-weight:500" href="docs/orders.html">Orders in the docs →</a></p>
     </div>
   </section>
 </main>

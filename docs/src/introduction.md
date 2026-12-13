@@ -2,49 +2,42 @@
 
 <img src="images/logo.svg" alt="" width="72" align="right">
 
-**A native macOS multi-venue desk: your Hyperliquid account and your Derive
-options in one window, with the whole book's risk across venues.**
+**The native macOS desk of a Galata stack: the whole book, its markets, its
+algos and its risk, read and traded through galata-markets, signed in by
+Tailscale.**
 
-Portfolio, markets, funding and history for Hyperliquid, with orders and
-positions you manage from the same window. With galata-markets connected,
-Derive options are watched alongside, and the book's risk, paper accounts and
-strategies have sections of their own. Live trading is on Hyperliquid only;
-everything from other venues is read only.
-
-You prove you own an address by signing a message in your browser wallet.
-From then on the app reads public data. It signs nothing unless you save an
-API key and confirm an action.
+The desk finds the galata-markets environments on your tailnet, lets you open
+one, and shows everything in it: every real account across venues, the
+markets it captures, the algos that trade it, the book's risk and what the
+watcher says. Orders you confirm are carried out by galata-exec. The desk
+holds no key, no token and no wallet, and sends no request to a venue.
 
 ![Markets: market detail, chart and position panel above heatmap tiles](images/markets.png)
 
 ![Portfolio: account value, breakdown, PNL chart and positions](images/portfolio.png)
 
-The account shown is a public Hyperliquid vault.
+The screenshots were taken with 1.x against a public account; 2.0 lays the
+sections out the same way.
 
-The project's home page, with every screenshot and the trading safeguards
-on one page: [galata desk](../).
+The project's home page: [galata desk](../).
 
 ## Status
 
-0.x, macOS only. It can place orders from the Markets section, amend and
-cancel them, close positions, and set their take-profit and stop-loss.
+2.0, macOS only (macOS 12 or later, Apple silicon and Intel). It needs a
+Galata stack: it does not work on its own against a venue account. What
+changed from 1.x is in
+[RELEASE-NOTES.md](https://github.com/sercanatalik/galata-desk/blob/main/RELEASE-NOTES.md).
 
 ## Part of Galata
 
-Galata is a Rust framework for algorithmic trading. The desk trades
-Hyperliquid directly, and reads the rest of Galata from two services, both
-optional:
+galata-desk is the trading screen of Galata, a Rust framework for algorithmic
+trading. It reaches every service through one: **galata-markets**, in
+[galata-datawatch](https://github.com/sercanatalik/galata-datawatch). Through
+it the desk reads the accounts, markets, risk and algos, sends orders that
+galata-exec carries out, and reaches
+[galata-watcher](https://github.com/sercanatalik/galata-watcher) and the voice
+service. It connects to nothing else: not the bus, not a venue.
 
-- **galata-markets**, in
-  [galata-datawatch](https://github.com/sercanatalik/galata-datawatch): Derive
-  options, the shared watchlist, the book's [risk](risk.md),
-  [paper accounts](paper.md) and [strategies](strategies.md);
-- **[galata-watcher](https://github.com/sercanatalik/galata-watcher)**: the
-  Telegram alerts sent while the desk is closed, edited in
-  [Watcher](watcher.md).
-
-The algos are run from another screen,
-[galata-controlroom](https://github.com/sercanatalik/galata-controlroom).
 Every Galata repository is listed in
 [galata-datawatch's README](https://github.com/sercanatalik/galata-datawatch#the-repositories).
 

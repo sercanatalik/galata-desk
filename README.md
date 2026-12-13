@@ -52,10 +52,14 @@ Or build the app bundle and open it:
 open "target/bundle/Galata Desk.app"
 ```
 
-The install script and the `.dmg` on the
-[releases page](https://github.com/sercanatalik/galata-desk/releases/latest)
-install the latest release; until 2.0.0 is released that is 1.x, the
-standalone wallet app.
+Or install the latest release, checked against its checksums:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sercanatalik/galata-desk/main/scripts/install.sh | sh
+```
+
+or download the `.dmg` from the
+[releases page](https://github.com/sercanatalik/galata-desk/releases/latest).
 
 On first start 2.0.0 removes what 1.x kept and it no longer uses (the API
 keys and tokens in the keychain, the wallet's address, the network settings)
@@ -135,7 +139,7 @@ Every Galata repository is listed in
 
 The book in [`docs/`](docs/src/SUMMARY.md), also at
 [sercanatalik.github.io/galata-desk](https://sercanatalik.github.io/galata-desk/),
-still describes 1.x and is being rewritten for 2.0.
+describes 2.0 section by section.
 [Development](docs/src/development.md) covers building and testing.
 
 ## Licence

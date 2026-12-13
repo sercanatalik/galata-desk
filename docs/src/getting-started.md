@@ -1,5 +1,16 @@
 # Getting started
 
+## What it needs
+
+- **A Galata stack** whose galata-markets
+  ([galata-datawatch](https://github.com/sercanatalik/galata-datawatch))
+  serves its tailnet-admitted listener, behind Tailscale Serve.
+- **Tailscale** running on this Mac, logged in with an identity that
+  environment admits.
+
+Without them the desk opens to the environment chooser and says why nothing
+can be opened. See [Environments](environments.md).
+
 ## Install
 
 Galata Desk runs on macOS 12 or later, on Apple silicon and Intel Macs. Each
@@ -11,9 +22,8 @@ curl -fsSL https://raw.githubusercontent.com/sercanatalik/galata-desk/main/scrip
 ```
 
 It checks the download against the release's checksums and puts
-**Galata Desk** in Applications. Run it again to update; your settings and
-keys are kept. `GALATA_DESK_VERSION=1.0.0` before `sh` installs that version
-instead.
+**Galata Desk** in Applications. Run it again to update; your settings are
+kept. `GALATA_DESK_VERSION=1.0.0` before `sh` installs that version instead.
 
 Or download the `.dmg` from the release, open it and drag **Galata Desk** to
 Applications. Unless the release is notarised, macOS stops the first launch
@@ -33,32 +43,24 @@ cargo run -p galata-desk
 
 The first build takes a few minutes.
 
-## Connect an account
+## First start
 
-galata-desk never asks for a seed phrase or a private key to connect.
+The desk asks for nothing: no address, no token, no key. It reads this Mac's
+Tailscale status, lists the environments it finds, and waits for you to open
+one.
 
-1. **Connect wallet** opens a page the app serves on `127.0.0.1` for this one
-   attempt.
-2. Pick a browser-extension wallet (Rabby, MetaMask and others are found
-   automatically). Phone wallets connect by WalletConnect QR code, which
-   needs a relay project id (see [Settings](settings.md#phone-wallets)).
-3. Sign a plain-text message. It is not a transaction, costs nothing, and
-   grants no permission to trade.
-
-<img src="images/connect.png" alt="The connect page in a browser" width="420">
-
-The app checks the signature locally and remembers the address until you
-**Disconnect**. Connect the account that holds the funds: an API wallet's
-address has no portfolio of its own.
+Starting 2.0 for the first time removes what 1.x kept and 2.0 no longer uses:
+the API keys and the galata-watcher and galata-markets tokens in the
+keychain, the wallet's address and its link to an account, and the network,
+mainnet switch and address settings. It says once what it removed. Other
+applications' keychain entries are not touched.
 
 ## Reading the screen
 
+- The open environment's name is in the top bar, marked **REAL ACCOUNTS**
+  where it trades them.
 - Gains are blue and losses orange, and every signed figure carries a `+` or
   `-`.
 - While data is loading, placeholders stand in, never zeros.
-- If Hyperliquid stops answering, the last figures stay on screen with their
-  time.
-- The footer along the bottom of every screen shows equity, unrealised and
-  24-hour PNL, the number of positions and the margin they use.
-
-To trade, save an API key first. See [Trading](trading.md).
+- If the environment stops answering, the last figures stay on screen with
+  their time, and actions that would send something are disabled.

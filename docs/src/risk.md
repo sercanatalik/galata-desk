@@ -1,12 +1,9 @@
 # Risk
 
-The whole book's risk across every venue, as galata-markets serves it. The
-desk computes no risk figure and asks no venue for one: galata-risk measures
-the book, and the section shows its newest measurement. The section only
-reads data: it has no control that trades.
-
-**Connect galata-markets first**, in [Settings](settings.md), with its address
-and the desk's token. Until then the section says where to do it.
+The whole book's risk across every venue, as the open environment's
+galata-markets serves it. The desk computes no risk figure and asks no venue
+for one: galata-risk measures the book, and the section shows its newest
+measurement. The section only reads data: it has no control that trades.
 
 ## What it shows
 
@@ -37,11 +34,12 @@ and the desk's token. Until then the section says where to do it.
 - **Options, beside the VaR**: where the book holds options, the 1-day
   gamma loss at 99% (half the options' gamma times the square of a 99%
   move) and the vega loss at a stated rise or fall in implied volatility
-  (5 points unless the galata-datawatch machine sets another), per
+  (5 points unless the environment's configuration sets another), per
   underlying and in total. Neither is added to the VaR.
 - **Stablecoins**: USDC and the like, listed with no price risk.
 - **Limits**: each limit's state (`not set`, `within`, `breached` or
-  `unmeasured`). Limits are set on the galata-datawatch machine, not here.
+  `unmeasured`). Limits are set in the environment's configuration, not
+  here.
 - **When it was measured.** galata-risk measures when a position changes and
   at least every five minutes. A measurement more than fifteen minutes old
   says galata-risk may have stopped.
@@ -57,7 +55,7 @@ measured: the section names each position and why, and shows no VaR.
 
 ## Reading
 
-The section asks galata-markets every 30 seconds while an account is
-connected. When an answer fails, the last measurement stays on screen with
-the reason; with none yet, the section says why there is nothing to show:
-galata-markets did not answer, refused the token, or has no measurement yet.
+The section asks galata-markets every 30 seconds while it is shown. When an
+answer fails, the last measurement stays on screen with the reason; with none
+yet, the section says why there is nothing to show: galata-markets did not
+answer, or has no measurement yet.
