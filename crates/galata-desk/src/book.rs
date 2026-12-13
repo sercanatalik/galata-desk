@@ -1026,6 +1026,13 @@ impl Render for Book {
     }
 }
 
+impl Book {
+    /// The open orders as the Orders tab draws them, for Markets' grid.
+    pub fn orders_grid<'a>(&self, cx: &'a gpui_kit::App) -> &'a Grid {
+        self.orders.read(cx).delegate()
+    }
+}
+
 #[cfg(test)]
 impl Book {
     /// The positions by account as drawn: each group's header, its rows,

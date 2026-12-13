@@ -74,6 +74,8 @@ enum Stage {
         _algo_lines: Subscription,
         /// Hands Watcher the book's risk limits.
         _limits: Subscription,
+        /// Hands Markets' grid the book's orders and History's fills.
+        _grid_inputs: Vec<Subscription>,
     },
 }
 
@@ -386,6 +388,32 @@ impl Desk {
             cx.new(|cx| Markets::new(held, client, window, cx))
         };
         let records = cx.new(|cx| Records::new(client.clone(), window, cx));
+        // Markets' grid: the book's open orders, and the fills History reads.
+        markets.update(cx, |view, cx| view.set_book(book.clone(), cx));
+        let _grid_inputs = vec![
+            cx.observe(&records, {
+                let markets = markets.clone();
+                move |_, records, cx| {
+                    let trades = records.read(cx).trades();
+                    markets.update(cx, |view, cx| view.set_trades(trades, cx));
+                }
+            }),
+            cx.observe(&book, {
+                let markets = markets.clone();
+                move |_, _, cx| markets.update(cx, |_, cx| cx.notify())
+            }),
+        ];
+        {
+            let desk = cx.weak_entity();
+            markets.update(cx, |view, cx| {
+                view.set_open_history(
+                    std::rc::Rc::new(move |cx| {
+                        let _ = desk.update(cx, |desk, cx| desk.show_room(Room::History, cx));
+                    }),
+                    cx,
+                )
+            });
+        }
         let funding = cx.new(|cx| BookFunding::new(client.clone(), window, cx));
         // Funding is a tab of History, drawing the same view.
         records.update(cx, |records, _| records.set_funding_view(funding.clone()));
@@ -492,6 +520,7 @@ impl Desk {
             _guards,
             _algo_lines,
             _limits,
+            _grid_inputs,
         };
         cx.notify();
     }

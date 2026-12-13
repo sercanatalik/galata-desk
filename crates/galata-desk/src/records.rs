@@ -404,6 +404,17 @@ impl Records {
         cx.notify();
     }
 
+    /// Every fill read, every account, newest first: Markets' trade history.
+    pub fn trades(&self) -> Vec<galata_desk_core::records::Trade> {
+        let mut trades = self
+            .full
+            .as_ref()
+            .map(|r| r.trades.clone())
+            .unwrap_or_default();
+        trades.sort_by_key(|t| std::cmp::Reverse(t.at_micros));
+        trades
+    }
+
     /// Draw `funding` as the Funding tab.
     pub fn set_funding_view(&mut self, funding: Entity<crate::book_funding::BookFunding>) {
         self.funding = Some(funding);

@@ -320,6 +320,11 @@ impl Grid {
         self
     }
 
+    /// How many rows it holds.
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
     pub fn set_rows(&mut self, rows: Vec<Vec<Cell>>) {
         self.set_keyed_rows(rows, Vec::new());
     }

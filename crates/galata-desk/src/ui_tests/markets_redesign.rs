@@ -199,3 +199,68 @@ fn the_chart_draws_the_take_profit_and_the_stop_loss_apart_and_names_its_source(
         )
     );
 }
+
+#[gpui_kit::test]
+fn live_orders_and_trade_history_sit_under_the_chart(cx: &mut TestAppContext) {
+    use crate::markets::blotter::BlotterTab;
+    use galata_desk_core::placed::PlacedBy;
+    let fill = |at: i64, by: PlacedBy| galata_desk_core::records::Trade {
+        account: galata_desk_core::model::AccountRef::new("hyperliquid", "acct"),
+        at_micros: at,
+        market: "BTC".into(),
+        buy: Some(true),
+        direction: None,
+        price: Decimal::from(100),
+        size: Decimal::ONE,
+        value: Decimal::from(100),
+        fee: None,
+        fee_token: None,
+        closed_pnl: None,
+        taker: None,
+        order_id: "1".into(),
+        trade_id: "t".into(),
+        placed_by: by,
+        protective: false,
+    };
+    let (snapshot, _) = read(&["BTC", "ETH"]);
+    let (window, desk, markets, _dir) = open_on_markets(cx, &["BTC", "ETH"]);
+    cx.update_window(window.into(), |_, window, cx| {
+        markets.update(cx, |view, cx| {
+            view.set_snapshot(snapshot.clone(), cx);
+            view.set_trades(
+                vec![
+                    fill(1_000, PlacedBy::Client("desk".into())),
+                    fill(2_000, PlacedBy::Unknown),
+                ],
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("markets-grid").is_some());
+    })
+    .unwrap();
+    let grid = cx.update(|cx| markets.read(cx).grid());
+    // It opens on Live orders and All markets.
+    cx.update(|cx| {
+        assert_eq!(grid.read(cx).shown_tab(), BlotterTab::Orders);
+        assert!(!grid.read(cx).this_market());
+    });
+    // Trade history: newest first, who placed each, unknown where not stated.
+    cx.update(|cx| grid.update(cx, |g, cx| g.set_tab(BlotterTab::Trades, cx)));
+    let placed = cx.update(|cx| grid.read(cx).column(BlotterTab::Trades, 8, cx));
+    assert_eq!(placed, ["unknown", "By hand (desk)"]);
+    // This market: the selected market's rows only.
+    cx.update(|cx| grid.update(cx, |g, cx| g.set_this_market(true, cx)));
+    assert!(cx.update(|cx| grid.read(cx).filter().is_some()));
+    // Open full history shows History.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("blotter-full-history", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| desk.read(cx).room()),
+        Some(crate::desk::Room::History)
+    );
+}

@@ -133,6 +133,14 @@ pub struct MarketsModel {
     pub(super) warning: Option<SharedString>,
     /// What each watched market is: company, kind, deployer, oracle.
     pub(super) about: AboutBook,
+    /// The environment's book: its open orders are the grid's Live orders
+    /// (`redesign-desk-markets`), with whose each is and what becomes of it
+    /// if the execution service stops.
+    pub(super) book: Option<Entity<crate::book::Book>>,
+    /// The book's fills, newest first, as History reads them.
+    pub(super) trades: Vec<galata_desk_core::records::Trade>,
+    /// What "Open full history" does.
+    pub(super) open_history: Option<std::rc::Rc<dyn Fn(&mut gpui_kit::App)>>,
     pub(super) opened_at: Instant,
     /// The window's connection to galata-watcher, while it has one: its
     /// armed call levels are drawn on the chart, and new ones added from the
@@ -355,6 +363,9 @@ impl MarketsModel {
             reorder: false,
             warning: None,
             about: AboutBook::default(),
+            book: None,
+            trades: Vec::new(),
+            open_history: None,
             opened_at: Instant::now(),
             watcher: None,
             shared: None,

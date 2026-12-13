@@ -41,7 +41,7 @@ impl BlotterTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Positions => "Positions",
-            Self::Orders => "Open orders",
+            Self::Orders => "Live orders",
             Self::Trades => "Trade history",
             Self::Funding => "Funding",
         }
@@ -65,6 +65,14 @@ impl BlotterTab {
 pub struct BlotterPanel {
     model: Entity<MarketsModel>,
     tab: BlotterTab,
+    /// The tabs it offers: every one in the workspace, Live orders and
+    /// Trade history under the chart.
+    tabs: Vec<BlotterTab>,
+    /// This market only: the selected market under the chart, the link
+    /// channel's in the workspace.
+    this_market: bool,
+    /// Under the chart, where This market follows the selected market.
+    under_chart: bool,
     /// Only this market's rows, as a linked panel asked.
     filter: Option<MarketId>,
     /// One list per tab, in `BlotterTab::ALL` order.
@@ -94,7 +102,11 @@ impl BlotterPanel {
             })
         });
         let portfolio = model.read(cx).portfolio.clone();
-        let mut subscriptions = vec![cx.observe(&portfolio, |this, _, cx| this.refresh(cx))];
+        let mut subscriptions = vec![
+            cx.observe(&portfolio, |this, _, cx| this.refresh(cx)),
+            // The book's orders and the fills the model holds.
+            cx.observe(&model, |this, _, cx| this.refresh(cx)),
+        ];
         // Selecting a row tells the linked panels its market.
         for (ix, table) in tables.iter().enumerate() {
             subscriptions.push(cx.subscribe(table, move |this, _, event: &TableEvent, cx| {
@@ -106,11 +118,38 @@ impl BlotterPanel {
         Self {
             model,
             tab,
+            tabs: BlotterTab::ALL.to_vec(),
+            this_market: false,
+            under_chart: false,
             filter: None,
             tables,
             dock,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The grid under the chart (`redesign-desk-markets`): Live orders and
+    /// Trade history, opening on Live orders and All markets.
+    pub fn under_chart(mut self) -> Self {
+        self.tabs = vec![BlotterTab::Orders, BlotterTab::Trades];
+        self.tab = BlotterTab::Orders;
+        self.under_chart = true;
+        self
+    }
+
+    /// All markets, or this market only.
+    pub fn set_this_market(&mut self, this: bool, cx: &mut Context<Self>) {
+        self.this_market = this;
+        let market = if !this {
+            None
+        } else if self.under_chart {
+            self.model.read(cx).selected().cloned()
+        } else {
+            self.filter.clone()
+        };
+        self.filter = None;
+        self.set_filter(market, cx);
+        cx.notify();
     }
 
     /// Apply a linked panel's event: a filter. This never publishes.
@@ -145,6 +184,24 @@ impl BlotterPanel {
             self.filter = market;
             self.refresh(cx);
         }
+    }
+
+    /// The tab shown, and the rows of one tab as text in a column, for
+    /// tests.
+    #[cfg(test)]
+    pub fn shown_tab(&self) -> BlotterTab {
+        self.tab
+    }
+
+    #[cfg(test)]
+    pub fn column(&self, tab: BlotterTab, col: usize, cx: &App) -> Vec<String> {
+        let at = BlotterTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+        self.tables[at].read(cx).delegate().column_texts(col)
+    }
+
+    #[cfg(test)]
+    pub fn this_market(&self) -> bool {
+        self.this_market
     }
 
     /// The market the rows are filtered to, for tests.
@@ -182,14 +239,74 @@ impl BlotterPanel {
 /// not there yet gives an empty list.
 fn source(model: &Entity<MarketsModel>, tab: BlotterTab, cx: &mut App) -> Grid {
     let portfolio = model.read(cx).portfolio.clone();
+    let book = model.read(cx).book.clone();
     match tab {
         BlotterTab::Positions => portfolio.read(cx).positions_grid(cx).mirror(),
-        BlotterTab::Orders => portfolio.read(cx).orders_grid(cx).mirror(),
-        // The book's trades and funding are History's and Funding's own
-        // sections; the blotter does not mirror them.
-        BlotterTab::Trades => Grid::new(vec![Col::text("Trades", 200.)], "No trades"),
+        // With an environment open, its book's orders: whose each is, what
+        // becomes of it if the execution service stops, actions only on
+        // the desk's own.
+        BlotterTab::Orders => match &book {
+            Some(book) => book.read(cx).orders_grid(cx).mirror(),
+            None => portfolio.read(cx).orders_grid(cx).mirror(),
+        },
+        BlotterTab::Trades => trades_grid(&model.read(cx).trades),
         BlotterTab::Funding => Grid::new(vec![Col::text("Funding", 200.)], "No funding"),
     }
+}
+
+/// The book's fills, newest first, each with who placed it where
+/// galata-markets states it and unknown otherwise.
+fn trades_grid(trades: &[galata_desk_core::records::Trade]) -> Grid {
+    use galata_desk_core::format as f;
+    let mut grid = Grid::new(
+        vec![
+            Col::text("Time", 140.),
+            Col::text("Market", 120.),
+            Col::text("Account", 170.),
+            Col::text("Side", 60.),
+            Col::number("Size", 100.),
+            Col::number("Price", 110.),
+            Col::number("Fee", 90.),
+            Col::number("Closed PnL", 110.),
+            Col::text("Placed by", 180.),
+        ],
+        "No fills",
+    );
+    let mut sorted: Vec<&galata_desk_core::records::Trade> = trades.iter().collect();
+    sorted.sort_by_key(|t| std::cmp::Reverse(t.at_micros));
+    let when = |at: i64| {
+        chrono::DateTime::from_timestamp_micros(at)
+            .map(|t| t.format("%m-%d %H:%M:%S").to_string())
+            .unwrap_or_default()
+    };
+    let rows = sorted
+        .iter()
+        .map(|t| {
+            vec![
+                crate::grid::Cell::muted(when(t.at_micros)),
+                crate::grid::Cell::text(t.market.clone()),
+                crate::grid::Cell::muted(t.account.label()),
+                crate::grid::Cell::text(match t.buy {
+                    Some(true) => "Buy",
+                    Some(false) => "Sell",
+                    None => "\u{2014}",
+                }),
+                crate::grid::Cell::text(f::amount(t.size)),
+                crate::grid::Cell::text(f::price(t.price)),
+                crate::grid::Cell::text(t.fee.map_or("\u{2014}".into(), f::usd)),
+                crate::grid::Cell::text(t.closed_pnl.map_or("\u{2014}".into(), f::usd_signed)),
+                crate::grid::Cell::text(t.placed_by.words()),
+            ]
+        })
+        .collect();
+    grid.set_rows(rows);
+    grid.set_row_markets(
+        sorted
+            .iter()
+            .map(|t| Some(MarketId::new(&t.market)))
+            .collect(),
+    );
+    grid
 }
 
 impl Render for BlotterPanel {
@@ -198,6 +315,20 @@ impl Render for BlotterPanel {
             .iter()
             .position(|t| *t == self.tab)
             .unwrap_or(0);
+        let shown = self.tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
+        let tabs = self.tabs.clone();
+        let labels: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let at = BlotterTab::ALL.iter().position(|t| t == tab).unwrap_or(0);
+                format!(
+                    "{} ({})",
+                    tab.label(),
+                    self.tables[at].read(cx).delegate().row_count()
+                )
+            })
+            .collect();
         v_flex()
             .id("blotter")
             .size_full()
@@ -210,12 +341,33 @@ impl Render for BlotterPanel {
                         TabBar::new("blotter-tabs")
                             .segmented()
                             .xsmall()
-                            .selected_index(ix)
-                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                                this.set_tab(BlotterTab::ALL[*ix], cx)
+                            .selected_index(shown)
+                            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                                this.set_tab(tabs[*ix], cx)
                             }))
-                            .children(BlotterTab::ALL.map(BlotterTab::label)),
+                            .children(labels),
                     )
+                    .child(
+                        TabBar::new("blotter-scope")
+                            .segmented()
+                            .xsmall()
+                            .selected_index(usize::from(self.this_market))
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                this.set_this_market(*ix == 1, cx)
+                            }))
+                            .children(["All markets", "This market"]),
+                    )
+                    .children((self.tab == BlotterTab::Trades).then(|| {
+                        Button::new("blotter-full-history")
+                            .xsmall()
+                            .outline()
+                            .label("Open full history")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(open) = this.model.read(cx).open_history.clone() {
+                                    open(cx);
+                                }
+                            }))
+                    }))
                     .children(self.filter.clone().map(|market| {
                         // The filter a linked panel set; pressing it shows every row.
                         Button::new("blotter-filter")

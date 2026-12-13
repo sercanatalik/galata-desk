@@ -68,7 +68,7 @@ const COMPACT_CHART_WIDTH: f32 = PRICE_AXIS_WIDTH + 8. + 2. * TIME_LABEL_WIDTH;
 /// The component kit draws a chart's highest value this far below its top.
 const PLOT_TOP_INSET: f32 = 10.;
 
-mod blotter;
+pub(crate) mod blotter;
 pub(crate) mod chart;
 mod detail;
 pub mod dock;
@@ -110,6 +110,9 @@ pub struct Markets {
     detail: Entity<DetailPanel>,
     chart: Entity<ChartPanel>,
     position: Entity<PositionPanel>,
+    /// Live orders and trade history, under the chart
+    /// (`redesign-desk-markets`).
+    grid: Entity<blotter::BlotterPanel>,
     picker_open: bool,
     /// The links view is open.
     links_open: bool,
@@ -164,6 +167,11 @@ impl Markets {
         let chart = cx.new(|cx| ChartPanel::new(model.clone(), MarketSource::Watchlist, cx));
         let position =
             cx.new(|cx| PositionPanel::new(model.clone(), MarketSource::Watchlist, window, cx));
+        let grid = cx.new(|cx| {
+            let meta = dock::DockMeta::fresh(cx);
+            blotter::BlotterPanel::new(model.clone(), blotter::BlotterTab::Orders, meta, window, cx)
+                .under_chart()
+        });
         let subscriptions = vec![
             // Typing in the search field redraws the list.
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -189,6 +197,7 @@ impl Markets {
             detail,
             chart,
             position,
+            grid,
             picker_open: false,
             links_open: false,
             search,
@@ -1537,7 +1546,25 @@ impl Render for Markets {
                 .id("markets-fixed")
                 // The selected market, above the tiles and always in view.
                 .children(self.panel(cx))
-                .child(div().flex_1().min_h_0().child(self.tiles.clone()))
+                // Live orders and trade history, under the chart.
+                // It gives way first: a whole row of tiles stays in view in
+                // the smallest window.
+                .child(
+                    div()
+                        .id("markets-grid")
+                        .h(px(220.))
+                        .min_h_0()
+                        .flex_shrink(1.)
+                        .overflow_hidden()
+                        .child(self.grid.clone())
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(TILE_HEIGHT + 56.))
+                        .child(self.tiles.clone()),
+                )
                 .test_support(),
         }
     }
@@ -3164,5 +3191,44 @@ impl Markets {
                 ))
             })
             .collect()
+    }
+}
+
+impl Markets {
+    /// The environment's book: its open orders are the grid's Live orders.
+    pub fn set_book(&mut self, book: Entity<crate::book::Book>, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            m.book = Some(book);
+            cx.notify();
+        });
+    }
+
+    /// The book's fills, as History read them: the grid's Trade history.
+    pub fn set_trades(
+        &mut self,
+        trades: Vec<galata_desk_core::records::Trade>,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.update(cx, |m, cx| {
+            if m.trades != trades {
+                m.trades = trades;
+                cx.notify();
+            }
+        });
+    }
+
+    /// What "Open full history" does.
+    pub fn set_open_history(
+        &mut self,
+        open: std::rc::Rc<dyn Fn(&mut gpui_kit::App)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.update(cx, |m, _| m.open_history = Some(open));
+    }
+
+    /// The grid under the chart.
+    #[cfg(test)]
+    pub fn grid(&self) -> Entity<blotter::BlotterPanel> {
+        self.grid.clone()
     }
 }
