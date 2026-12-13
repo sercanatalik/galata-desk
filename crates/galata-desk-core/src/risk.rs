@@ -38,6 +38,9 @@ pub enum RiskError {
     Unreachable,
     #[error("galata-markets refused the token.")]
     TokenRefused,
+    /// The open environment did not take this Mac's Tailscale login.
+    #[error("galata-markets did not admit this Mac's Tailscale login.")]
+    NotAdmitted,
     #[error("galata-markets does not grant this token risk data.")]
     NotGranted,
     #[error("The book has not been measured yet.")]
@@ -373,6 +376,45 @@ impl Client {
     }
 }
 
+/// Where the book's risk is read from: galata-markets with a token, or the
+/// open environment's galata-markets, which admits this Mac by its
+/// Tailscale login and holds no token.
+#[derive(Clone)]
+pub enum Source {
+    Token(Client),
+    Environment(crate::markets::Client),
+}
+
+impl From<Client> for Source {
+    fn from(client: Client) -> Self {
+        Source::Token(client)
+    }
+}
+
+impl From<crate::markets::Client> for Source {
+    fn from(client: crate::markets::Client) -> Self {
+        Source::Environment(client)
+    }
+}
+
+impl Source {
+    /// The newest measurement of the book.
+    pub async fn book(&self) -> Result<BookRisk, RiskError> {
+        use crate::markets::MarketsError as E;
+        match self {
+            Source::Token(client) => client.book().await,
+            Source::Environment(client) => client.risk().await.map_err(|e| match e {
+                E::Unreachable | E::Unanswered => RiskError::Unreachable,
+                E::NotAdmitted => RiskError::NotAdmitted,
+                E::NotGranted => RiskError::NotGranted,
+                E::NotFound => RiskError::NotMeasured,
+                E::Unexpected { status } => RiskError::Unexpected { status },
+                _ => RiskError::Unavailable,
+            }),
+        }
+    }
+}
+
 /// The book's risk as last read.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RiskSnapshot {
@@ -396,12 +438,13 @@ pub struct RiskFeed {
 impl RiskFeed {
     /// Read `/v1/risk` every [`EVERY`] on the current Tokio runtime, the
     /// first time at once.
-    pub fn start(client: Client) -> Self {
-        Self::start_every(client, EVERY)
+    pub fn start(source: impl Into<Source>) -> Self {
+        Self::start_every(source, EVERY)
     }
 
     /// The same, at another interval (for tests).
-    pub fn start_every(client: Client, every: Duration) -> Self {
+    pub fn start_every(source: impl Into<Source>, every: Duration) -> Self {
+        let client = source.into();
         let (tx, snapshots) = watch::channel(RiskSnapshot::default());
         let task = tokio::spawn(async move {
             let mut ticks = tokio::time::interval(every);

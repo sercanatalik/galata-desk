@@ -225,6 +225,37 @@ async fn the_books_risk_and_a_paper_accounts_are_read() {
 }
 
 #[tokio::test]
+async fn the_risk_section_reads_the_books_risk_through_the_environment_and_no_paper_account() {
+    use galata_desk_core::risk::{RiskError, RiskFeed};
+    let lab = StandIn::start("lab").await;
+    let feed = RiskFeed::start_every(lab.client(), Duration::from_millis(20));
+    let mut snapshots = feed.snapshots();
+    let snapshot = tokio::time::timeout(WAIT, async {
+        loop {
+            snapshots.changed().await.unwrap();
+            let now = snapshots.borrow_and_update().clone();
+            if now.asked {
+                return now;
+            }
+        }
+    })
+    .await
+    .expect("a read within the wait");
+    assert_eq!(snapshot.book.map(|b| b.position), Some(42));
+    assert_eq!(snapshot.problem, None);
+    drop(feed);
+    // The book's measurement alone: never a paper account's.
+    let asked: Vec<String> = lab.asked().into_iter().map(|a| a.path).collect();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|path| path == "/v1/risk"), "{asked:?}");
+
+    // A login the environment does not admit is said as that.
+    lab.refuses_the_login();
+    let source = galata_desk_core::risk::Source::from(lab.client());
+    assert_eq!(source.book().await.unwrap_err(), RiskError::NotAdmitted);
+}
+
+#[tokio::test]
 async fn strategies_and_algos_are_read_and_an_algo_is_switched_once() {
     let lab = StandIn::start("lab").await;
     let client = lab.client();

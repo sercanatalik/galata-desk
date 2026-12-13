@@ -96,6 +96,12 @@ enum Stage {
         _funding_inputs: Vec<gpui_kit::Subscription>,
         /// What the book's accounts did: trades, orders, funding, transfers.
         records: Entity<Records>,
+        /// The book's risk, read through the environment.
+        risk: Entity<Risk>,
+        /// The environment's watcher, reached through its galata-markets,
+        /// and the section that shows it.
+        watcher_link: Entity<WatcherLink>,
+        watcher: Entity<WatcherSection>,
         /// The environment's algos, read for as long as it is open.
         algos: Entity<Algos>,
         /// Squawk lives as long as the environment is open, so its clips
@@ -123,6 +129,10 @@ pub enum Room {
     Funding,
     /// What the book's accounts did.
     History,
+    /// The book's risk, as galata-risk measures it.
+    Risk,
+    /// What galata-watcher watches and says.
+    Watcher,
     Algos,
     Squawk,
 }
@@ -135,6 +145,8 @@ impl Room {
             Room::Markets => "Markets",
             Room::Funding => "Funding",
             Room::History => "History",
+            Room::Risk => "Risk",
+            Room::Watcher => "Watcher",
             Room::Algos => "Algos",
             Room::Squawk => "Squawk",
         }
@@ -422,6 +434,20 @@ impl Desk {
             algos.set_environment(environment_words.clone());
             algos
         });
+        let risk = {
+            let client = client.clone();
+            cx.new(|cx| Risk::of_environment(client, cx))
+        };
+        // The watcher answers through galata-markets' forwarding: nothing of
+        // it is kept on this Mac.
+        let watcher_link = WatcherLink::start_with(
+            galata_desk_core::watcher::Client::through(environment.read(cx).client()),
+            cx,
+        );
+        let watcher = {
+            let link = watcher_link.clone();
+            cx.new(|cx| WatcherSection::new(link, window, cx))
+        };
         let name = environment.read(cx).name();
         let squawk = cx.new(|cx| Squawk::new(player(), client, name, cx));
         let account = Core::get(cx).store.account();
@@ -433,6 +459,9 @@ impl Desk {
             funding,
             _funding_inputs: funding_inputs,
             records,
+            risk,
+            watcher_link,
+            watcher,
             algos,
             squawk,
             // An environment opens on its book.
@@ -455,10 +484,13 @@ impl Desk {
         if !matches!(self.screen, Screen::Connected { .. }) {
             return Vec::new();
         }
-        // An open environment has its own Markets, Funding and History,
-        // which read its galata-markets: the wallet's are not offered
-        // beside them.
+        // An open environment has its own Markets, Funding, History, Risk
+        // and Watcher, which read its galata-markets: the wallet's are not
+        // offered beside them.
         let open = matches!(self.stage, Stage::Open { .. });
+        if open {
+            return vec![Section::Portfolio];
+        }
         let mut sections = vec![Section::Portfolio];
         if !open {
             sections.extend([Section::Markets, Section::Funding]);
@@ -485,7 +517,14 @@ impl Desk {
     /// History first, then the wallet's sections (one tab for the wallet while none is
     /// connected), then Algos and Squawk.
     pub(crate) fn show_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        const FIRST: [Room; 4] = [Room::Portfolio, Room::Markets, Room::Funding, Room::History];
+        const FIRST: [Room; 6] = [
+            Room::Portfolio,
+            Room::Markets,
+            Room::Funding,
+            Room::History,
+            Room::Risk,
+            Room::Watcher,
+        ];
         let Some(ix) = ix.checked_sub(FIRST.len()) else {
             return self.show_room(FIRST[ix], cx);
         };
@@ -551,7 +590,8 @@ impl Desk {
         // Every section, stream and connection first; then the environment.
         self.settings = None;
         self.screen = Screen::Connect(ConnectState::Idle { notice: None });
-        self.set_watcher_link(None, None, cx);
+        self.watcher = None;
+        self.watcher_section = None;
         let choosing = cx.new(|cx| Choosing::after_leaving(Some(left), cx));
         self.stage = Self::choosing_stage(choosing, window, cx);
         cx.notify();
@@ -698,20 +738,19 @@ impl Desk {
     /// a new one each time this is called, and none otherwise; and hand it to
     /// every view that shows the watcher.
     fn reconnect_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // An open environment names its own watcher: galata-markets forwards
-        // to it, and nothing of the watcher's is kept on this Mac.
-        let client = match &self.stage {
-            Stage::Open { environment, .. } => Some(galata_desk_core::watcher::Client::through(
-                environment.read(cx).client(),
-            )),
-            _ => {
-                let core = Core::get(cx);
-                let token = core.secrets.get(WATCHER_TOKEN_NAME).ok().flatten();
-                core.watcher_url
-                    .clone()
-                    .zip(token)
-                    .map(|(url, token)| galata_desk_core::watcher::Client::new(url, token))
-            }
+        // An open environment holds its own watcher, reached through its
+        // galata-markets for as long as it is open: every view is handed it.
+        if matches!(self.stage, Stage::Open { .. }) {
+            self.set_watcher_link(None, None, cx);
+            return;
+        }
+        let client = {
+            let core = Core::get(cx);
+            let token = core.secrets.get(WATCHER_TOKEN_NAME).ok().flatten();
+            core.watcher_url
+                .clone()
+                .zip(token)
+                .map(|(url, token)| galata_desk_core::watcher::Client::new(url, token))
         };
         let (link, section) = match (&self.screen, client) {
             (Screen::Connected { .. }, Some(client)) => {
@@ -735,6 +774,12 @@ impl Desk {
         section: Option<Entity<WatcherSection>>,
         cx: &mut Context<Self>,
     ) {
+        // With an environment open, its own watcher is the one every view
+        // is handed, whatever the wallet's.
+        let link = match &self.stage {
+            Stage::Open { watcher_link, .. } => Some(watcher_link.clone()),
+            _ => link,
+        };
         self.watcher = link.clone();
         self.watcher_section = section;
         if self.watcher_section.is_none()
@@ -1281,6 +1326,8 @@ impl Render for Desk {
                 markets,
                 funding,
                 records,
+                risk,
+                watcher,
                 algos,
                 squawk,
                 room,
@@ -1295,6 +1342,8 @@ impl Render for Desk {
                     Room::Markets.name(),
                     Room::Funding.name(),
                     Room::History.name(),
+                    Room::Risk.name(),
+                    Room::Watcher.name(),
                 ];
                 match wallet.is_empty() {
                     true => names.push("Wallet"),
@@ -1310,12 +1359,14 @@ impl Render for Desk {
                     (Some(Room::Markets), _) => 1,
                     (Some(Room::Funding), _) => 2,
                     (Some(Room::History), _) => 3,
+                    (Some(Room::Risk), _) => 4,
+                    (Some(Room::Watcher), _) => 5,
                     (Some(Room::Algos), _) => first_room,
                     (Some(Room::Squawk), _) => first_room + 1,
                     (None, Screen::Connected { section, .. }) => {
-                        4 + wallet.iter().position(|s| s == section).unwrap_or(0)
+                        6 + wallet.iter().position(|s| s == section).unwrap_or(0)
                     }
-                    (None, Screen::Connect(_)) => 4,
+                    (None, Screen::Connect(_)) => 6,
                 };
                 let tabs = TabBar::new("sections")
                     .segmented()
@@ -1336,6 +1387,11 @@ impl Render for Desk {
                             ),
                             Room::Funding => (funding.read(cx).status_mark(), String::new()),
                             Room::History => (records.read(cx).status_mark(), String::new()),
+                            // Both read the environment's galata-markets,
+                            // whose state the book's mark says.
+                            Room::Risk | Room::Watcher => {
+                                (book.read(cx).status_mark(), String::new())
+                            }
                             _ => (algos.read(cx).status(), algos.read(cx).last_read()),
                         };
                         let voice = squawk.read(cx).status();
@@ -1370,6 +1426,8 @@ impl Render for Desk {
                                 .into_any_element(),
                             Room::Funding => funding.clone().into_any_element(),
                             Room::History => records.clone().into_any_element(),
+                            Room::Risk => risk.clone().into_any_element(),
+                            Room::Watcher => watcher.clone().into_any_element(),
                             Room::Algos => algos.clone().into_any_element(),
                             Room::Squawk => squawk.clone().into_any_element(),
                         };
@@ -1534,6 +1592,22 @@ impl Desk {
         match &self.screen {
             Screen::Connected { markets, .. } => markets.clone(),
             Screen::Connect(_) => None,
+        }
+    }
+
+    /// The open environment's Risk, its Watcher section and the link that
+    /// section reads.
+    pub fn environment_risk_and_watcher(
+        &self,
+    ) -> Option<(Entity<Risk>, Entity<WatcherSection>, Entity<WatcherLink>)> {
+        match &self.stage {
+            Stage::Open {
+                risk,
+                watcher,
+                watcher_link,
+                ..
+            } => Some((risk.clone(), watcher.clone(), watcher_link.clone())),
+            _ => None,
         }
     }
 

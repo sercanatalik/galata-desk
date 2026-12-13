@@ -15,9 +15,12 @@
 //! the book's VaR (a hedge's negative, and said so), what no strategy
 //! accounts for, and the diversification; or why none is stated.
 //!
-//! galata-markets' address is saved in Settings and its token in the
-//! keychain. The section reads it every 30 seconds while an account is
-//! connected; [`Risk::reconnect`] starts again after Settings change it.
+//! With an environment open the section reads that environment's
+//! galata-markets, which admits this Mac by its Tailscale login: no address
+//! or token is kept for it ([`Risk::of_environment`]). Without one, the
+//! wallet's section reads the galata-markets whose address is saved in
+//! Settings and whose token is in the keychain; [`Risk::reconnect`] starts
+//! again after Settings change it. Either reads every 30 seconds.
 
 use std::cell::RefCell;
 
@@ -92,8 +95,11 @@ pub struct Drawn {
 
 pub struct Risk {
     snapshot: RiskSnapshot,
-    /// An address and a token are saved.
+    /// An address and a token are saved, or an environment is open.
     connected: bool,
+    /// It reads the open environment's galata-markets, and nothing in
+    /// Settings changes that.
+    environment: bool,
     clock: Clock,
     drawn: RefCell<Drawn>,
     #[cfg(not(test))]
@@ -106,6 +112,7 @@ impl Risk {
         let mut this = Self {
             snapshot: RiskSnapshot::default(),
             connected: false,
+            environment: false,
             clock: system_clock(),
             drawn: RefCell::new(Drawn::default()),
             #[cfg(not(test))]
@@ -116,9 +123,62 @@ impl Risk {
         this
     }
 
+    /// The open environment's Risk, read through `client`: `None` in a
+    /// screenshot run, which is handed what it shows.
+    pub fn of_environment(
+        client: Option<galata_desk_core::markets::Client>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        #[cfg_attr(test, allow(unused_mut))]
+        let mut this = Self {
+            snapshot: RiskSnapshot::default(),
+            connected: true,
+            environment: true,
+            clock: system_clock(),
+            drawn: RefCell::new(Drawn::default()),
+            #[cfg(not(test))]
+            _feed: None,
+            _watch: Task::ready(()),
+        };
+        // The headless tests give the view its snapshots directly.
+        #[cfg(not(test))]
+        if let Some(client) = client {
+            let feed = {
+                let _io = Core::get(cx).runtime.enter();
+                RiskFeed::start(client)
+            };
+            this.watch(&feed, cx);
+            this._feed = Some(feed);
+        }
+        #[cfg(test)]
+        let _ = (client, cx);
+        this
+    }
+
+    /// Show each snapshot `feed` reads, for as long as the view lives.
+    #[cfg(not(test))]
+    fn watch(&mut self, feed: &RiskFeed, cx: &mut Context<Self>) {
+        let mut snapshots = feed.snapshots();
+        self._watch = cx.spawn(async move |this, cx| {
+            while snapshots.changed().await.is_ok() {
+                let snapshot = snapshots.borrow_and_update().clone();
+                if this
+                    .update(cx, |this: &mut Self, cx| this.set_snapshot(snapshot, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
     /// Read galata-markets as Settings now say: a new reader when an address
-    /// and token are saved, none otherwise.
+    /// and token are saved, none otherwise. An environment's Risk is left
+    /// as it is.
     pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        if self.environment {
+            return;
+        }
         let core = Core::get(cx);
         let token = core.secrets.get(MARKETS_TOKEN_NAME).ok().flatten();
         let url = core.markets_url.clone();
@@ -134,18 +194,7 @@ impl Risk {
                     let _io = core.runtime.enter();
                     RiskFeed::start(Client::new(url, token))
                 };
-                let mut snapshots = feed.snapshots();
-                self._watch = cx.spawn(async move |this, cx| {
-                    while snapshots.changed().await.is_ok() {
-                        let snapshot = snapshots.borrow_and_update().clone();
-                        if this
-                            .update(cx, |this: &mut Self, cx| this.set_snapshot(snapshot, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
+                self.watch(&feed, cx);
                 self._feed = Some(feed);
             }
         }

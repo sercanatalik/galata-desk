@@ -326,6 +326,8 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
         Room::Markets,
         Room::Funding,
         Room::History,
+        Room::Risk,
+        Room::Watcher,
         Room::Algos,
         Room::Squawk,
     ] {
@@ -342,10 +344,10 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
         })
         .unwrap();
     }
-    // To a section of the wallet's, which sit after the environment's
-    // own four, and back to the book, the first tab.
+    // To the wallet's portfolio, which sits after the environment's own
+    // six, and back to the book, the first tab.
     cx.update_window(window.into(), |_, window, cx| {
-        desk.update(cx, |desk, cx| desk.show_tab(4, window, cx));
+        desk.update(cx, |desk, cx| desk.show_tab(6, window, cx));
         assert_eq!(desk.read(cx).room(), None);
         assert_eq!(desk.read(cx).section(), Some(Section::Portfolio));
         desk.update(cx, |desk, cx| desk.show_tab(0, window, cx));
@@ -419,4 +421,50 @@ fn the_watcher_and_the_voice_service_are_the_environments_with_nothing_in_settin
         assert!(desk.read(cx).watcher_link().is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn risk_and_the_watcher_are_the_environments_with_nothing_saved_and_go_with_it(
+    cx: &mut TestAppContext,
+) {
+    // No wallet remembered, and nothing saved in Settings.
+    let (window, desk, _dir) = open(cx, false);
+    list(cx, &desk);
+    click(cx, window, "environment-0");
+    let (risk, watcher, link) = cx
+        .update(|cx| desk.read(cx).environment_risk_and_watcher())
+        .expect("the environment holds both");
+    // Both are tabs of the environment, after History.
+    for (tab, room) in [(4, Room::Risk), (5, Room::Watcher)] {
+        cx.update_window(window.into(), |_, window, cx| {
+            desk.update(cx, |desk, cx| desk.show_tab(tab, window, cx));
+            window.render_frame(cx);
+            assert_eq!(desk.read(cx).room(), Some(room));
+            assert!(window.try_find("environment-marker").is_some(), "{room:?}");
+        })
+        .unwrap();
+    }
+    cx.update(|cx| {
+        // Risk reads the environment: it never asks for an address or a
+        // token in Settings.
+        assert_ne!(risk.read(cx).drawn().state, "not-connected");
+        // Every view is handed the environment's own watcher.
+        assert_eq!(desk.read(cx).watcher_link(), Some(link.clone()));
+    });
+    let held = (risk.downgrade(), watcher.downgrade(), link.downgrade());
+    drop((risk, watcher, link));
+    let (risk, watcher, link) = held;
+
+    click(cx, window, "switch-environment");
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.update(|cx| {
+        assert!(desk.read(cx).environment_risk_and_watcher().is_none());
+        assert!(desk.read(cx).watcher_link().is_none());
+    });
+    cx.update(|_| {
+        assert!(risk.upgrade().is_none(), "its Risk is still held");
+        assert!(watcher.upgrade().is_none(), "its Watcher is still held");
+        assert!(link.upgrade().is_none(), "its watcher link is still held");
+    });
 }
