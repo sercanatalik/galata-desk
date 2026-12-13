@@ -1,22 +1,18 @@
-//! The watcher client against a fake API that answers as the real one does.
+//! The watcher client against a fake API that answers as the real one does,
+//! reached as the desk reaches it: through galata-markets' forwarding route.
 
 mod watcher_fake;
 
 use axum::http::StatusCode;
 use galata_desk_core::rust_decimal::Decimal;
-use galata_desk_core::watcher::{Client, Direction, Level, WatcherError, WatcherUrl};
+use galata_desk_core::watcher::{Direction, Level, WatcherError};
 use serde_json::json;
-use watcher_fake::{Fake, TOKEN};
-
-fn client(base: &str, token: &str) -> Client {
-    Client::new(WatcherUrl::parse(base).unwrap(), token)
-}
+use watcher_fake::{Fake, client};
 
 #[tokio::test]
-async fn reads_health_config_and_alerts_with_the_token_in_the_header_only() {
+async fn reads_health_config_and_alerts_with_no_token_sent() {
     let fake = Fake::configured();
-    let base = fake.serve().await;
-    let c = client(&base, TOKEN);
+    let c = client(fake.serve().await);
 
     let health = c.health().await.unwrap();
     assert_eq!(health.config_version, Some(1));
@@ -26,41 +22,22 @@ async fn reads_health_config_and_alerts_with_the_token_in_the_header_only() {
     assert_eq!(alerts[0].id, "sl-9");
 
     for seen in fake.seen() {
-        assert_eq!(
-            seen.authorization.as_deref(),
-            Some(format!("Bearer {TOKEN}").as_str())
-        );
-        assert!(!seen.path.contains(TOKEN), "{}", seen.path);
+        assert_eq!(seen.authorization, None, "{}", seen.path);
     }
     assert!(fake.seen().iter().any(|s| s.path == "/alerts?since=0"));
 }
 
 #[tokio::test]
-async fn a_wrong_token_is_refused_on_every_route() {
-    let fake = Fake::configured();
-    let c = client(&fake.serve().await, "wrong");
-    assert_eq!(c.health().await, Err(WatcherError::TokenRefused));
-    assert_eq!(
-        c.config().await.map(|_| ()),
-        Err(WatcherError::TokenRefused)
-    );
-    assert_eq!(
-        c.alerts(0).await.map(|_| ()),
-        Err(WatcherError::TokenRefused)
-    );
-}
-
-#[tokio::test]
 async fn a_watcher_without_configuration_says_so() {
     let fake = Fake::default();
-    let c = client(&fake.serve().await, TOKEN);
+    let c = client(fake.serve().await);
     assert_eq!(c.config().await.map(|_| ()), Err(WatcherError::NoConfig));
 }
 
 #[tokio::test]
 async fn a_write_names_its_version_and_returns_the_saved_configuration() {
     let fake = Fake::configured();
-    let c = client(&fake.serve().await, TOKEN);
+    let c = client(fake.serve().await);
     let mut config = c.config().await.unwrap();
     config.levels.push(Level::new(
         "ETH",
@@ -86,7 +63,7 @@ async fn a_write_names_its_version_and_returns_the_saved_configuration() {
 #[tokio::test]
 async fn a_stale_write_is_refused_with_the_current_version() {
     let fake = Fake::configured();
-    let c = client(&fake.serve().await, TOKEN);
+    let c = client(fake.serve().await);
     let config = c.config().await.unwrap();
     fake.edit_elsewhere(|c| c["near_liquidation_pct"] = json!("20"));
     assert_eq!(
@@ -99,7 +76,7 @@ async fn a_stale_write_is_refused_with_the_current_version() {
 #[tokio::test]
 async fn a_refused_configuration_names_its_problems() {
     let fake = Fake::configured();
-    let c = client(&fake.serve().await, TOKEN);
+    let c = client(fake.serve().await);
     let mut config = c.config().await.unwrap();
     config.accounts = Some(vec![galata_desk_core::watcher::WatchedAccount::new(
         "hyperliquid",
@@ -117,7 +94,7 @@ async fn a_refused_configuration_names_its_problems() {
 #[tokio::test]
 async fn other_answers_are_unexpected() {
     let fake = Fake::configured();
-    let c = client(&fake.serve().await, TOKEN);
+    let c = client(fake.serve().await);
     fake.fail_with(Some(StatusCode::PRECONDITION_REQUIRED));
     let config = galata_desk_core::watcher::WatcherConfig {
         version: 1,
@@ -135,36 +112,25 @@ async fn other_answers_are_unexpected() {
 }
 
 #[tokio::test]
-async fn nothing_listening_is_unreachable_and_no_error_reveals_the_token() {
+async fn nothing_listening_is_unreachable_and_no_error_names_an_address() {
     // Port 9 (discard) has nothing listening on a developer machine.
-    let c = client("http://127.0.0.1:9", TOKEN);
+    let c = client(9);
     let e = c.health().await.unwrap_err();
     assert_eq!(e, WatcherError::Unreachable);
-
-    let errors = [
-        e,
-        WatcherError::TokenRefused,
-        WatcherError::NoConfig,
-        WatcherError::Changed { version: 3 },
-        WatcherError::Refused {
-            problems: vec!["`address`: bad".into()],
-        },
-        WatcherError::Unexpected { status: 500 },
-    ];
-    for e in errors {
-        assert!(!e.to_string().contains(TOKEN) && !format!("{e:?}").contains(TOKEN));
-    }
-    assert!(!format!("{c:?}").contains(TOKEN));
+    assert!(!e.to_string().contains("127.0.0.1") && !e.to_string().contains(":9"));
 }
 
 #[tokio::test]
-async fn a_redirect_is_not_followed_so_the_token_stays_with_the_watcher() {
+async fn a_redirect_is_not_followed() {
     let fake = Fake::configured();
-    let base = fake.serve().await;
+    let port = fake.serve().await;
     // A second server stands where the redirect points. It must see nothing.
     let elsewhere = Fake::configured();
-    fake.redirect_to(Some(elsewhere.serve().await));
-    let c = client(&base, TOKEN);
+    fake.redirect_to(Some(format!(
+        "http://127.0.0.1:{}",
+        elsewhere.serve().await
+    )));
+    let c = client(port);
     assert_eq!(
         c.health().await,
         Err(WatcherError::Unexpected { status: 307 })
@@ -180,7 +146,7 @@ async fn a_redirect_is_not_followed_so_the_token_stays_with_the_watcher() {
 #[tokio::test]
 async fn the_accounts_are_listed_by_venue_and_alias_with_whether_each_is_watched() {
     let fake = Fake::configured();
-    let c = client(&fake.serve().await, TOKEN);
+    let c = client(fake.serve().await);
     let listed = c.accounts().await.unwrap();
     let names: Vec<(String, bool)> = listed
         .accounts
@@ -199,13 +165,10 @@ async fn the_accounts_are_listed_by_venue_and_alias_with_whether_each_is_watched
         .into_iter()
         .find(|s| s.path == "/accounts")
         .unwrap();
-    assert_eq!(
-        asked.authorization.as_deref(),
-        Some(&*format!("Bearer {TOKEN}"))
-    );
+    assert_eq!(asked.authorization, None);
 
     let fresh = Fake::default();
-    let c = client(&fresh.serve().await, TOKEN);
+    let c = client(fresh.serve().await);
     assert_eq!(c.accounts().await, Err(WatcherError::NoConfig));
 }
 

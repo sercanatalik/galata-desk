@@ -14,21 +14,19 @@
 //! `market-watchlist` allows, and the desk needs no stream reader for it.
 //! galata-markets also serves `/v1/watchlist/live` for clients that want one.
 //!
-//! The token goes only in the `Authorization` header, only to the saved
-//! address, and no error carries it or a URL.
+//! It is asked through the open environment, which admits this Mac by its
+//! Tailscale login: the desk sends no token, and no error carries a URL.
 
 use std::fmt;
 use std::time::Duration;
 
-use reqwest::header::AUTHORIZATION;
-use reqwest::{Method, StatusCode, redirect};
+use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::{MarketId, OPTIONS_VENUE, PERPS_VENUE};
 use crate::markets::MarketsError;
-use crate::risk::MarketsUrl;
 
 /// How often the list is read.
 pub const EVERY: Duration = Duration::from_secs(2);
@@ -138,9 +136,9 @@ struct ListAnswer {
 pub enum SharedError {
     #[error("galata-markets could not be reached.")]
     Unreachable,
-    #[error("galata-markets refused the token.")]
-    TokenRefused,
-    #[error("galata-markets does not grant this token watchlist changes.")]
+    #[error("galata-markets did not admit this Mac's Tailscale login.")]
+    NotAdmitted,
+    #[error("galata-markets does not grant the desk watchlist changes.")]
     NotGranted,
     /// Its own words: not listed, expired, past the venue's limit, pinned.
     #[error("{0}")]
@@ -411,37 +409,18 @@ fn fold_candles(
 #[derive(Clone)]
 pub struct Client {
     pub(super) http: reqwest::Client,
-    /// The full URL of the API, with no trailing slash.
+    /// The full URL of the environment's galata-markets, with no trailing
+    /// slash.
     url: String,
-    /// The token sent with each request; `None` through an open
-    /// environment, which admits the login and takes none.
-    token: Option<String>,
 }
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client")
-            .field("token", &"<hidden>")
-            .finish()
+        f.debug_struct("Client").field("url", &self.url).finish()
     }
 }
 
 impl Client {
-    pub fn new(url: MarketsUrl, token: impl Into<String>) -> Self {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(10))
-            .redirect(redirect::Policy::none())
-            .user_agent(concat!("galata-desk/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("the HTTP client builds with static settings");
-        Self {
-            http,
-            url: url.as_str().to_string(),
-            token: Some(token.into().trim().to_string()),
-        }
-    }
-
     /// The shared watchlist of an open environment: asked of its
     /// galata-markets as the desk's one client asks, with no address and no
     /// token of its own (`desk-data-source`).
@@ -449,7 +428,6 @@ impl Client {
         Self {
             http: markets.http(),
             url: markets.route(""),
-            token: None,
         }
     }
 
@@ -461,10 +439,6 @@ impl Client {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<serde_json::Value, SharedError> {
-        let request = match &self.token {
-            Some(token) => request.header(AUTHORIZATION, format!("Bearer {token}")),
-            None => request,
-        };
         let r = request
             .send()
             .await
@@ -480,7 +454,7 @@ impl Client {
         };
         match status {
             StatusCode::OK | StatusCode::CREATED => Ok(body),
-            StatusCode::UNAUTHORIZED => Err(SharedError::TokenRefused),
+            StatusCode::UNAUTHORIZED => Err(SharedError::NotAdmitted),
             StatusCode::FORBIDDEN => Err(SharedError::NotGranted),
             StatusCode::UNPROCESSABLE_ENTITY | StatusCode::CONFLICT => {
                 Err(SharedError::Refused(said()))

@@ -1,18 +1,15 @@
 //! Requests to the watcher's API.
 //!
-//! **The token goes only in the `Authorization` header, only to the saved
-//! address.** Redirects are not followed, so an answer can't send it
-//! elsewhere. No error carries the token or a URL: [`WatcherError`]'s text is
-//! written here from its cases, never from the HTTP library's error.
+//! **Asked through the open environment's galata-markets**, which admits this
+//! Mac by its Tailscale login and holds the watcher's token: the desk sends
+//! none. Redirects are not followed. No error carries a URL:
+//! [`WatcherError`]'s text is written here from its cases, never from the
+//! HTTP library's error.
 
-use std::fmt;
-use std::time::Duration;
-
-use reqwest::header::{AUTHORIZATION, ETAG, IF_MATCH};
-use reqwest::{StatusCode, redirect};
+use reqwest::StatusCode;
+use reqwest::header::{ETAG, IF_MATCH};
 
 use super::types::{Accounts, AlertRow, Alerts, Health, Problems, WatcherConfig};
-use super::url::WatcherUrl;
 
 /// Why a request to the watcher did not give what was asked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -20,9 +17,6 @@ pub enum WatcherError {
     /// Nothing answered, or not in time.
     #[error("The watcher could not be reached at this address.")]
     Unreachable,
-    /// 401: the token is wrong.
-    #[error("The watcher refused the token.")]
-    TokenRefused,
     /// 401 from galata-markets, which the watcher is reached through: it
     /// did not take this Mac's Tailscale login.
     #[error("galata-markets did not admit this Mac's Tailscale login.")]
@@ -39,7 +33,7 @@ pub enum WatcherError {
     #[error("The watcher refused the configuration: {}", problems.join("; "))]
     Refused { problems: Vec<String> },
     /// `GET /accounts` could not list galata-markets' accounts: the watcher
-    /// says why (no `markets_url`, no token, galata-markets refused or
+    /// says why (no `markets_url`, galata-markets refused or
     /// unreachable).
     #[error("The watcher could not list its accounts: {reason}")]
     NoAccounts { reason: String },
@@ -48,87 +42,41 @@ pub enum WatcherError {
     Unexpected { status: u16 },
 }
 
-/// A connection to one watcher.
-#[derive(Clone)]
+/// The environment's watcher, reached through its galata-markets: that
+/// forwards to the watcher it is configured with and holds the watcher's
+/// token. No address and no token of the watcher's is held here.
+#[derive(Clone, Debug)]
 pub struct Client {
-    http: reqwest::Client,
-    url: WatcherUrl,
-    token: String,
-    /// The environment's galata-markets, when the watcher is reached
-    /// through it: it forwards to the watcher it is configured with and
-    /// holds that watcher's token, so `url` and `token` are not used.
-    through: Option<crate::markets::Client>,
+    markets: crate::markets::Client,
 }
 
 /// Where galata-markets forwards to the environment's watcher.
 const FORWARDED: &str = "/v1/watcher";
 
-impl fmt::Debug for Client {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client")
-            .field("url", &self.url)
-            .field("token", &"<hidden>")
-            .finish()
-    }
-}
-
 impl Client {
-    pub fn new(url: WatcherUrl, token: impl Into<String>) -> Self {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(10))
-            .redirect(redirect::Policy::none())
-            .user_agent(concat!("galata-desk/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("the HTTP client builds with static settings");
-        Self {
-            http,
-            url,
-            token: token.into().trim().to_string(),
-            through: None,
-        }
-    }
-
-    /// The watcher of the environment `markets` is the galata-markets of:
-    /// no address and no token of the watcher's is held here.
-    /// The environment's galata-markets this client reaches the watcher
-    /// through, where it does.
-    pub fn markets(&self) -> Option<&crate::markets::Client> {
-        self.through.as_ref()
-    }
-
+    /// The watcher of the environment `markets` is the galata-markets of.
     pub fn through(markets: crate::markets::Client) -> Self {
-        Self {
-            through: Some(markets),
-            ..Self::new(
-                WatcherUrl::parse("http://127.0.0.1:1").expect("a loopback address parses"),
-                "",
-            )
-        }
+        Self { markets }
+    }
+
+    /// The environment's galata-markets this client reaches the watcher
+    /// through.
+    pub fn markets(&self) -> &crate::markets::Client {
+        &self.markets
     }
 
     /// A request to one of the watcher's routes, not yet sent.
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        match &self.through {
-            Some(markets) => markets.request(method, &format!("{FORWARDED}{path}")),
-            None => self
-                .http
-                .request(method, self.url.route(path))
-                .header(AUTHORIZATION, format!("Bearer {}", self.token)),
-        }
+        self.markets.request(method, &format!("{FORWARDED}{path}"))
     }
 
-    /// What a status that is no answer means: a 401 is the token's when the
-    /// watcher is asked itself, and the login's through galata-markets.
+    /// What a status that is no answer means: a 401 comes from
+    /// galata-markets, which did not admit this Mac's login.
     fn refusal(&self, status: StatusCode) -> WatcherError {
-        match (status, &self.through) {
-            (StatusCode::UNAUTHORIZED, Some(_)) => WatcherError::NotAdmitted,
-            (status, _) => refusal(status),
+        match status {
+            StatusCode::UNAUTHORIZED => WatcherError::NotAdmitted,
+            s => WatcherError::Unexpected { status: s.as_u16() },
         }
-    }
-
-    pub fn url(&self) -> &WatcherUrl {
-        &self.url
     }
 
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
@@ -234,13 +182,6 @@ async fn json<T: serde::de::DeserializeOwned>(r: reqwest::Response) -> Result<T,
     r.json()
         .await
         .map_err(|_| WatcherError::Unexpected { status })
-}
-
-fn refusal(status: StatusCode) -> WatcherError {
-    match status {
-        StatusCode::UNAUTHORIZED => WatcherError::TokenRefused,
-        s => WatcherError::Unexpected { status: s.as_u16() },
-    }
 }
 
 /// The version an `ETag: "7"` names.

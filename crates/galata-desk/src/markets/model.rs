@@ -221,8 +221,7 @@ pub(super) const POSITIONS_NEED_ACCESS: &str =
 const DERIVE_EVERY: Duration = Duration::from_secs(2);
 
 /// Why an option chart has nothing to load from.
-pub(super) const NEEDS_MARKETS: &str =
-    "Option charts need galata-markets. Add its address and token in Settings.";
+pub(super) const NEEDS_MARKETS: &str = "Option charts need the environment's galata-markets.";
 
 /// Something asked of galata-markets for the add action.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -460,10 +459,11 @@ impl MarketsModel {
     #[cfg(test)]
     pub(super) fn share_for_test(&mut self, state: SharedState, cx: &mut Context<Self>) {
         if self.shared.is_none() {
-            let url = galata_desk_core::risk::MarketsUrl::parse("http://127.0.0.1:9")
-                .expect("a loopback address");
+            let markets = galata_desk_core::markets::Client::new(
+                galata_desk_core::markets::Address::on_this_mac(9),
+            );
             self.shared = Some(SharedLink {
-                client: SharedClient::new(url, "stand-in"),
+                client: SharedClient::through(&markets),
                 state: SharedState::default(),
                 copying: false,
                 _feed: None,
@@ -1092,7 +1092,7 @@ impl MarketsModel {
                             m.derive = DeriveState::Ready { book, read_ms: now };
                         }
                         Ok(Err(
-                            shared::SharedError::NotGranted | shared::SharedError::TokenRefused,
+                            shared::SharedError::NotGranted | shared::SharedError::NotAdmitted,
                         )) => m.derive = DeriveState::Unavailable(POSITIONS_NEED_ACCESS),
                         // Kept as last read; a first failure is said.
                         _ => {

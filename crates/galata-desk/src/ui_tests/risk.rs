@@ -188,7 +188,7 @@ fn an_old_measurement_says_so_and_a_failed_read_keeps_the_last(cx: &mut TestAppC
 fn with_no_answer_risk_says_why_and_shows_no_figure(cx: &mut TestAppContext) {
     let (window, _desk, risk, _dir) = go_to_risk(cx);
     for (problem, state) in [
-        (RiskError::TokenRefused, "unreachable"),
+        (RiskError::NotAdmitted, "unreachable"),
         (RiskError::NotMeasured, "not-measured"),
     ] {
         give(

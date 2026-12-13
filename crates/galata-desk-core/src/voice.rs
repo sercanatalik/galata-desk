@@ -105,7 +105,6 @@ struct FeedPage {
     more: bool,
 }
 
-/// The voice service at one address, with one token.
 /// Where galata-markets forwards to the environment's voice service.
 const FORWARDED: &str = "/v1/voice";
 

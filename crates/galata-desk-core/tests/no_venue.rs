@@ -3,6 +3,10 @@
 //! desk builds is pointed at the open environment's galata-markets: no
 //! source of either crate names a venue's API host or opens a websocket,
 //! and neither manifest carries a websocket client or a signer.
+//!
+//! **The desk holds no secret** (`desk-data-source`): the environment admits
+//! this Mac by its Tailscale login, so no source sends an `Authorization`
+//! header or a bearer token.
 
 use std::path::{Path, PathBuf};
 
@@ -87,4 +91,29 @@ fn the_desks_client_asks_only_the_admitted_listener() {
         address.route("/v1/prices"),
         "https://mac-one.example-net.ts.net:8445/v1/prices"
     );
+}
+
+/// How a request would carry a credential.
+const CREDENTIAL: [&str; 4] = ["Authorization", "AUTHORIZATION", "Bearer", "bearer_auth"];
+
+#[test]
+fn no_source_of_the_desk_sends_an_authorization_header() {
+    let mut files = Vec::new();
+    for krate in crates() {
+        sources(&krate.join("src"), &mut files);
+    }
+    // The stand-in galata-markets is a test server: it may only ever look
+    // for the header's absence.
+    files.retain(|f| !f.ends_with("standin.rs"));
+    assert!(files.len() > 50, "the sources were found: {}", files.len());
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for word in CREDENTIAL {
+            assert!(
+                !text.contains(word),
+                "{} names {word}: the desk sends no credential of its own",
+                file.display()
+            );
+        }
+    }
 }

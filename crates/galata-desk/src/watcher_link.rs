@@ -235,11 +235,7 @@ impl WatcherLink {
         {
             let id = galata_desk_core::market::MarketId::new(market);
             let market = market.to_string();
-            let Some(markets) = self.client.markets().cloned() else {
-                return Task::ready(Err(format!(
-                    "{market}'s price could not be read: no environment is open."
-                )));
-            };
+            let markets = self.client.markets().clone();
             let runtime = Core::get(cx).runtime.clone();
             let asking = runtime.spawn(async move {
                 galata_desk_core::markets::hand::mid(
