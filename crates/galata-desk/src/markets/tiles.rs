@@ -1023,8 +1023,25 @@ impl TilesPanel {
 
 /// The venue a tile's market trades on, as the tile names it.
 pub fn market_venue(market: &MarketId) -> &'static str {
-    // The perpetuals the tiles show are captured on one venue; a builder
-    // dex is that venue's too.
-    let _ = market;
-    "Hyperliquid"
+    // A builder dex's perpetual is on the perpetuals' venue too.
+    if market.is_option() {
+        "Derive"
+    } else {
+        "Hyperliquid"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tile_names_the_venue_its_market_is_on() {
+        assert_eq!(market_venue(&MarketId::new("BTC")), "Hyperliquid");
+        assert_eq!(market_venue(&MarketId::new("xyz:NVDA")), "Hyperliquid");
+        assert_eq!(
+            market_venue(&MarketId::option("BTC-20261225-60000-P")),
+            "Derive"
+        );
+    }
 }
