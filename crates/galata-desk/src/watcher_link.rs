@@ -43,8 +43,8 @@ pub struct WatcherLink {
     /// What a test's next save answers. Taken by that save.
     #[cfg(test)]
     pub next_outcome: Option<WatcherError>,
-    /// The venue's last prices, as a test gives them: a market not here is
-    /// not listed.
+    /// The last prices galata-markets states, as a test gives them: a
+    /// market not here has none.
     #[cfg(test)]
     pub mids: std::collections::HashMap<String, Decimal>,
     /// What a test's watcher answers to `GET /accounts`, and how many times
@@ -206,7 +206,7 @@ impl WatcherLink {
                 Some(last) => last,
                 None => {
                     return Err(format!(
-                        "{market} is not listed on the venue, so no level was saved."
+                        "galata-markets states no price for {market}, so no level was saved."
                     ));
                 }
             };
@@ -219,7 +219,8 @@ impl WatcherLink {
         })
     }
 
-    /// The venue's mid price of `market`, or `None` when it isn't listed.
+    /// The mid of `market` as the environment's galata-markets states it,
+    /// or `None` where it states none. Never asked of a venue.
     #[cfg_attr(test, allow(unused_variables))]
     fn last_price(
         &self,
@@ -233,20 +234,27 @@ impl WatcherLink {
         #[cfg(not(test))]
         {
             let id = galata_desk_core::market::MarketId::new(market);
-            let core = Core::get(cx);
-            let (runtime, url) = (core.runtime.clone(), core.info_url());
-            let asking = runtime.spawn(async move {
-                let info =
-                    galata_desk_core::venue::Info::new(galata_desk_core::venue::Http::at(url));
-                info.mid(id.dex(), id.ticker()).await
-            });
             let market = market.to_string();
+            let Some(markets) = self.client.markets().cloned() else {
+                return Task::ready(Err(format!(
+                    "{market}'s price could not be read: no environment is open."
+                )));
+            };
+            let runtime = Core::get(cx).runtime.clone();
+            let asking = runtime.spawn(async move {
+                galata_desk_core::markets::hand::mid(
+                    &markets,
+                    galata_desk_core::market::PERPS_VENUE,
+                    id.ticker(),
+                )
+                .await
+            });
             cx.background_spawn(async move {
                 match asking.await {
                     Ok(Ok(mid)) => Ok(mid),
-                    Ok(Err(e)) => Err(format!(
-                        "{market}'s price could not be read: {}",
-                        crate::ui::explain(&e)
+                    Ok(Err(why)) => Err(format!(
+                        "{market}'s price could not be read: {}.",
+                        why.trim_end_matches('.')
                     )),
                     Err(_) => Err(format!("{market}'s price could not be read.")),
                 }

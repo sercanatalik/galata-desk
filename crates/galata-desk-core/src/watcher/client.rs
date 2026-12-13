@@ -91,6 +91,12 @@ impl Client {
 
     /// The watcher of the environment `markets` is the galata-markets of:
     /// no address and no token of the watcher's is held here.
+    /// The environment's galata-markets this client reaches the watcher
+    /// through, where it does.
+    pub fn markets(&self) -> Option<&crate::markets::Client> {
+        self.through.as_ref()
+    }
+
     pub fn through(markets: crate::markets::Client) -> Self {
         Self {
             through: Some(markets),

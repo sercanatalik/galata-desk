@@ -16,10 +16,10 @@ use galata_desk_core::market::fills::{CandleFills, FillSide, SideFills};
 use galata_desk_core::market::sort::SortBy;
 use galata_desk_core::market::{Interval, MarketId, MarketPeriod};
 use galata_desk_core::model::OrderRow;
+use galata_desk_core::model::Side;
 use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::rust_decimal::prelude::ToPrimitive;
-use galata_desk_core::trade::sign::Tpsl;
-use galata_desk_core::venue::Side;
+use galata_desk_core::trade::rules::Tpsl;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::chart::CandlestickChart;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -140,7 +140,7 @@ pub struct Markets {
 impl Markets {
     pub fn new(
         portfolio: Entity<Portfolio>,
-        through: Option<galata_desk_core::markets::Client>,
+        through: galata_desk_core::markets::Client,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1366,12 +1366,10 @@ impl Markets {
                     div()
                         .id("panel-unavailable")
                         .text_color(Palette::muted())
-                        .child(if self.model.read(cx).through_markets {
+                        .child(
                             "Not captured: galata-markets does not capture this market. \
-                             It is not read from the venue."
-                        } else {
-                            "Unavailable: the venue no longer lists this market."
-                        })
+                             It is not read from the venue.",
+                        )
                         .test_support(),
                 )
                 .child(
@@ -1447,22 +1445,7 @@ fn dex_tag(dex: &str) -> gpui_kit::Div {
 
 impl Render for Markets {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Only a screenshot run needs the window here.
-        #[cfg(not(feature = "shot"))]
-        let _ = window;
-        self.model.update(cx, |m, cx| m.want_about(cx));
-        // A screenshot run's order ticket opens once the selected market has
-        // a price.
-        #[cfg(feature = "shot")]
-        if let Some(market) = self.selected(cx)
-            && let Some(mid) = self.model.read(cx).last_price(&market)
-        {
-            self.model
-                .read(cx)
-                .portfolio
-                .clone()
-                .update(cx, |p, cx| p.stage_ticket_shot(market, mid, window, cx));
-        }
+        self.model.update(cx, |m, _| m.want_about());
         // The workspace shows in fullscreen, or while the Workspace switch
         // says so. Entering or leaving fullscreen hands it back to the
         // window.
@@ -2938,11 +2921,6 @@ impl Markets {
     /// What a tile says of a market that cannot be shown.
     pub fn unavailable_says(&self, cx: &gpui_kit::App) -> Option<String> {
         Some(self.model.read(cx).unavailable_says().to_string())
-    }
-
-    /// Whether the markets are read from galata-markets, and no venue.
-    pub fn through_markets(&self, cx: &gpui_kit::App) -> bool {
-        self.model.read(cx).through_markets
     }
 
     pub fn set_snapshot(&mut self, snapshot: MarketSnapshot, cx: &mut Context<Self>) {

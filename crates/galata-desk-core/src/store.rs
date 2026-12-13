@@ -1,26 +1,21 @@
-//! What the app keeps between launches: which account it shows, and its
-//! configuration. Never a key, a seed phrase or a wallet session.
+//! What the app keeps between launches: the environment chosen last, the
+//! watchlist and workspace, and its settings. Never a key, a token or an
+//! address. The files the desk kept for a wallet are known by name only so
+//! the first start can remove them (`leftovers`).
 
-use crate::watcher::WatcherUrl;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
 
-use crate::connect::Address;
 use crate::market::MarketId;
 use crate::market::watchlist::Watchlist;
-use crate::network::Network;
 use crate::squawk::{Kept, Topic};
 
-/// The environment variable that names the WalletConnect relay project.
-pub const PROJECT_ID_ENV: &str = "GALATA_DESK_REOWN_PROJECT_ID";
-
+/// The connected wallet's address, as the desk that connected one kept it.
 const ACCOUNT_FILE: &str = "account.json";
-/// Which galata account the connected wallet is (`strategy-account-link`).
+/// Which galata account that wallet was linked to.
 const LINK_FILE: &str = "galata-link.json";
-const CONFIG_FILE: &str = "config.toml";
 const WATCHLIST_FILE: &str = "watchlist.json";
 const SETTINGS_FILE: &str = "settings.json";
 const ENVIRONMENT_FILE: &str = "environment.json";
@@ -107,24 +102,6 @@ pub enum WorkspaceFile {
     Read(Box<WorkspaceRecord>),
 }
 
-/// The connected account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Account {
-    pub address: Address,
-    /// When ownership was proven.
-    pub proven_at: OffsetDateTime,
-}
-
-impl Account {
-    /// An account whose ownership was proven just now.
-    pub fn proven_now(address: Address) -> Self {
-        Self {
-            address,
-            proven_at: OffsetDateTime::now_utc(),
-        }
-    }
-}
-
 /// **A galata account**, as galata-markets names it: a venue and an alias.
 /// It names no address, and galata-markets is never told one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -138,21 +115,6 @@ impl GalataAccount {
     pub fn label(&self) -> String {
         format!("{}/{}", self.venue, self.alias)
     }
-}
-
-/// The link on disk: the wallet it is for, and the galata account it is.
-/// Kept on this machine alone (`strategy-account-link`).
-#[derive(Serialize, Deserialize)]
-struct LinkRecord {
-    address: String,
-    account: GalataAccount,
-}
-
-#[derive(Serialize, Deserialize)]
-struct AccountRecord {
-    address: String,
-    #[serde(with = "time::serde::rfc3339")]
-    proven_at: OffsetDateTime,
 }
 
 /// The watchlist on disk: tickers and dex names, in order, and nothing else.
@@ -193,26 +155,11 @@ impl WatchedMarket {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct ConfigFile {
-    reown_project_id: Option<String>,
-}
-
 /// What the user has chosen in settings. No secret is ever part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Settings {
-    pub network: Network,
-    /// Order actions are allowed on the main network. Off unless the user
-    /// turns it on; the test network needs no such permission.
-    pub allow_mainnet_trading: bool,
-    /// The order ticket's Quick buttons, the same on both networks.
+    /// The order ticket's Quick buttons.
     pub quick_sizes: QuickSizes,
-    /// Where galata-watcher answers, when one is connected. Its token is in
-    /// the keychain, never here.
-    pub watcher_url: Option<WatcherUrl>,
-    /// Where galata-markets answers, for the Risk section. Its token is in
-    /// the keychain, never here.
-    pub markets_url: Option<WatcherUrl>,
     /// Where Squawk left off: its switches, its volume and the last entry
     /// it handled.
     pub squawk: Kept,
@@ -344,31 +291,20 @@ fn whole_dollars(text: &str) -> Option<u64> {
 }
 
 #[derive(Serialize, Deserialize)]
+/// The settings file. A file the desk wrote while it connected a wallet
+/// also holds that wallet's network, mainnet switch and addresses: they are
+/// not read (`leftovers` removes them once).
 struct SettingsRecord {
     v: u32,
-    network: Network,
-    /// Absent in files written before the switch existed: off.
-    #[serde(default)]
-    mainnet_trading: bool,
     /// Absent in files written before quick sizes existed: the default. A
     /// value that is not a list of whole amounts is dropped on its own, so it
-    /// never costs the network or the mainnet switch.
+    /// never costs the rest.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "amounts_or_none"
     )]
     quick_sizes: Option<Vec<u64>>,
-    /// Absent in files written before the watcher existed, or with none
-    /// connected. An address that no longer passes the check is dropped on
-    /// its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    watcher_url: Option<String>,
-    /// Absent until galata-markets is connected. An address that no longer
-    /// passes the check is dropped on its own. A `risk_benchmark` left by
-    /// the retired Risk computation is ignored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    markets_url: Option<String>,
     /// Absent until Squawk is changed from how it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     squawk: Option<SquawkRecord>,
@@ -421,28 +357,6 @@ impl Store {
         &self.dir
     }
 
-    /// The remembered account. A record that is missing or unreadable is no
-    /// account: the app asks to connect again instead of guessing.
-    pub fn account(&self) -> Option<Account> {
-        let text = std::fs::read_to_string(self.dir.join(ACCOUNT_FILE)).ok()?;
-        let record: AccountRecord = serde_json::from_str(&text).ok()?;
-        Some(Account {
-            address: Address::parse(&record.address)?,
-            proven_at: record.proven_at,
-        })
-    }
-
-    /// Remember `account`. The file is written whole under another name and
-    /// renamed into place, readable by its owner only.
-    pub fn remember(&self, account: &Account) -> std::io::Result<()> {
-        let record = AccountRecord {
-            address: account.address.as_str().to_string(),
-            proven_at: account.proven_at,
-        };
-        let text = serde_json::to_string_pretty(&record).expect("the record serialises");
-        self.write_whole(ACCOUNT_FILE, &text)
-    }
-
     /// Forget the account, and its link to a galata account. Forgetting what
     /// was never remembered is not an error.
     pub fn forget(&self) -> std::io::Result<()> {
@@ -472,26 +386,6 @@ impl Store {
             .into_iter()
             .filter(|key| record.get(*key).is_some())
             .collect()
-    }
-
-    /// The galata account `address` is linked to. A link made for another
-    /// wallet, or a file that cannot be read, is no link.
-    pub fn link(&self, address: &Address) -> Option<GalataAccount> {
-        let text = std::fs::read_to_string(self.dir.join(LINK_FILE)).ok()?;
-        let record: LinkRecord = serde_json::from_str(&text).ok()?;
-        Address::parse(&record.address)
-            .filter(|a| a == address)
-            .map(|_| record.account)
-    }
-
-    /// Link `address` to `account`, in place of any link before.
-    pub fn save_link(&self, address: &Address, account: &GalataAccount) -> std::io::Result<()> {
-        let record = LinkRecord {
-            address: address.as_str().to_string(),
-            account: account.clone(),
-        };
-        let text = serde_json::to_string_pretty(&record).expect("the record serialises");
-        self.write_whole(LINK_FILE, &text)
     }
 
     /// Remove the link. Removing none is not an error.
@@ -578,22 +472,12 @@ impl Store {
             .and_then(|text| serde_json::from_str::<SettingsRecord>(&text).ok())
             .filter(|record| record.v == 1)
             .map(|record| Settings {
-                network: record.network,
-                allow_mainnet_trading: record.mainnet_trading,
                 // A missing list, or one that breaks a rule, is the default.
                 quick_sizes: record
                     .quick_sizes
                     .as_deref()
                     .and_then(QuickSizes::from_amounts)
                     .unwrap_or_default(),
-                watcher_url: record
-                    .watcher_url
-                    .as_deref()
-                    .and_then(|u| WatcherUrl::parse(u).ok()),
-                markets_url: record
-                    .markets_url
-                    .as_deref()
-                    .and_then(|u| WatcherUrl::parse(u).ok()),
                 squawk_last: record
                     .squawk
                     .as_ref()
@@ -615,17 +499,7 @@ impl Store {
     pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
         let record = SettingsRecord {
             v: 1,
-            network: settings.network,
-            mainnet_trading: settings.allow_mainnet_trading,
             quick_sizes: Some(settings.quick_sizes.amounts().to_vec()),
-            watcher_url: settings
-                .watcher_url
-                .as_ref()
-                .map(|u| u.as_str().to_string()),
-            markets_url: settings
-                .markets_url
-                .as_ref()
-                .map(|u| u.as_str().to_string()),
             squawk: (settings.squawk != Kept::default() || !settings.squawk_last.is_empty()).then(
                 || SquawkRecord {
                     last: settings.squawk_last.clone(),
@@ -709,23 +583,6 @@ impl Store {
         }
         std::fs::rename(&tmp, self.dir.join(name))
     }
-
-    /// The WalletConnect relay project id: the environment variable if set,
-    /// otherwise `reown_project_id` in `config.toml`. It is not a secret;
-    /// every dapp ships its own in its page.
-    pub fn project_id(&self) -> Option<String> {
-        self.project_id_with(std::env::var(PROJECT_ID_ENV).ok())
-    }
-
-    fn project_id_with(&self, env: Option<String>) -> Option<String> {
-        let from_file = || {
-            let text = std::fs::read_to_string(self.dir.join(CONFIG_FILE)).ok()?;
-            toml::from_str::<ConfigFile>(&text).ok()?.reown_project_id
-        };
-        env.or_else(from_file)
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty())
-    }
 }
 
 #[cfg(test)]
@@ -771,141 +628,34 @@ mod tests {
         assert_eq!(store.ticket_account("venue-a"), None);
     }
 
-    const ADDRESS: &str = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303";
-
-    fn account() -> Account {
-        Account {
-            address: Address::parse(ADDRESS).unwrap(),
-            proven_at: OffsetDateTime::from_unix_timestamp(1_794_888_000).unwrap(),
-        }
-    }
-
-    #[test]
-    fn an_account_is_remembered_and_read_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path().join("nested"));
-        assert_eq!(store.account(), None);
-        store.remember(&account()).unwrap();
-        assert_eq!(store.account(), Some(account()));
-    }
-
     #[cfg(unix)]
     #[test]
-    fn the_record_is_readable_by_its_owner_only() {
+    fn a_record_is_readable_by_its_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path());
-        store.remember(&account()).unwrap();
-        let mode = std::fs::metadata(dir.path().join(ACCOUNT_FILE))
+        store.save_settings(&Settings::default()).unwrap();
+        let mode = std::fs::metadata(dir.path().join(SETTINGS_FILE))
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
         // No temporary file is left behind.
-        assert!(!dir.path().join(format!("{ACCOUNT_FILE}.tmp")).exists());
+        assert!(!dir.path().join(format!("{SETTINGS_FILE}.tmp")).exists());
     }
 
     #[test]
-    fn the_record_holds_an_address_and_a_time_and_nothing_else() {
+    fn what_a_wallet_left_is_found_and_forgotten() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path());
-        store.remember(&account()).unwrap();
-        let text = std::fs::read_to_string(dir.path().join(ACCOUNT_FILE)).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
-        assert_eq!(keys, ["address", "proven_at"]);
-    }
-
-    fn main_account() -> GalataAccount {
-        GalataAccount {
-            venue: "hyperliquid".into(),
-            alias: "acct".into(),
-        }
-    }
-
-    #[test]
-    fn a_link_is_kept_for_its_wallet_across_launches() {
-        let dir = tempfile::tempdir().unwrap();
-        let address = Address::parse(ADDRESS).unwrap();
-        Store::at(dir.path())
-            .save_link(&address, &main_account())
-            .unwrap();
-        // A new store over the same folder: a relaunch.
-        let store = Store::at(dir.path());
-        assert_eq!(store.link(&address), Some(main_account()));
-        // Another wallet is not linked by it.
-        let other = Address::parse("0x00000000000000000000000000000000000000aa").unwrap();
-        assert_eq!(store.link(&other), None);
-        // Changed, and removed.
-        let derive = GalataAccount {
-            venue: "derive-xyz".into(),
-            alias: "acct_s1".into(),
-        };
-        store.save_link(&address, &derive).unwrap();
-        assert_eq!(store.link(&address), Some(derive));
-        store.unlink().unwrap();
-        assert_eq!(store.link(&address), None);
-    }
-
-    #[test]
-    fn disconnecting_removes_the_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        let address = Address::parse(ADDRESS).unwrap();
-        store.remember(&account()).unwrap();
-        store.save_link(&address, &main_account()).unwrap();
+        assert!(!store.holds_a_wallet());
+        std::fs::write(dir.path().join(ACCOUNT_FILE), "{}").unwrap();
+        std::fs::write(dir.path().join(LINK_FILE), "{}").unwrap();
+        assert!(store.holds_a_wallet());
         store.forget().unwrap();
-        assert_eq!(store.link(&address), None);
-        // The account record never holds the link.
-        store.remember(&account()).unwrap();
-        let text = std::fs::read_to_string(dir.path().join(ACCOUNT_FILE)).unwrap();
-        assert!(!text.contains("alias"));
-    }
-
-    #[test]
-    fn forgetting_removes_the_account() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        store.remember(&account()).unwrap();
+        assert!(!store.holds_a_wallet());
+        // Forgetting what is not there is not an error.
         store.forget().unwrap();
-        assert_eq!(store.account(), None);
-        // Forgetting twice is fine.
-        store.forget().unwrap();
-    }
-
-    #[test]
-    fn an_unreadable_record_is_no_account() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        for bad in [
-            "",
-            "not json",
-            r#"{"address":"0x1234","proven_at":"2026-11-17T00:00:00Z"}"#,
-            r#"{"address":"0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"}"#,
-        ] {
-            std::fs::write(dir.path().join(ACCOUNT_FILE), bad).unwrap();
-            assert_eq!(store.account(), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn the_project_id_comes_from_the_environment_then_the_config_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        assert_eq!(store.project_id_with(None), None);
-
-        std::fs::write(
-            dir.path().join(CONFIG_FILE),
-            "reown_project_id = \"from-file\"\n",
-        )
-        .unwrap();
-        assert_eq!(store.project_id_with(None).as_deref(), Some("from-file"));
-        assert_eq!(
-            store.project_id_with(Some("from-env".into())).as_deref(),
-            Some("from-env")
-        );
-        // An empty value is no value.
-        assert_eq!(store.project_id_with(Some("  ".into())), None);
     }
 
     fn watchlist(coins: &[&str]) -> Watchlist {
@@ -1013,105 +763,32 @@ mod tests {
     }
 
     #[test]
-    fn settings_default_to_the_main_network_and_are_remembered() {
+    fn unreadable_settings_fall_back_to_the_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path());
-        // Never saved: the main network.
-        assert_eq!(store.settings().network, Network::Mainnet);
-        store
-            .save_settings(&Settings {
-                network: Network::Testnet,
-                ..Settings::default()
-            })
-            .unwrap();
-        assert_eq!(store.settings().network, Network::Testnet);
-        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "v": 1,
-                "network": "testnet",
-                "mainnet_trading": false,
-                "quick_sizes": [5000, 10000, 25000],
-            })
-        );
-    }
-
-    #[test]
-    fn mainnet_trading_is_off_until_switched_on_and_is_remembered() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        assert!(!store.settings().allow_mainnet_trading);
-        // A file from before the switch existed: off, and the network kept.
-        std::fs::write(
-            dir.path().join(SETTINGS_FILE),
-            r#"{"v":1,"network":"testnet"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            store.settings(),
-            Settings {
-                network: Network::Testnet,
-                allow_mainnet_trading: false,
-                quick_sizes: QuickSizes::default(),
-                watcher_url: None,
-                markets_url: None,
-                squawk: Kept::default(),
-                squawk_last: Default::default(),
-                leftovers_cleaned: false,
-            }
-        );
-        let on = Settings {
-            network: Network::Mainnet,
-            allow_mainnet_trading: true,
-            ..Settings::default()
-        };
-        store.save_settings(&on).unwrap();
-        assert_eq!(store.settings(), on);
-    }
-
-    #[test]
-    fn the_markets_address_is_remembered_and_an_old_benchmark_ignored() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        assert_eq!(store.settings().markets_url, None);
-        let url = WatcherUrl::parse("http://100.64.0.7:8780").unwrap();
-        store
-            .save_settings(&Settings {
-                markets_url: Some(url.clone()),
-                ..Settings::default()
-            })
-            .unwrap();
-        assert_eq!(store.settings().markets_url, Some(url));
-        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
-        assert!(
-            text.contains("\"markets_url\": \"http://100.64.0.7:8780\""),
-            "{text}"
-        );
-        // A file from before, with a benchmark, still reads.
-        std::fs::write(
-            dir.path().join(SETTINGS_FILE),
-            r#"{"v":1,"network":"mainnet","risk_benchmark":"xyz:SILVER"}"#,
-        )
-        .unwrap();
-        assert_eq!(store.settings().network, Network::Mainnet);
-        assert_eq!(store.settings().markets_url, None);
-    }
-
-    #[test]
-    fn unreadable_settings_fall_back_to_the_main_network() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        for bad in [
-            "",
-            "not json",
-            r#"{"v":2,"network":"testnet"}"#,
-            r#"{"v":1,"network":"moon"}"#,
-        ] {
+        for bad in ["", "not json", r#"{"v":2,"quick_sizes":[2000]}"#] {
             std::fs::write(dir.path().join(SETTINGS_FILE), bad).unwrap();
-            assert_eq!(store.settings().network, Network::Mainnet, "{bad:?}");
+            assert_eq!(store.settings(), Settings::default(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_file_the_wallet_desk_wrote_reads_without_its_wallet_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"v":1,"network":"testnet","mainnet_trading":true,"quick_sizes":[2000],
+                "watcher_url":"http://127.0.0.1:8790","markets_url":"http://100.64.0.7:8780"}"#,
+        )
+        .unwrap();
+        assert_eq!(store.settings().quick_sizes.amounts(), [2_000]);
+        assert_eq!(
+            store.wallet_settings_held(),
+            ["network", "mainnet_trading", "watcher_url", "markets_url"]
+        );
+        store.save_settings(&store.settings()).unwrap();
+        assert!(store.wallet_settings_held().is_empty());
     }
 
     #[test]
@@ -1248,56 +925,6 @@ mod tests {
     }
 
     #[test]
-    fn a_watcher_address_is_remembered_and_an_older_file_has_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        std::fs::write(
-            dir.path().join(SETTINGS_FILE),
-            r#"{"v":1,"network":"testnet","mainnet_trading":true,"quick_sizes":[2000]}"#,
-        )
-        .unwrap();
-        let old = store.settings();
-        assert_eq!(old.watcher_url, None);
-        assert_eq!(old.network, Network::Testnet);
-
-        let settings = Settings {
-            watcher_url: Some(WatcherUrl::parse("http://127.0.0.1:8790").unwrap()),
-            ..old
-        };
-        store.save_settings(&settings).unwrap();
-        assert_eq!(store.settings(), settings);
-        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
-        assert!(
-            text.contains(r#""watcher_url": "http://127.0.0.1:8790""#),
-            "{text}"
-        );
-
-        // Removing the watcher drops the field from the file.
-        store
-            .save_settings(&Settings {
-                watcher_url: None,
-                ..settings
-            })
-            .unwrap();
-        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
-        assert!(!text.contains("watcher_url"), "{text}");
-    }
-
-    #[test]
-    fn a_stored_watcher_address_that_fails_the_check_is_dropped_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        std::fs::write(
-            dir.path().join(SETTINGS_FILE),
-            r#"{"v":1,"network":"testnet","watcher_url":"http://203.0.113.5:8790"}"#,
-        )
-        .unwrap();
-        let settings = store.settings();
-        assert_eq!(settings.watcher_url, None);
-        assert_eq!(settings.network, Network::Testnet);
-    }
-
-    #[test]
     fn settings_without_quick_sizes_load_the_default_and_keep_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path());
@@ -1309,11 +936,7 @@ mod tests {
         assert_eq!(
             store.settings(),
             Settings {
-                network: Network::Testnet,
-                allow_mainnet_trading: true,
                 quick_sizes: QuickSizes::default(),
-                watcher_url: None,
-                markets_url: None,
                 squawk: Kept::default(),
                 squawk_last: Default::default(),
                 leftovers_cleaned: false,
@@ -1343,9 +966,8 @@ mod tests {
             .unwrap();
             let settings = store.settings();
             assert_eq!(settings.quick_sizes, QuickSizes::default(), "{bad}");
-            // Only the list falls back: the rest is kept.
-            assert_eq!(settings.network, Network::Testnet, "{bad}");
-            assert!(settings.allow_mainnet_trading, "{bad}");
+            // Only the list falls back: the file is still read.
+            assert_eq!(settings, Settings::default(), "{bad}");
         }
     }
 
@@ -1354,11 +976,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path());
         let settings = Settings {
-            network: Network::Testnet,
-            allow_mainnet_trading: false,
             quick_sizes: QuickSizes::check(&["20000", "2000"]).unwrap(),
-            watcher_url: None,
-            markets_url: None,
             squawk: Kept::default(),
             squawk_last: Default::default(),
             leftovers_cleaned: false,
@@ -1366,45 +984,6 @@ mod tests {
         store.save_settings(&settings).unwrap();
         assert_eq!(store.settings(), settings);
         assert_eq!(store.settings().quick_sizes.amounts(), [2_000, 20_000]);
-    }
-
-    #[test]
-    fn the_record_from_before_quick_sizes_reads_a_new_file() {
-        /// `SettingsRecord` as it was before quick sizes.
-        #[derive(Deserialize)]
-        struct OldRecord {
-            v: u32,
-            network: Network,
-            #[serde(default)]
-            mainnet_trading: bool,
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        store
-            .save_settings(&Settings {
-                network: Network::Testnet,
-                allow_mainnet_trading: true,
-                quick_sizes: QuickSizes::check(&["2000"]).unwrap(),
-                watcher_url: None,
-                markets_url: None,
-                squawk: Kept::default(),
-                squawk_last: Default::default(),
-                leftovers_cleaned: false,
-            })
-            .unwrap();
-        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
-        let old: OldRecord = serde_json::from_str(&text).unwrap();
-        assert_eq!(old.v, 1);
-        assert_eq!(old.network, Network::Testnet);
-        assert!(old.mainnet_trading);
-    }
-
-    #[test]
-    fn a_config_file_that_does_not_parse_gives_no_project_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::at(dir.path());
-        std::fs::write(dir.path().join(CONFIG_FILE), "reown_project_id = ").unwrap();
-        assert_eq!(store.project_id_with(None), None);
     }
 
     #[test]
@@ -1443,7 +1022,6 @@ mod tests {
         )
         .unwrap();
         let settings = Store::at(dir.path()).settings();
-        assert_eq!(settings.network, Network::Testnet, "the rest is unaffected");
         assert_eq!(settings.squawk, Kept::default());
         assert_eq!(Kept::default().volume, 100);
         // Saved again without Squawk ever used, the file names no Squawk.

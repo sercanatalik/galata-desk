@@ -65,28 +65,6 @@ impl Fill {
     }
 }
 
-impl From<crate::venue::UserFill> for Fill {
-    fn from(f: crate::venue::UserFill) -> Self {
-        Fill {
-            coin: f.coin,
-            side: match f.side {
-                crate::venue::Side::Buy => FillSide::Bought,
-                crate::venue::Side::Sell => FillSide::Sold,
-            },
-            price: f.px,
-            size: f.sz,
-            time_ms: f.time,
-            realised: f.closed_pnl,
-            fee: f.fee,
-            id: f.tid,
-            dir: f.dir,
-            taker: f.crossed,
-            oid: f.oid,
-            hash: f.hash,
-        }
-    }
-}
-
 /// The account's latest fills, across all markets.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Fills {

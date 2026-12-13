@@ -63,12 +63,10 @@ fn the_first_start_removes_what_the_desk_kept_before_and_says_so_once(cx: &mut T
         !store.holds_a_wallet(),
         "the wallet's address is still kept"
     );
-    let settings = store.settings();
-    assert_eq!(settings.watcher_url, None);
-    assert_eq!(settings.markets_url, None);
-    assert!(!settings.allow_mainnet_trading);
-    // What is not the wallet's is kept.
-    assert_eq!(settings.quick_sizes.amounts(), [2_000, 20_000]);
+    // The wallet's fields are gone from the file; what is not the
+    // wallet's is kept.
+    assert!(store.wallet_settings_held().is_empty());
+    assert_eq!(store.settings().quick_sizes.amounts(), [2_000, 20_000]);
     assert_eq!(
         note_shown(cx, window).as_deref(),
         Some(

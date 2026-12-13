@@ -31,7 +31,6 @@ mod watcher_link;
 
 use std::sync::Arc;
 
-use galata_desk_core::network::{self, Network};
 use galata_desk_core::store::{QuickSizes, Store};
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
@@ -53,17 +52,9 @@ pub struct Core {
     /// on what they send back.
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub store: Store,
-    /// The venue's main network: an environment trades no other, and a
-    /// network an old settings file names is ignored.
-    pub network: Network,
     /// The order ticket's Quick buttons. Chosen in settings; always a list
     /// that keeps every rule.
     pub quick_sizes: QuickSizes,
-    /// `GALATA_DESK_INFO_URL` points the app at another info endpoint, for
-    /// development. It is used whatever the network.
-    pub info_override: Option<String>,
-    /// `GALATA_DESK_WS_URL` does the same for the market data stream.
-    pub ws_override: Option<String>,
     /// What this start removed of what the desk kept before, said once
     /// (`leftovers`).
     pub leftovers_note: Option<String>,
@@ -89,35 +80,9 @@ impl Core {
         Core {
             runtime,
             store,
-            network: Network::Mainnet,
             quick_sizes: settings.quick_sizes,
-            info_override: std::env::var("GALATA_DESK_INFO_URL").ok(),
-            ws_override: std::env::var("GALATA_DESK_WS_URL").ok(),
             leftovers_note,
         }
-    }
-
-    fn endpoints(&self) -> network::Endpoints {
-        network::endpoints(
-            self.network,
-            self.info_override.clone(),
-            self.ws_override.clone(),
-        )
-    }
-
-    /// The venue's info endpoint for the network in use.
-    pub fn info_url(&self) -> String {
-        self.endpoints().info_url
-    }
-
-    /// The venue's market data stream for the network in use.
-    pub fn ws_url(&self) -> String {
-        self.endpoints().ws_url
-    }
-
-    /// The addresses come from the development environment, not the network.
-    pub fn overridden(&self) -> bool {
-        self.endpoints().overridden
     }
 
     /// What is remembered across launches: the quick sizes chosen here,

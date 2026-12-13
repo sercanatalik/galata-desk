@@ -3,28 +3,21 @@
 //! amending and cancelling those orders (`orders`), and closing positions
 //! and setting their take-profit and stop-loss (`positions`).
 
-use std::time::SystemTime;
-
 use chrono::{DateTime, Local};
-use galata_desk_core::feed::{Overview, Snapshot};
+use galata_desk_core::feed::Snapshot;
 use galata_desk_core::format as f;
 use galata_desk_core::model::{
-    self, BalanceRow, Collateral, Equity, Holdings, OrderRow, Period, PositionRow, Scope, Series,
-    Wallet,
+    BalanceRow, Holdings, OrderRow, Period, PositionRow, Scope, Series, Wallet,
 };
+use galata_desk_core::model::{MarginMode, Side};
 use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::rust_decimal::prelude::ToPrimitive;
-use galata_desk_core::venue::{MarginMode, Side};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::chart::LineChart;
-use gpui_kit::component::tab::TabBar;
-use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::table::TableState;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, SharedString, Task, TestSupportExt, Window,
-    deferred, div, px,
-};
+use gpui_kit::{AnyElement, Context, Entity, SharedString, Task, TestSupportExt, Window, div, px};
 
 mod orders;
 mod positions;
@@ -33,31 +26,10 @@ pub use orders::ThroughPositions;
 #[cfg(test)]
 pub use ticket::Placer;
 
-#[cfg(test)]
-pub use orders::Staged;
-
 use crate::Core;
 use crate::grid::{Cell, Col, Grid, Key, Tone};
 use crate::theme::{MONO, Palette};
 use crate::ui;
-
-pub enum PortfolioEvent {
-    /// The user asked for the settings page, from a notice that names it.
-    OpenSettings,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum FeeMarket {
-    Perps,
-    Spot,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Tab {
-    Balances,
-    Positions,
-    Orders,
-}
 
 /// Where the book's snapshots come from.
 enum Source {
@@ -69,13 +41,6 @@ enum Source {
 }
 
 impl Source {
-    fn refresh_now(&self) {
-        match self {
-            Source::Book(feed) => feed.refresh(),
-            Source::Nothing => {}
-        }
-    }
-
     fn after_action(&self) {
         match self {
             Source::Book(feed) => feed.refresh(),
@@ -88,22 +53,12 @@ pub struct Portfolio {
     snapshot: Snapshot,
     feed: Source,
     _watch: Task<()>,
-    scope: Scope,
-    period: Period,
-    series: Series,
-    chart_period: Period,
-    fee_market: FeeMarket,
-    tab: Tab,
     positions: Entity<TableState<Grid>>,
     balances: Entity<TableState<Grid>>,
     orders: Entity<TableState<Grid>>,
-    /// Something the user should know that is not about the venue.
-    warning: Option<SharedString>,
-    /// Amending and cancelling orders.
+    /// The order ticket, and the actions Markets reaches.
     actions: orders::Actions,
 }
-
-impl EventEmitter<PortfolioEvent> for Portfolio {}
 
 fn table(grid: Grid, window: &mut Window, cx: &mut Context<Portfolio>) -> Entity<TableState<Grid>> {
     cx.new(|cx| {
@@ -125,8 +80,7 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut actions = orders::Actions::with(std::rc::Rc::new(orders::ReadOnly), cx);
-        actions.through = true;
+        let mut actions = orders::Actions::new(cx);
         actions.exec_client = client.clone();
         // The headless tests give the views that read it their figures.
         let (source, snapshots) = match client.filter(|_| !cfg!(test)) {
@@ -197,13 +151,7 @@ impl Portfolio {
                 Col::number("TP/SL", 180.).pinned(),
             ],
             "No open positions",
-        )
-        .on_press({
-            let this = cx.weak_entity();
-            std::rc::Rc::new(move |id, key, window, cx| {
-                let _ = this.update(cx, |this, cx| this.press_position(id, key, window, cx));
-            })
-        });
+        );
         let balances = Grid::new(
             vec![
                 Col::text("Asset", 170.),
@@ -227,91 +175,18 @@ impl Portfolio {
                 Col::number(" ", 84.),
             ],
             "No open orders",
-        )
-        .on_press({
-            let this = cx.weak_entity();
-            std::rc::Rc::new(move |id, oid, window, cx| {
-                let _ = this.update(cx, |this, cx| this.press(id, oid, window, cx));
-            })
-        });
+        );
         #[allow(unused_mut)]
         let mut this = Self {
             snapshot: Snapshot::default(),
             feed,
             _watch: watch,
-            scope: Scope::default(),
-            period: Period::default(),
-            series: Series::default(),
-            chart_period: Period::Month,
-            fee_market: FeeMarket::Perps,
-            tab: Tab::Positions,
             positions: table(positions, window, cx),
             balances: table(balances, window, cx),
             orders: table(orders, window, cx),
-            warning: None,
             actions,
         };
-        #[cfg(feature = "shot")]
-        this.preselect();
         this
-    }
-
-    /// `GALATA_DESK_SHOT_STATE=scope=perps,period=week,series=value,chart=day,fees=spot,tab=orders`:
-    /// open with these selections, so a screenshot can show a state that
-    /// otherwise takes a click to reach.
-    #[cfg(feature = "shot")]
-    fn preselect(&mut self) {
-        let period = |v: &str| match v {
-            "day" => Period::Day,
-            "week" => Period::Week,
-            "month" => Period::Month,
-            _ => Period::AllTime,
-        };
-        let state = std::env::var("GALATA_DESK_SHOT_STATE").unwrap_or_default();
-        for (key, value) in state.split(',').filter_map(|kv| kv.split_once('=')) {
-            match key {
-                "scope" => {
-                    self.scope = if value == "perps" {
-                        Scope::Perps
-                    } else {
-                        Scope::All
-                    }
-                }
-                "period" => self.period = period(value),
-                "chart" => self.chart_period = period(value),
-                "series" => {
-                    self.series = if value == "value" {
-                        Series::AccountValue
-                    } else {
-                        Series::Pnl
-                    }
-                }
-                "fees" => {
-                    self.fee_market = if value == "spot" {
-                        FeeMarket::Spot
-                    } else {
-                        FeeMarket::Perps
-                    }
-                }
-                "tab" => {
-                    self.tab = match value {
-                        "balances" => Tab::Balances,
-                        "orders" => Tab::Orders,
-                        _ => Tab::Positions,
-                    }
-                }
-                "orders" => {
-                    self.tab = Tab::Orders;
-                    self.stage_for_shot(value);
-                }
-                "positions" => {
-                    self.tab = Tab::Positions;
-                    self.actions.position_shot = Some(value.to_string());
-                }
-                "ticket" => self.actions.ticket_shot = Some(value.to_string()),
-                _ => {}
-            }
-        }
     }
 
     /// The positions list as Portfolio draws it, for a blotter to mirror:
@@ -355,7 +230,7 @@ impl Portfolio {
         };
         let rows = orders
             .iter()
-            .map(|o| order_row(o, self.order_buttons(o)))
+            .map(|o| order_row(o, Cell::default()))
             .collect();
         let markets = orders
             .iter()
@@ -374,26 +249,6 @@ impl Portfolio {
 
     fn holdings(&self) -> Option<&Holdings> {
         self.snapshot.holdings.data.as_ref()
-    }
-
-    fn overview(&self) -> Option<&Overview> {
-        self.snapshot.overview.data.as_ref()
-    }
-
-    fn equity(&self) -> Option<Equity> {
-        let (h, o) = (self.holdings()?, self.overview()?);
-        Some(Equity {
-            perps: h.perps_equity,
-            spot: h.spot_equity,
-            vault: o.vault_equity,
-            staking_hype: o.staking_hype,
-            collateral: h.collateral,
-            venue_total: o
-                .history
-                .period("day")
-                .and_then(|d| d.account_value_history.last())
-                .map(|p| p.1),
-        })
     }
 
     /// The account's latest fills, once they have loaded. The Markets chart
@@ -419,465 +274,13 @@ impl Portfolio {
     pub fn orders(&self) -> Option<&[OrderRow]> {
         self.snapshot.orders.data.as_deref()
     }
-
-    /// A section that never loaded: what went wrong, and a way to try again.
-    fn failed(&self, what: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let error = self.snapshot.failure()?;
-        Some(
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_4()
-                .child(
-                    div()
-                        .text_color(Palette::amber_text())
-                        .child(format!("{what} could not be loaded")),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(Palette::muted())
-                        .child(ui::explain(error)),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("retry-{what}")))
-                        .small()
-                        .label("Retry")
-                        .on_click(cx.listener(|this, _, _, _| this.feed.refresh_now())),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn banners(&self) -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        if let Some(warning) = &self.warning {
-            out.push(ui::notice(warning.clone()).into_any_element());
-        }
-        // Stale: something is on screen, and the latest attempt to renew it failed.
-        if let (Some(error), Some(at)) = (self.snapshot.failure(), self.snapshot.last_refreshed()) {
-            out.push(
-                ui::notice(format!(
-                    "Showing figures from {}. {} The app keeps retrying.",
-                    clock(at),
-                    ui::explain(error)
-                ))
-                .into_any_element(),
-            );
-        }
-        out
-    }
-
-    fn summary(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tile = || ui::panel().px_4().py_3().gap_2().justify_center();
-
-        let value = tile()
-            .flex_1()
-            .child(ui::label("Account value"))
-            .child(match self.equity() {
-                Some(e) => ui::figure(f::usd(e.total()), px(30.)).into_any_element(),
-                None => ui::placeholder(px(190.), px(34.)).into_any_element(),
-            });
-
-        let volume = tile()
-            .child(ui::label("14 day volume"))
-            .child(match self.overview() {
-                Some(o) => ui::figure(f::usd_compact(model::volume_14d(&o.fees)), px(22.))
-                    .into_any_element(),
-                None => ui::placeholder(px(90.), px(26.)).into_any_element(),
-            });
-
-        let fees = tile()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(ui::label("Fees (taker / maker)"))
-                    .child(
-                        TabBar::new("fee-market")
-                            .segmented()
-                            .xsmall()
-                            .selected_index(match self.fee_market {
-                                FeeMarket::Perps => 0,
-                                FeeMarket::Spot => 1,
-                            })
-                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                                this.fee_market = if *ix == 0 {
-                                    FeeMarket::Perps
-                                } else {
-                                    FeeMarket::Spot
-                                };
-                                cx.notify();
-                            }))
-                            .children(["Perps", "Spot"]),
-                    ),
-            )
-            .child(match self.overview() {
-                Some(o) => {
-                    let (taker, maker) = match self.fee_market {
-                        FeeMarket::Perps => (o.fees.user_cross_rate, o.fees.user_add_rate),
-                        FeeMarket::Spot => (o.fees.user_spot_cross_rate, o.fees.user_spot_add_rate),
-                    };
-                    ui::figure(f::fee_pair(taker, maker), px(18.)).into_any_element()
-                }
-                None => ui::placeholder(px(170.), px(22.)).into_any_element(),
-            });
-
-        v_flex()
-            .w(px(280.))
-            .flex_shrink_0()
-            .gap_3()
-            .child(value)
-            .child(volume)
-            .child(fees)
-            .into_any_element()
-    }
-
-    fn breakdown(&self, cx: &mut Context<Self>) -> AnyElement {
-        let header = h_flex()
-            .justify_between()
-            .px_3()
-            .h(px(44.))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(Palette::rule())
-            .child(
-                TabBar::new("scope")
-                    .segmented()
-                    .xsmall()
-                    .selected_index(
-                        Scope::ALL
-                            .iter()
-                            .position(|s| *s == self.scope)
-                            .unwrap_or(0),
-                    )
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.scope = Scope::ALL[*ix];
-                        cx.notify();
-                    }))
-                    .children(["All", "Perps"]),
-            )
-            .child(self.period_picker("period", self.period, cx, |this, p| this.period = p));
-
-        let pending = || ui::placeholder(px(96.), px(16.)).into_any_element();
-        let figure = |text: String, sign: i32| {
-            ui::figure(text, px(13.5))
-                .text_color(ui::tone_of(sign))
-                .into_any_element()
-        };
-
-        let stats = self
-            .overview()
-            .and_then(|o| model::period_stats(&o.history, self.scope, self.period));
-        let overview_loaded = self.overview().is_some();
-        let stat = |value: Option<AnyElement>| match value {
-            Some(v) => v,
-            // Loaded, but the venue has nothing for this period.
-            None if overview_loaded => figure("\u{2014}".into(), 0),
-            None => pending(),
-        };
-        let equity = self.equity();
-        let in_spot = equity
-            .as_ref()
-            .is_some_and(|e| e.collateral == Collateral::InSpot);
-        let eq = |pick: fn(&Equity) -> Decimal| match &equity {
-            Some(e) => figure(f::usd(pick(e)), 0),
-            None => pending(),
-        };
-
-        let body = v_flex()
-            .px_3()
-            .py_1()
-            .child(ui::row(
-                "PNL",
-                stat(
-                    stats
-                        .as_ref()
-                        .and_then(|s| s.pnl)
-                        .map(|p| figure(f::usd_signed(p), sign(p))),
-                ),
-            ))
-            .child(ui::row(
-                "Volume",
-                stat(stats.as_ref().map(|s| figure(f::usd(s.volume), 0))),
-            ))
-            .child(ui::row(
-                "Max drawdown",
-                stat(
-                    stats
-                        .as_ref()
-                        .map(|s| figure(f::drawdown(s.max_drawdown), 0)),
-                ),
-            ))
-            .child(div().h(px(1.)).my_1().bg(Palette::rule()))
-            .child(ui::row("Total equity", eq(Equity::total)))
-            // With collateral held in spot, the perpetuals figure is a share
-            // of the spot balance, and the labels say so.
-            .child(ui::row(
-                if in_spot {
-                    "Spot equity (all collateral)"
-                } else {
-                    "Spot equity"
-                },
-                eq(|e| e.spot),
-            ))
-            .child(ui::row(
-                if in_spot {
-                    "of which perps"
-                } else {
-                    "Perps equity"
-                },
-                eq(|e| e.perps),
-            ))
-            .child(ui::row("Vault equity", eq(|e| e.vault)))
-            .child(ui::row(
-                "Staking balance",
-                match &equity {
-                    Some(e) => figure(f::size(e.staking_hype, "HYPE"), 0),
-                    None => pending(),
-                },
-            ));
-
-        ui::panel()
-            .w(px(360.))
-            .flex_shrink_0()
-            .child(header)
-            .child(body)
-            .into_any_element()
-    }
-
-    fn period_picker(
-        &self,
-        id: &'static str,
-        selected: Period,
-        cx: &mut Context<Self>,
-        set: fn(&mut Self, Period),
-    ) -> impl IntoElement + use<> {
-        TabBar::new(id)
-            .segmented()
-            .xsmall()
-            .selected_index(Period::ALL.iter().position(|p| *p == selected).unwrap_or(0))
-            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                set(this, Period::ALL[*ix]);
-                cx.notify();
-            }))
-            .children(Period::ALL.map(|p| match p {
-                Period::AllTime => "All",
-                other => other.label(),
-            }))
-    }
-
-    fn chart(&self, cx: &mut Context<Self>) -> AnyElement {
-        let header = h_flex()
-            .justify_between()
-            .px_3()
-            .h(px(44.))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(Palette::rule())
-            .child(
-                TabBar::new("series")
-                    .segmented()
-                    .xsmall()
-                    .selected_index(match self.series {
-                        Series::AccountValue => 0,
-                        Series::Pnl => 1,
-                    })
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.series = if *ix == 0 {
-                            Series::AccountValue
-                        } else {
-                            Series::Pnl
-                        };
-                        cx.notify();
-                    }))
-                    .children(["Account value", "PNL"]),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(ui::label(match self.scope {
-                        Scope::All => "Perps + Spot + Vaults",
-                        Scope::Perps => "Perps only",
-                    }))
-                    .child(
-                        self.period_picker("chart-period", self.chart_period, cx, |this, p| {
-                            this.chart_period = p
-                        }),
-                    ),
-            );
-
-        let body: AnyElement = match self.overview() {
-            None => match self.failed("The history", cx) {
-                Some(failed) => failed,
-                None => div()
-                    .size_full()
-                    .p_4()
-                    .child(ui::placeholder(px(9999.), px(9999.)))
-                    .into_any_element(),
-            },
-            Some(o) => {
-                let points = model::series(&o.history, self.series, self.scope, self.chart_period);
-                if points.len() < 2 {
-                    h_flex()
-                        .size_full()
-                        .justify_center()
-                        .text_color(Palette::faint())
-                        .child(format!("No history for {}", self.chart_period.label()))
-                        .into_any_element()
-                } else {
-                    div()
-                        .size_full()
-                        .pt_4()
-                        .pb_2()
-                        .px_3()
-                        .child(history_chart(
-                            points,
-                            self.series,
-                            self.scope,
-                            self.chart_period,
-                        ))
-                        .into_any_element()
-                }
-            }
-        };
-
-        ui::panel()
-            .flex_1()
-            .min_w_0()
-            .child(header)
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
-    }
-
-    fn tables(&self, cx: &mut Context<Self>) -> AnyElement {
-        let count = |n: Option<usize>, name: &str| match n {
-            Some(n) => format!("{name} ({n})"),
-            None => name.to_string(),
-        };
-        let holdings = self.holdings();
-        let labels = vec![
-            count(holdings.map(|h| h.balances.len()), "Balances"),
-            count(holdings.map(|h| h.positions.len()), "Positions"),
-            count(
-                self.snapshot.orders.data.as_ref().map(Vec::len),
-                "Open orders",
-            ),
-        ];
-        let tabs = TabBar::new("holdings")
-            .underline()
-            .selected_index(match self.tab {
-                Tab::Balances => 0,
-                Tab::Positions => 1,
-                Tab::Orders => 2,
-            })
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.tab = [Tab::Balances, Tab::Positions, Tab::Orders][*ix];
-                cx.notify();
-            }))
-            .children(labels);
-        let (state, loaded, what) = match self.tab {
-            Tab::Balances => (&self.balances, holdings.is_some(), "Balances"),
-            Tab::Positions => (&self.positions, holdings.is_some(), "Positions"),
-            Tab::Orders => (
-                &self.orders,
-                self.snapshot.orders.data.is_some(),
-                "Open orders",
-            ),
-        };
-        let body: AnyElement = if loaded {
-            DataTable::new(state)
-                .stripe(false)
-                .bordered(false)
-                .into_any_element()
-        } else if let Some(failed) = self.failed(what, cx) {
-            failed
-        } else {
-            // Rows in the shape of the table to come.
-            v_flex()
-                .p_4()
-                .gap_3()
-                .children((0..5).map(|_| ui::placeholder(px(9999.), px(18.))))
-                .into_any_element()
-        };
-
-        let on_orders = self.tab == Tab::Orders;
-        let on_positions = self.tab == Tab::Positions;
-        ui::panel()
-            .flex_1()
-            .min_h_0()
-            .child(
-                h_flex()
-                    .px_2()
-                    .pt_1()
-                    .flex_shrink_0()
-                    .child(div().flex_1().min_w_0().child(tabs))
-                    .when(on_orders, |d| d.child(self.cancel_all_button(cx)))
-                    .when(on_positions, |d| d.child(self.close_all_button(cx))),
-            )
-            .when(on_orders, |d| {
-                d.children(self.trading_notice(orders::Acting::Orders, cx))
-            })
-            .when(on_positions, |d| {
-                d.children(self.trading_notice(orders::Acting::Positions, cx))
-            })
-            // The last action's result, on either tab: an action on one
-            // changes the other too.
-            .when(on_orders || on_positions, |d| {
-                d.children(self.orders_report(cx))
-            })
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
-    }
 }
 
 impl Portfolio {
     /// The open dialog, if any, for a section other than this one to draw
     /// over itself: the order ticket opens from Markets.
     pub fn dialog_layer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.order_dialog(cx).or_else(|| self.ticket_dialog(cx))
-    }
-}
-
-impl Render for Portfolio {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(feature = "shot")]
-        self.show_shot_state(_window, cx);
-        #[cfg(feature = "shot")]
-        self.show_position_shot_state(_window, cx);
-        // The top row never loaded and never will without a retry: say so once,
-        // across the row, instead of three sets of placeholders.
-        let top_failed = self.overview().is_none() && self.snapshot.overview.error.is_some();
-        let top: AnyElement = if top_failed {
-            ui::panel()
-                .size_full()
-                .children(self.failed("The account summary", cx))
-                .into_any_element()
-        } else {
-            h_flex()
-                .size_full()
-                .gap_3()
-                .items_stretch()
-                .child(self.summary(cx))
-                .child(self.breakdown(cx))
-                .child(self.chart(cx))
-                .into_any_element()
-        };
-
-        v_flex()
-            .relative()
-            .size_full()
-            .p_3()
-            .gap_3()
-            .children(self.banners())
-            .child(div().h(px(324.)).flex_shrink_0().child(top))
-            .child(self.tables(cx))
-            // A confirmation or the amend form, over everything else here.
-            .children(
-                self.dialog_layer(cx)
-                    .map(|dialog| deferred(dialog).with_priority(3)),
-            )
+        self.ticket_dialog(cx)
     }
 }
 
@@ -895,11 +298,6 @@ fn local(ms: u64) -> DateTime<Local> {
     DateTime::from_timestamp_millis(ms as i64)
         .unwrap_or_default()
         .with_timezone(&Local)
-}
-
-/// A time of day on this machine's clock: `04:21:07`.
-fn clock(at: SystemTime) -> String {
-    DateTime::<Local>::from(at).format("%H:%M:%S").to_string()
 }
 
 pub(crate) fn position_row(p: &PositionRow, buttons: Cell, tpsl: Cell) -> Vec<Cell> {

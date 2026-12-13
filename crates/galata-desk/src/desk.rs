@@ -364,7 +364,7 @@ impl Desk {
             // Always the environment's own client, a screenshot run's too:
             // without one Markets would read the venue.
             let (held, client) = (held.clone(), environment.read(cx).client());
-            cx.new(|cx| Markets::new(held, Some(client), window, cx))
+            cx.new(|cx| Markets::new(held, client, window, cx))
         };
         let records = cx.new(|cx| Records::new(client.clone(), window, cx));
         let funding = cx.new(|cx| BookFunding::new(client.clone(), window, cx));

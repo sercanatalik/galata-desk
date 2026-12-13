@@ -1,7 +1,6 @@
 //! Small pieces every screen is built from.
 
 use galata_desk_core::algos::state::State;
-use galata_desk_core::venue::VenueError;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -55,22 +54,6 @@ pub fn tone_of(sign: i32) -> Hsla {
     }
 }
 
-/// A failure in words a person would use.
-pub fn explain(error: &VenueError) -> String {
-    match error {
-        VenueError::RateLimited => {
-            "Hyperliquid asked the app to slow down. It is waiting longer between refreshes.".into()
-        }
-        VenueError::Unreachable(_) => {
-            "Hyperliquid could not be reached. Check the network connection.".into()
-        }
-        VenueError::Status(code) => format!("Hyperliquid answered with an error (HTTP {code})."),
-        VenueError::Shape { query, .. } => {
-            format!("Hyperliquid's answer to `{query}` was not in the expected form.")
-        }
-    }
-}
-
 /// An amber notice across the top of a section.
 pub fn notice(text: impl Into<SharedString>) -> Div {
     h_flex()
@@ -95,11 +78,6 @@ pub fn pencil_icon() -> gpui_kit::component::Icon {
 /// An arrow down to a tray: export.
 pub fn download_icon() -> gpui_kit::component::Icon {
     gpui_kit::component::Icon::default().data(include_bytes!("../../../assets/icons/download.svg"))
-}
-
-/// A list with a cross: cancel all.
-pub fn list_cross_icon() -> gpui_kit::component::Icon {
-    gpui_kit::component::Icon::default().data(include_bytes!("../../../assets/icons/list-x.svg"))
 }
 
 // ---- the Algos section's pieces (from galata-controlroom) -------------------

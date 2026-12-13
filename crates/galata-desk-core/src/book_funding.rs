@@ -300,7 +300,7 @@ mod tests {
             funding: dec("1.5"),
             dex: String::new(),
             leverage: 1,
-            mode: crate::venue::MarginMode::Cross,
+            mode: crate::model::MarginMode::Cross,
             entry: Decimal::ONE,
             mark: None,
             pnl: Decimal::ZERO,

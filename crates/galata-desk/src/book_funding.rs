@@ -1126,8 +1126,8 @@ impl BookFunding {
 impl BookFunding {
     /// Invented positions, rates and payments, for a screenshot.
     pub fn stage_for_shot(&mut self, cx: &mut Context<Self>) {
+        use galata_desk_core::model::MarginMode;
         use galata_desk_core::records::Payment;
-        use galata_desk_core::venue::MarginMode;
         let dec = |text: &str| text.parse::<Decimal>().unwrap();
         let position =
             |venue: &str, alias: &str, market: &str, size: &str, value: &str| PositionRow {

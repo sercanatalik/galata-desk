@@ -495,7 +495,7 @@ fn a_new_level_takes_its_direction_from_the_last_price(cx: &mut TestAppContext) 
     cx.update(|cx| {
         assert_eq!(
             form.read(cx).message().as_deref(),
-            Some("NOPE is not listed on the venue, so no level was saved.")
+            Some("galata-markets states no price for NOPE, so no level was saved.")
         );
     });
     add(cx, "BTC", "0");
@@ -1013,7 +1013,7 @@ fn armed_levels_are_drawn_on_the_selected_markets_chart(cx: &mut TestAppContext)
         link.update(cx, |l, cx| {
             let mut s = l.snapshot().clone();
             if let ConfigState::Read(c) = &mut s.config {
-                c.network = galata_desk_core::network::Network::Testnet;
+                c.network = galata_desk_core::watcher::Network::Testnet;
             }
             l.set_snapshot(s, cx);
         });
@@ -1101,7 +1101,7 @@ fn the_chart_offers_no_alert_when_the_watcher_cannot_take_one(cx: &mut TestAppCo
 
     // Watching another network.
     let mut other = chart_config();
-    other.network = galata_desk_core::network::Network::Testnet;
+    other.network = galata_desk_core::watcher::Network::Testnet;
     let (window, _desk, _link, _markets, _dir) = markets_with_chart(cx, ConfigState::Read(other));
     right_click_chart(cx, window, 77.);
     cx.update_window(window.into(), |_, window, cx| {
@@ -1235,7 +1235,7 @@ fn a_tile_offers_no_alert_when_the_watcher_cannot_take_one(cx: &mut TestAppConte
 
     // Watching another network.
     let mut other = chart_config();
-    other.network = galata_desk_core::network::Network::Testnet;
+    other.network = galata_desk_core::watcher::Network::Testnet;
     let (window, _desk, _link, _markets, _dir) = markets_with_chart(cx, ConfigState::Read(other));
     right_click_tile(cx, window, 1);
     cx.update_window(window.into(), |_, window, cx| {
@@ -1387,7 +1387,7 @@ fn the_bell_counts_the_markets_armed_levels(cx: &mut TestAppContext) {
 fn without_a_usable_watcher_the_bell_says_why_and_cannot_be_pressed(cx: &mut TestAppContext) {
     // Watching another network.
     let mut other = chart_config();
-    other.network = galata_desk_core::network::Network::Testnet;
+    other.network = galata_desk_core::watcher::Network::Testnet;
     let (window, _desk, _link, _markets, _dir) = markets_with_chart(cx, ConfigState::Read(other));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);

@@ -18,7 +18,7 @@ use galata_desk_core::markets::exec::NewOrder;
 use galata_desk_core::markets::hand::{Act, Acted, Change, HandOrder, Placed, Whose};
 use galata_desk_core::model::{AccountRef, PositionRow};
 use galata_desk_core::rust_decimal::Decimal;
-use galata_desk_core::trade::sign::Tpsl;
+use galata_desk_core::trade::rules::Tpsl;
 use galata_desk_core::trade::{ClientId, rules};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -832,8 +832,8 @@ impl Book {
 
 #[cfg(test)]
 mod tests {
+    use galata_desk_core::model::MarginMode;
     use galata_desk_core::trade::assets::Asset;
-    use galata_desk_core::venue::MarginMode;
 
     use super::*;
 

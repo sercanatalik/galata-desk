@@ -111,20 +111,13 @@ fn with_an_environment_open_markets_shows_what_galata_markets_serves(cx: &mut Te
     );
     assert!(asked.iter().any(|p| p.starts_with("/v1/instruments")));
 
-    let (window, desk, markets, _dir) = open_on_markets(cx, &["BTC", "ETH"]);
+    let (window, _desk, markets, _dir) = open_on_markets(cx, &["BTC", "ETH"]);
     cx.update_window(window.into(), |_, window, cx| {
-        assert!(markets.read(cx).through_markets(cx));
         // The tape has no 3-day candle: the period built from it is not offered.
         let periods = markets.read(cx).periods_offered(cx);
         assert!(
             periods.contains(&"30D") && !periods.contains(&"1Y"),
             "{periods:?}"
-        );
-        // The accounts behind it are the book's, and this view sends no order.
-        let account = desk.read(cx).environment_account();
-        assert_eq!(
-            account.read(cx).orders_unavailable().as_deref(),
-            Some("This view cannot amend or cancel orders yet")
         );
         markets.update(cx, |view, cx| view.set_snapshot(snapshot, cx));
         window.render_frame(cx);

@@ -20,7 +20,6 @@ use gpui_kit::{
 use super::dock::{DockMeta, PanelKind, PanelRecord, dock_panel, market_name};
 use super::model::{MarketSource, MarketsModel};
 use super::section_title;
-use crate::Core;
 use crate::market_position::{self, Holding};
 use crate::portfolio::Portfolio;
 use crate::theme::{MONO, Palette};
@@ -211,7 +210,8 @@ impl PositionPanel {
         let Some(config) = snapshot.config.config() else {
             return Err("the watcher has no configuration yet");
         };
-        if config.network != Core::get(cx).network {
+        // An environment trades the main network alone.
+        if config.network != galata_desk_core::watcher::Network::Mainnet {
             return Err("the watcher watches another network");
         }
         if snapshot.editable().is_none() {
@@ -642,7 +642,7 @@ impl PositionPanel {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let (model, can_act, blocked, cancellable) = {
+        let (model, blocked, cancellable) = {
             let portfolio = self.portfolio.read(cx);
             (
                 market_position::build(
@@ -653,25 +653,14 @@ impl PositionPanel {
                     portfolio.orders(),
                     now_ms,
                 ),
-                portfolio.can_act_now(),
                 portfolio.position_blocked(market, cx),
                 portfolio.market_cancellable(market, cx),
             )
         };
         // The position's own controls: an environment's are guarded by the
         // position's account.
-        let (can_close, can_tpsl) = {
-            let portfolio = self.portfolio.read(cx);
-            let can_close = portfolio.can_act_on_position(market, cx);
-            (
-                can_close,
-                if portfolio.is_through() {
-                    can_close
-                } else {
-                    can_act
-                },
-            )
-        };
+        let can_close = self.portfolio.read(cx).can_act_on_position(market, cx);
+        let can_tpsl = can_close;
         *self.drawn_position.borrow_mut() = Some(model.clone());
         let ticker = market.ticker().to_string();
         let pending = |w: f32, h: f32| ui::placeholder(px(w), px(h)).into_any_element();
@@ -1184,13 +1173,8 @@ impl Render for PositionPanel {
                 .get()
                 .is_some_and(|w| f32::from(w) < NARROW_OPTION);
             let width = self.width.clone();
-            let body = super::option_position::option_position(
-                self.model.read(cx),
-                &market,
-                &self.portfolio,
-                narrow,
-                cx,
-            );
+            let body =
+                super::option_position::option_position(self.model.read(cx), &market, narrow, cx);
             return div()
                 .relative()
                 .size_full()

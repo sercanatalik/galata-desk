@@ -523,14 +523,27 @@ fn an_unwatched_option_a_panel_shows_has_its_figures_read(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn the_ticket_keeps_its_market_when_an_option_is_selected_on_its_channel(cx: &mut TestAppContext) {
-    use crate::portfolio::Staged;
     let (window, desk, markets, _keys, _dir) =
         workspace_with(cx, &["BTC", "ETH"], |panel, w, cx| {
             DockLayout::h_split().child(panel(PanelKind::Ticket, None, w, cx), None)
         });
-    let staged = std::rc::Rc::new(Staged::new(Ok(())));
+    // What stands in for galata-markets counts the orders sent.
+    let placed = std::rc::Rc::new(std::cell::Cell::new(0));
     let portfolio = cx.update(|cx| desk.read(cx).environment_account());
-    cx.update(|cx| portfolio.update(cx, |p, _| p.use_trading(staged.clone())));
+    let counter = placed.clone();
+    cx.update(|cx| {
+        portfolio.update(cx, |p, _| {
+            p.set_placer(std::rc::Rc::new(move |_| {
+                counter.set(counter.get() + 1);
+                Box::pin(std::future::ready(
+                    galata_desk_core::markets::hand::Answered {
+                        placed: galata_desk_core::markets::hand::Placed::Sent,
+                        repeat: false,
+                    },
+                ))
+            }))
+        })
+    });
     let _ = markets;
     cx.update_window(window.into(), |_, window, cx| {
         portfolio.update(cx, |p, cx| {
@@ -550,7 +563,7 @@ fn the_ticket_keeps_its_market_when_an_option_is_selected_on_its_channel(cx: &mu
         );
     })
     .unwrap();
-    assert!(staged.placed.borrow().is_empty(), "nothing is sent");
+    assert_eq!(placed.get(), 0, "nothing is sent");
 }
 
 // ---- The option position panel --------------------------------------------
@@ -872,7 +885,7 @@ fn an_option_no_subaccount_holds_is_flat_with_its_history(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn without_account_access_the_panel_says_so_and_offers_settings(cx: &mut TestAppContext) {
+fn without_account_access_the_panel_says_so(cx: &mut TestAppContext) {
     let (window, markets, _position, _dir) = option_position(cx, SHORT_PUT, None);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -886,7 +899,7 @@ fn without_account_access_the_panel_says_so_and_offers_settings(cx: &mut TestApp
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("option-position-unavailable").is_some());
-        assert!(window.try_find("option-position-settings").is_some());
+        assert!(window.try_find("option-position-settings").is_none());
         assert!(window.try_find("position-alerts").is_none());
     })
     .unwrap();

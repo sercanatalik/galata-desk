@@ -17,11 +17,11 @@ use std::sync::Arc as StdArc;
 use galata_desk_core::market::MarketId;
 use galata_desk_core::market::feed::{Listed, Listing, MarketSnapshot, Tile};
 use galata_desk_core::market::watchlist::Watchlist;
+use galata_desk_core::model::{MarginMode, Side};
 use galata_desk_core::model::{OrderRow, PositionRow};
 use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::trade::assets::Asset;
-use galata_desk_core::trade::sign::Tpsl;
-use galata_desk_core::venue::{MarginMode, Side};
+use galata_desk_core::trade::rules::Tpsl;
 
 use crate::Core;
 use crate::desk::Desk;
@@ -95,11 +95,7 @@ fn open_at_with(
         crate::theme::install(cx);
         // The workspace's panels can be rebuilt from a saved layout.
         crate::markets::dock::register(cx);
-        let mut core = Core::start(Arc::new(runtime), store, keychain);
-        // Nothing listens here: a venue request fails at once.
-        core.info_override = Some("http://127.0.0.1:9/info".into());
-        core.ws_override = Some("ws://127.0.0.1:9/ws".into());
-        cx.set_global(core);
+        cx.set_global(Core::start(Arc::new(runtime), store, keychain));
         let (window, desk) = gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -647,8 +643,6 @@ fn changing_the_period_reorders_at_once(cx: &mut TestAppContext) {
 }
 
 // ---- Settings -------------------------------------------------------------
-
-use galata_desk_core::network::Network;
 
 // ---- The chart: loading, failed, and the account's fills -------------------
 
@@ -1252,7 +1246,7 @@ fn settings_keeps_the_quick_sizes_and_asks_for_no_network_key_address_or_token(
         ] {
             assert!(window.try_find(gone).is_none(), "{gone} is offered");
         }
-        for word in ["Testnet", "API key", "Private key", "Address", "Token"] {
+        for word in ["Testnet", "API key", "Address", "Token"] {
             assert!(
                 window.find_all_by_label(word).is_empty(),
                 "a `{word}` field is offered"
@@ -1338,9 +1332,13 @@ fn quick_sizes_start_at_the_default_and_a_changed_list_is_used_and_saved(cx: &mu
     assert_eq!(quick_in_use(cx), [2_000, 20_000]);
     let stored = Store::at(dir.path()).settings();
     assert_eq!(stored.quick_sizes.amounts(), [2_000, 20_000]);
-    // Nothing else changed.
-    assert_eq!(stored.network, Network::Mainnet);
-    assert!(!stored.allow_mainnet_trading);
+    // Nothing else changed: the file holds the quick sizes and no more.
+    let text = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"v": 1, "quick_sizes": [2000, 20000], "leftovers_cleaned": true})
+    );
 }
 
 #[gpui_kit::test]
@@ -1349,7 +1347,6 @@ fn quick_sizes_are_remembered_across_launches(cx: &mut TestAppContext) {
     Store::at(dir.path())
         .save_settings(&galata_desk_core::store::Settings {
             quick_sizes: QuickSizes::check(&["2000", "20000"]).unwrap(),
-            watcher_url: None,
             ..Default::default()
         })
         .unwrap();
@@ -1466,6 +1463,7 @@ mod risk;
 mod shared_watchlist;
 mod squawk;
 mod ticket_accounts;
+mod ticket_limits;
 mod ticket_through;
 mod watcher;
 

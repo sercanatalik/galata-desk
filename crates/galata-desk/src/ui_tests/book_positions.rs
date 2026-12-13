@@ -13,9 +13,9 @@ use std::rc::Rc;
 
 use galata_desk_core::feed::{Section, Snapshot};
 use galata_desk_core::markets::hand::{Answered, HandOrder, Placed, Refuser};
+use galata_desk_core::model::MarginMode;
 use galata_desk_core::model::{AccountRef, Holdings, PositionRow};
 use galata_desk_core::trade::assets::Asset;
-use galata_desk_core::venue::MarginMode;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 

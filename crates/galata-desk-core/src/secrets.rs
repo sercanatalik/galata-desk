@@ -1,12 +1,10 @@
-//! Where secrets are kept: the operating system's keychain.
-//!
-//! Nothing secret is ever written to the app's directory. Tests, and
-//! platforms without a keychain, use the in-memory store.
+//! The operating system's keychain, where the desk kept keys and tokens
+//! before it read everything through an environment. It keeps none now:
+//! the keychain is reached only to remove what it kept (`leftovers`). Tests,
+//! and platforms without a keychain, use the in-memory store.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-
-use crate::network::Network;
 
 /// The keychain could not do what was asked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -22,18 +20,6 @@ pub trait Secrets: Send + Sync {
     /// Removing what is not there is not an error.
     fn delete(&self, name: &str) -> Result<(), SecretError>;
 }
-
-/// The name an API key is kept under: one per network.
-pub fn api_key_name(network: Network) -> &'static str {
-    match network {
-        Network::Mainnet => "api-key-mainnet",
-        Network::Testnet => "api-key-testnet",
-    }
-}
-
-/// The name galata-watcher's API token is kept under. One for all networks:
-/// a watcher watches one network of its own.
-pub const WATCHER_TOKEN_NAME: &str = "watcher-api-token";
 
 /// Secrets held in memory for the life of the process.
 #[derive(Default)]
@@ -133,16 +119,5 @@ mod tests {
         assert_eq!(store.get("k").unwrap(), None);
         // Removing what is not there is fine.
         store.delete("k").unwrap();
-    }
-
-    #[test]
-    fn each_network_has_its_own_key() {
-        assert_ne!(
-            api_key_name(Network::Mainnet),
-            api_key_name(Network::Testnet)
-        );
-        let store = MemorySecrets::default();
-        store.set(api_key_name(Network::Testnet), "t").unwrap();
-        assert_eq!(store.get(api_key_name(Network::Mainnet)).unwrap(), None);
     }
 }

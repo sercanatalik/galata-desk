@@ -4,9 +4,7 @@
 pub mod about;
 pub mod candles;
 pub mod feed;
-pub mod fill_history;
 pub mod fills;
-pub mod history;
 pub mod option_chart;
 pub mod option_positions;
 pub mod pnl;
@@ -14,7 +12,6 @@ pub mod shared;
 pub mod sort;
 pub mod through;
 pub mod watchlist;
-pub mod ws;
 
 use std::fmt;
 

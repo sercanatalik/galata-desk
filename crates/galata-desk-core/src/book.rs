@@ -26,7 +26,6 @@ use crate::markets::data::Account;
 use crate::markets::{Client, MarketsError};
 use crate::model::{AccountRef, Collateral, Holdings, OrderRow};
 use crate::paper::{PaperIds, holdings_of};
-use crate::venue::VenueError;
 
 /// How often every account is read whether or not the stream spoke.
 pub const EVERY: Duration = Duration::from_secs(15);
@@ -140,7 +139,7 @@ pub fn account_rows(
             position.leverage = u32::try_from(leverage.round().mantissa()).unwrap_or(0);
         }
         if row["mode"].as_str() == Some("isolated") {
-            position.mode = crate::venue::MarginMode::Isolated;
+            position.mode = crate::model::MarginMode::Isolated;
         }
     }
     for balance in &mut holdings.balances {
@@ -225,8 +224,8 @@ fn together(
     (holdings, orders)
 }
 
-fn venue_error(e: &MarketsError) -> VenueError {
-    VenueError::Unreachable(e.to_string())
+fn venue_error(e: &MarketsError) -> String {
+    e.to_string()
 }
 
 /// One read of the whole book into `next`, keeping what an account that

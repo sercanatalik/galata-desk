@@ -121,7 +121,7 @@ pub fn market_pnl(
 mod tests {
     use super::*;
     use crate::market::fills::{Fill, FillSide};
-    use crate::venue::MarginMode;
+    use crate::model::MarginMode;
 
     const DAY: u64 = 24 * 60 * 60 * 1000;
 

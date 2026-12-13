@@ -89,12 +89,8 @@ pub fn clean(store: &Store, secrets: &dyn Secrets) -> Option<Cleaned> {
         }
     }
     let held = store.wallet_settings_held();
-    // The settings are written again without the wallet's fields, keeping
-    // the quick sizes and Squawk's place.
-    settings.network = Default::default();
-    settings.allow_mainnet_trading = false;
-    settings.watcher_url = None;
-    settings.markets_url = None;
+    // The settings are written again without the wallet's fields, which
+    // are not read: the quick sizes and Squawk's place are kept.
     settings.leftovers_cleaned = cleaned.failed.is_empty();
     match store.save_settings(&settings) {
         Ok(()) if !held.is_empty() => cleaned

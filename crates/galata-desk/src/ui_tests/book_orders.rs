@@ -14,9 +14,9 @@ use std::rc::Rc;
 use galata_desk_core::feed::{Section, Snapshot};
 use galata_desk_core::markets::exec::OpenOrder;
 use galata_desk_core::markets::hand::{Act, Acted, Change, Refuser};
+use galata_desk_core::model::Side;
 use galata_desk_core::model::{AccountRef, OrderRow};
 use galata_desk_core::rust_decimal::Decimal;
-use galata_desk_core::venue::Side;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 

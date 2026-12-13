@@ -184,7 +184,7 @@ impl Watchlist {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::venue::MarginMode;
+    use crate::model::MarginMode;
     use rust_decimal::Decimal;
 
     fn id(coin: &str) -> MarketId {

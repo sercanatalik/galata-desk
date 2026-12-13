@@ -14,8 +14,8 @@ use std::rc::Rc;
 use galata_desk_core::feed::{Section, Snapshot};
 use galata_desk_core::market::MarketId;
 use galata_desk_core::markets::hand::{Act, Acted, Placed, Refuser};
+use galata_desk_core::model::Side;
 use galata_desk_core::model::{Holdings, OrderRow, PositionRow};
-use galata_desk_core::venue::Side;
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 
 use super::book_orders::{click, d, limit};

@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 
 use crate::market::fills::{Fill, FillSide, Fills};
 use crate::model::{BalanceRow, Collateral, Holdings, OrderRow, PositionRow, Wallet};
+use crate::model::{MarginMode, Side};
 use crate::risk::MarketsUrl;
-use crate::venue::{MarginMode, Side};
 
 /// How often a paper account's state is read.
 pub const EVERY: Duration = Duration::from_secs(2);
