@@ -28,7 +28,6 @@ use gpui_kit::{
 
 mod orders;
 mod positions;
-pub mod strategies;
 mod ticket;
 pub use orders::ThroughPositions;
 #[cfg(test)]
@@ -58,8 +57,6 @@ enum Tab {
     Balances,
     Positions,
     Orders,
-    /// A linked account's strategies (`strategy-desk-view`).
-    Strategies,
 }
 
 /// Where the book's snapshots come from.
@@ -104,15 +101,6 @@ pub struct Portfolio {
     warning: Option<SharedString>,
     /// Amending and cancelling orders.
     actions: orders::Actions,
-    /// What is drilled into on the Strategies tab.
-    drill: strategies::Drill,
-    /// A real account's strategies: galata-markets and the wallet's link
-    /// (`strategy-account-link`). `None` without galata-markets.
-    real: Option<strategies::Real>,
-    /// The last real order's strategy, stored under its client id before it
-    /// was sent, and whether that worked.
-    ticket_store: Option<ticket::Stored>,
-    drill_store_task: Option<Task<()>>,
 }
 
 impl EventEmitter<PortfolioEvent> for Portfolio {}
@@ -262,10 +250,6 @@ impl Portfolio {
             orders: table(orders, window, cx),
             warning: None,
             actions,
-            drill: strategies::Drill::default(),
-            real: None,
-            ticket_store: None,
-            drill_store_task: None,
         };
         #[cfg(feature = "shot")]
         this.preselect();
@@ -351,11 +335,7 @@ impl Portfolio {
             });
         }
         let orders_changed = snapshot.orders.data != self.snapshot.orders.data;
-        let strategies_changed = snapshot.strategies.data != self.snapshot.strategies.data;
         self.snapshot = snapshot;
-        if strategies_changed {
-            self.strategies_changed(cx);
-        }
         if orders_changed {
             // Rebuilds the positions too: their TP/SL come from the orders.
             self.rebuild_orders(cx);
@@ -777,7 +757,7 @@ impl Portfolio {
             None => name.to_string(),
         };
         let holdings = self.holdings();
-        let mut labels = vec![
+        let labels = vec![
             count(holdings.map(|h| h.balances.len()), "Balances"),
             count(holdings.map(|h| h.positions.len()), "Positions"),
             count(
@@ -785,44 +765,22 @@ impl Portfolio {
                 "Open orders",
             ),
         ];
-        // A linked wallet's strategies (`strategy-desk-view`,
-        // `strategy-account-link`).
-        if self.offers_strategies() {
-            labels.push(count(self.strategies().map(|s| s.rows.len()), "Strategies"));
-        }
         let tabs = TabBar::new("holdings")
             .underline()
             .selected_index(match self.tab {
                 Tab::Balances => 0,
                 Tab::Positions => 1,
                 Tab::Orders => 2,
-                Tab::Strategies => 3,
             })
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.tab = [Tab::Balances, Tab::Positions, Tab::Orders, Tab::Strategies][*ix];
+                this.tab = [Tab::Balances, Tab::Positions, Tab::Orders][*ix];
                 cx.notify();
             }))
             .children(labels);
-        if self.tab == Tab::Strategies {
-            let body = self.strategies_body(cx);
-            return ui::panel()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    h_flex()
-                        .px_2()
-                        .pt_1()
-                        .flex_shrink_0()
-                        .child(div().flex_1().min_w_0().child(tabs)),
-                )
-                .child(div().flex_1().min_h_0().child(body))
-                .into_any_element();
-        }
-
         let (state, loaded, what) = match self.tab {
             Tab::Balances => (&self.balances, holdings.is_some(), "Balances"),
             Tab::Positions => (&self.positions, holdings.is_some(), "Positions"),
-            Tab::Orders | Tab::Strategies => (
+            Tab::Orders => (
                 &self.orders,
                 self.snapshot.orders.data.is_some(),
                 "Open orders",
