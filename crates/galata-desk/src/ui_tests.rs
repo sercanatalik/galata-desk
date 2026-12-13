@@ -1217,6 +1217,51 @@ fn at_the_smallest_window_a_whole_row_of_tiles_shows_below_the_panel(cx: &mut Te
     .unwrap();
 }
 
+// ---- What Settings keeps ----
+
+#[gpui_kit::test]
+fn settings_keeps_the_quick_sizes_and_asks_for_no_network_key_address_or_token(
+    cx: &mut TestAppContext,
+) {
+    let (window, desk, _dir) = open_sized(cx, size(px(1320.), px(1400.)));
+    let settings = open_settings(cx, window, &desk);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // The quick sizes, each in its field.
+        assert_eq!(
+            settings.read(cx).quick_field_texts(cx),
+            ["5000", "10000", "25000"]
+        );
+        assert!(window.try_find("quick-size-add").is_some());
+        // The environment's watcher is reached through it: nothing to type.
+        assert!(window.try_find("watcher-through-environment").is_some());
+        // No field or switch for a network, a key, an address or a token.
+        for gone in [
+            "testnet",
+            "save-key",
+            "remove-key",
+            "mainnet-trading",
+            "save-watcher",
+            "test-watcher",
+            "remove-watcher",
+            "save-markets",
+            "remove-markets",
+            "wallet-link",
+            "wallet-linked",
+            "unlink-wallet",
+        ] {
+            assert!(window.try_find(gone).is_none(), "{gone} is offered");
+        }
+        for word in ["Testnet", "API key", "Private key", "Address", "Token"] {
+            assert!(
+                window.find_all_by_label(word).is_empty(),
+                "a `{word}` field is offered"
+            );
+        }
+    })
+    .unwrap();
+}
+
 // ---- Quick order sizes in Settings ----
 
 use galata_desk_core::store::QuickSizes;
