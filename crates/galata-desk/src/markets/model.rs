@@ -105,6 +105,9 @@ impl ChartHolds {
     }
 }
 
+/// What "Open full history" does.
+pub type OpenHistory = std::rc::Rc<dyn Fn(&mut gpui_kit::App)>;
+
 pub struct MarketsModel {
     pub(super) portfolio: Entity<Portfolio>,
     pub(super) feed: MarketFeed,
@@ -140,7 +143,7 @@ pub struct MarketsModel {
     /// The book's fills, newest first, as History reads them.
     pub(super) trades: Vec<galata_desk_core::records::Trade>,
     /// What "Open full history" does.
-    pub(super) open_history: Option<std::rc::Rc<dyn Fn(&mut gpui_kit::App)>>,
+    pub(super) open_history: Option<OpenHistory>,
     pub(super) opened_at: Instant,
     /// The window's connection to galata-watcher, while it has one: its
     /// armed call levels are drawn on the chart, and new ones added from the
