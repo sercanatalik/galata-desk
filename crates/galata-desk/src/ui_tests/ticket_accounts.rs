@@ -19,6 +19,7 @@ use crate::portfolio::Portfolio;
 pub(super) fn account(venue: &str, alias: &str, kind: &str, halted: bool) -> ExecAccount {
     let shared = kind == "shared";
     ExecAccount {
+        guard: None,
         venue: venue.into(),
         alias: alias.into(),
         kind: kind.into(),

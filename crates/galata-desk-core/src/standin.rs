@@ -465,7 +465,8 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
         },
         ("GET", ["v1", "algos", _, "changes"]) => said(
             200,
-            json!({"changes": [{"action": "enable", "by": "desk", "at": 2},
+            json!({"changes": [{"action": "enable", "by": "desk", "at": 2,
+                                "login": "owner@example.com"},
                                {"action": "create", "by": "operator", "at": 1}]}),
         ),
         ("POST", ["v1", "algos", name, verb]) => match (*name, *verb) {
@@ -884,7 +885,9 @@ fn algos() -> Value {
          "paused": false, "changed_by": "desk", "changed_at": 5, "scope": [], "limits": null,
          "status": {"freshness": "fresh", "follows": "yes", "written_at_micros": 9,
                     "run": "r1", "phase": "running", "enabled": true, "paused": false,
-                    "starts": [{"at_micros": 1, "outcome": "started"}]}},
+                    "starts": [{"at_micros": 1, "outcome": "started"}],
+                    "checks": [{"client_order_id": "a1-r1-4", "cloid": "0x0001",
+                                "check": "cancel_unconfirmed", "since_micros": 7}]}},
         {"name": "a2", "strategy": "s2", "venue": "hyperliquid", "alias": "acct_s2",
          "enabled": false, "changed_by": "operator", "changed_at": 4,
          "status": {"freshness": "never", "follows": "unknown", "starts": []}}]})
@@ -894,6 +897,7 @@ fn exec_accounts(halted: bool) -> Value {
     json!({"client": "desk", "accounts": [
         {"venue": "hyperliquid", "alias": "acct", "kind": "shared", "named": true,
          "halted": halted,
+         "guard": {"checked_ms": 9_000, "last_cancelled": {"at_ms": 8_000, "orders": 2}},
          "limits": {"order_usd": "1000", "instrument_usd": "5000", "price_band_pct": "5",
                     "orders_per_minute": 60, "missing": []}},
         {"venue": "hyperliquid", "alias": "acct_s2", "kind": "algo", "named": false,

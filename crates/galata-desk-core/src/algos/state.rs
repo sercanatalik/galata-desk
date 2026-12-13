@@ -132,6 +132,7 @@ mod tests {
 
     fn status(freshness: &str, follows: &str, phase: Option<&str>, paused: Option<bool>) -> Status {
         Status {
+            checks: None,
             freshness: freshness.into(),
             follows: follows.into(),
             written_at_micros: Some(1),

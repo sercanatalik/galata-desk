@@ -707,3 +707,37 @@ async fn the_watchers_read_of_the_limits_is_read_and_absent_is_unknown() {
     assert_eq!(limits.last_read_ms, Some(900_000));
     assert!(limits.reading(901_000, 60_000));
 }
+
+#[tokio::test]
+async fn checks_a_change_s_login_and_an_account_s_guard_are_read_through_the_client() {
+    // redesign-desk-algos, tasks 3.1 and 3.2: the services lane's shapes.
+    let lab = StandIn::start("lab").await;
+    let client = lab.client();
+    let algos = client.algos().await.unwrap();
+    let checks = algos[0].status.as_ref().unwrap().checks.clone().unwrap();
+    assert_eq!(checks[0].client_order_id, "a1-r1-4");
+    assert_eq!(checks[0].cloid.as_deref(), Some("0x0001"));
+    assert_eq!(checks[0].words(), "cancel sent, not confirmed");
+    assert!(checks[0].stuck());
+    // A runner from before checks: unknown, not none.
+    assert_eq!(algos[1].status.as_ref().unwrap().checks, None);
+
+    let changes = client.changes("a1").await.unwrap();
+    let by_desk = changes.iter().find(|c| c.by == "desk").unwrap();
+    assert_eq!(by_desk.login.as_deref(), Some("owner@example.com"));
+    let by_operator = changes.iter().find(|c| c.by == "operator").unwrap();
+    assert_eq!(by_operator.login, None);
+
+    let accounts = client.exec_accounts().await.unwrap();
+    let guard = accounts[0].guard.clone().unwrap();
+    assert_eq!(guard.checked_ms, Some(9_000));
+    assert_eq!(
+        guard.last_cancelled,
+        Some(galata_desk_core::markets::GuardCancel {
+            at_ms: 8_000,
+            orders: 2
+        })
+    );
+    // No guard reports on it: unknown.
+    assert_eq!(accounts[1].guard, None);
+}

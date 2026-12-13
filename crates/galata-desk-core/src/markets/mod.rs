@@ -158,6 +158,47 @@ pub struct Status {
     /// serves none yet.
     #[serde(default)]
     pub params: Option<crate::tuning::ParamsStatus>,
+    /// The algo's own check of each order it tracks (`algo-status`); `None`
+    /// from a runner, or a galata-markets, from before checks: unknown,
+    /// never "no orders". An empty list: it tracks none.
+    #[serde(default)]
+    pub checks: Option<Vec<Check>>,
+}
+
+/// The algo's own check of one order it tracks, as its runner reports it.
+/// It holds no size or price.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Check {
+    pub client_order_id: String,
+    /// The venue client id it was sent under, where the record gives the
+    /// algo's number: what a resting order is joined by.
+    #[serde(default)]
+    pub cloid: Option<String>,
+    /// `resting`, `unacked`, `cancel_unconfirmed` or `crossed_unfilled`;
+    /// `None` where it is not stated.
+    #[serde(default)]
+    pub check: Option<String>,
+    #[serde(default)]
+    pub since_micros: Option<i64>,
+}
+
+impl Check {
+    /// Whether the order is stuck: anything but resting.
+    pub fn stuck(&self) -> bool {
+        self.check.as_deref().is_some_and(|c| c != "resting")
+    }
+
+    /// The check in words.
+    pub fn words(&self) -> &'static str {
+        match self.check.as_deref() {
+            Some("resting") => "resting",
+            Some("unacked") => "not acknowledged",
+            Some("cancel_unconfirmed") => "cancel sent, not confirmed",
+            Some("crossed_unfilled") => "crossed, not filled",
+            Some(_) => "a check this desk does not know",
+            None => "no check stated",
+        }
+    }
 }
 
 /// One algo: its record, and its runner's status beside it.
@@ -343,6 +384,10 @@ pub struct Change {
     /// On a disable or a pause: how many orders it cancelled.
     #[serde(default)]
     pub cancelled: Option<u64>,
+    /// The admitted login that made a change through the desk; `None` for
+    /// any other client, or a galata-markets from before logins.
+    #[serde(default)]
+    pub login: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -528,6 +573,28 @@ pub struct ExecAccount {
     /// Only where `named`.
     #[serde(default)]
     pub limits: Option<OrderLimits>,
+    /// galata-exec's guard on the account's venue; `None` where no guard
+    /// reports on it, or a galata-markets from before guards.
+    #[serde(default)]
+    pub guard: Option<Guard>,
+}
+
+/// What the guard on an execution account's venue last did.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Guard {
+    /// When it last checked, in ms; `None` where not stated.
+    #[serde(default)]
+    pub checked_ms: Option<u64>,
+    /// When it last cancelled because galata-exec had stopped, and how
+    /// many orders; `None` where it never has.
+    #[serde(default)]
+    pub last_cancelled: Option<GuardCancel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct GuardCancel {
+    pub at_ms: u64,
+    pub orders: u64,
 }
 
 impl ExecAccount {
@@ -602,6 +669,7 @@ mod ticket_account_tests {
     fn account(venue: &str, alias: &str, kind: &str, halted: Option<bool>) -> ExecAccount {
         let shared = kind == "shared";
         ExecAccount {
+            guard: None,
             venue: venue.into(),
             alias: alias.into(),
             kind: kind.into(),
@@ -1069,5 +1137,46 @@ fn refusal(status: StatusCode, said: Option<String>) -> MarketsError {
         other => MarketsError::Unexpected {
             status: other.as_u16(),
         },
+    }
+}
+
+#[cfg(test)]
+mod services_lane_fields {
+    use super::*;
+
+    #[test]
+    fn each_new_field_reads_as_absent_when_not_served() {
+        let status: Status =
+            serde_json::from_value(serde_json::json!({"freshness": "fresh", "follows": "yes"}))
+                .unwrap();
+        assert_eq!(status.checks, None);
+        let tracks_none: Status = serde_json::from_value(
+            serde_json::json!({"freshness": "fresh", "follows": "yes", "checks": []}),
+        )
+        .unwrap();
+        assert_eq!(tracks_none.checks, Some(Vec::new()));
+        let check: Check = serde_json::from_value(serde_json::json!({
+            "client_order_id": "a1-r1-4", "cloid": null, "check": null, "since_micros": null
+        }))
+        .unwrap();
+        assert_eq!(check.words(), "no check stated");
+        assert!(!check.stuck());
+
+        let change: Change =
+            serde_json::from_value(serde_json::json!({"action": "pause", "by": "operator"}))
+                .unwrap();
+        assert_eq!(change.login, None);
+
+        let account: ExecAccount = serde_json::from_value(serde_json::json!({
+            "venue": "v", "alias": "acct", "kind": "shared", "guard": null
+        }))
+        .unwrap();
+        assert_eq!(account.guard, None);
+        let never: ExecAccount = serde_json::from_value(serde_json::json!({
+            "venue": "v", "alias": "acct", "kind": "shared",
+            "guard": {"checked_ms": 5, "last_cancelled": null}
+        }))
+        .unwrap();
+        assert_eq!(never.guard.unwrap().last_cancelled, None);
     }
 }
