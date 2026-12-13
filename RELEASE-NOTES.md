@@ -1,5 +1,37 @@
 # Release notes
 
+## 2.1.0
+
+galata-desk 2.1.0 is a redesign of every room. It needs the same environment as
+2.0.0; some figures need a galata-markets from the same release of
+galata-datawatch, and an older one shows them as unknown rather than wrong.
+
+### Changed
+
+- **The frame.** Six sections down the side, and one footer under each room
+  saying which environment it reads and how old the reading is.
+- **Choosing an environment.** The chooser says what each environment is and
+  what signing in to it allows.
+- **Portfolio.** Four cards at the top; positions grouped by account, in USD
+  equivalent; each position says who made it: you, an algo, or outside the
+  desk.
+- **Markets.** Tiles grouped by asset class, coloured by their 24-hour PnL,
+  each naming the venue its market is on. The chart draws the take profit
+  dashed and the stop loss dotted and names its source and age. Live orders
+  and trade history sit under the chart. The ticket's review says what will
+  be sent, and the ticket says so when galata-exec has stopped.
+- **Algos.** Real and paper algos apart. Each algo's detail has a header, its
+  four checks, its controls including Halt account, and tabs for Now, Past
+  trades, Limits, Params and Changes. An algo whose status is not served
+  reads Unknown.
+- **Risk.** The book against its limits, net delta, by sub-book, and what
+  protects each position.
+- **History.** Fills, orders, funding and transfers, by account, each saying
+  who placed it.
+- **Watcher.** Each level's mark and distance, Add a level, rows for
+  positions near liquidation and for whole-book limits, and Replay last.
+- **Squawk.** Four topic switches, kept per environment.
+
 ## 2.0.0
 
 galata-desk 2.0.0 is the desk of a Galata stack. It no longer connects to a
