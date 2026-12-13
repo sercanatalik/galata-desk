@@ -10,10 +10,10 @@ use galata_desk_core::format as f;
 use galata_desk_core::market::MarketId;
 use galata_desk_core::market::fills::{Fill, FillSide, Fills};
 use galata_desk_core::market::pnl::{MarketPnl, WindowPnl};
+use galata_desk_core::model::{MarginMode, Side};
 use galata_desk_core::model::{OrderRow, PositionRow};
 use galata_desk_core::rust_decimal::Decimal;
-use galata_desk_core::trade::sign::Tpsl;
-use galata_desk_core::venue::{MarginMode, Side};
+use galata_desk_core::trade::rules::Tpsl;
 
 const DASH: &str = "\u{2014}";
 
@@ -320,6 +320,7 @@ mod tests {
 
     fn eth_long() -> PositionRow {
         PositionRow {
+            account: None,
             asset: None,
             market: "ETH".into(),
             dex: String::new(),
@@ -346,6 +347,8 @@ mod tests {
         px: &str,
     ) -> OrderRow {
         OrderRow {
+            client_id: None,
+            account: None,
             placed_ms: 0,
             market: "ETH".into(),
             dex: String::new(),

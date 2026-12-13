@@ -6,31 +6,34 @@
 //! Its checks are `rules::check_order`; the figures it shows come from the
 //! venue (`activeAssetData`, the mid) wherever the venue has them.
 
-use galata_desk_core::market::MarketId;
+use galata_desk_core::market::{MarketId, PERPS_VENUE};
+use galata_desk_core::markets::hand::{self, Answered, HandOrder, Placed};
+use galata_desk_core::markets::{TicketAccount, ticket_accounts};
+use galata_desk_core::model::MarginMode;
 use galata_desk_core::store::QuickSizes;
+use galata_desk_core::trade::Pricing;
 use galata_desk_core::trade::assets::Asset;
 use galata_desk_core::trade::rules::{
     self, CheckedOrder, MARKET_SLIPPAGE_PCT, OrderContext, OrderInput, OrderPrice, Rule, SizeUnit,
 };
-use galata_desk_core::trade::{Answer, NewOrder, Outcome, Pricing, Unavailable};
-use galata_desk_core::venue::{ActiveAsset, MarginMode};
+use std::rc::Rc;
+
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, ElementId, Subscription};
 
-use super::orders::{
-    Acting, Doing, Report, explain, facts, field, message_line, mono, network_badge, note, refused,
-    signer, unsent,
-};
+use super::orders::{Report, facts, field, message_line, mono, note};
 use super::*;
 
-/// Something the ticket asks the venue for when it opens.
+/// Something the ticket asks galata-markets for when it opens. The
+/// headless tests hand it in, and never as failed.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Fetch<T> {
     Loading,
     Got(T),
+    #[cfg_attr(test, allow(dead_code))]
     Failed(String),
 }
 
@@ -44,6 +47,11 @@ impl<T> Fetch<T> {
 }
 
 pub(super) struct Ticket {
+    /// The venue of the market shown: the ticket's venue.
+    venue: String,
+    /// The account chosen in this ticket; until one is, the one remembered
+    /// for the venue, or the first that takes orders by hand.
+    account: Option<String>,
     market: MarketId,
     buy: bool,
     /// At market; otherwise a resting limit order.
@@ -55,10 +63,9 @@ pub(super) struct Ticket {
     price: Entity<InputState>,
     take_profit: Entity<InputState>,
     stop_loss: Entity<InputState>,
-    /// A paper order's strategy: empty is the venue's name (`paper-desk`).
+    /// The order's strategy: empty is the venue's name.
     strategy: Entity<InputState>,
     asset: Fetch<Asset>,
-    active: Fetch<ActiveAsset>,
     mid: Fetch<Decimal>,
     /// Confirmed: the ticket now shows the venue's answer.
     sent: bool,
@@ -81,6 +88,49 @@ impl Ticket {
         }
     }
 }
+
+/// The strategy an opening holding is under until it is moved.
+pub(super) const OPENING: &str = "opening";
+
+/// Words galata-markets keeps for itself: never a strategy's name.
+const RESERVED: [&str; 7] = [
+    "orders",
+    "move",
+    "rename",
+    "openings",
+    "client-ids",
+    "unattributed",
+    OPENING,
+];
+
+/// **Whether `name` may be a strategy's**, as galata-markets checks it, so a
+/// name it would refuse is never sent.
+pub(super) fn strategy_name_ok(name: &str) -> Result<(), &'static str> {
+    let token = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !token {
+        return Err("A strategy's name holds letters, digits, '-' and '_' only, at most 64.");
+    }
+    if RESERVED.contains(&name) {
+        return Err("That word is galata-markets' own, not a strategy's name.");
+    }
+    Ok(())
+}
+
+/// What places an order through galata-markets and reads its outcome.
+pub type Placer =
+    Rc<dyn Fn(HandOrder) -> std::pin::Pin<Box<dyn std::future::Future<Output = Answered>>>>;
+
+/// A venue's accounts as the ticket lists them, and the one it trades from.
+type Listed = (Vec<TicketAccount>, Option<String>);
+
+/// An account as a test reads it off the ticket: alias, why it cannot be
+/// chosen, and whether it is the one traded from.
+#[cfg(test)]
+pub type ListedForTest = (String, Option<String>, bool);
 
 /// One Quick button as the ticket draws it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,11 +178,26 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_ticket(market, buy, true, window, cx);
+        self.start_ticket(PERPS_VENUE.to_string(), market, buy, true, window, cx);
+    }
+
+    /// The same, for a market of `venue`. Markets shows one venue's markets
+    /// today, so only the tests open a ticket on another.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn open_ticket_on(
+        &mut self,
+        venue: &str,
+        market: MarketId,
+        buy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_ticket(venue.to_string(), market, buy, true, window, cx);
     }
 
     fn start_ticket(
         &mut self,
+        venue: String,
         market: MarketId,
         buy: bool,
         focus: bool,
@@ -162,6 +227,8 @@ impl Portfolio {
         let stop_loss = input("", window, cx);
         let strategy = input("", window, cx);
         let ticket = Ticket {
+            venue,
+            account: None,
             market: market.clone(),
             buy,
             at_market: true,
@@ -174,7 +241,6 @@ impl Portfolio {
             stop_loss,
             strategy,
             asset: Fetch::Loading,
-            active: Fetch::Loading,
             mid: Fetch::Loading,
             sent: false,
             _typing: typing,
@@ -192,7 +258,429 @@ impl Portfolio {
             window.focus(&self.actions.focus, cx);
         }
         self.fetch_ticket_facts(market, cx);
+        self.read_exec_accounts(cx);
         cx.notify();
+    }
+
+    /// Read the environment's accounts again: which take orders by hand
+    /// changes with a halt. The headless tests hand them in.
+    fn read_exec_accounts(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
+        if let Some(client) = self.actions.exec_client.clone() {
+            let runtime = Core::get(cx).runtime.clone();
+            self.actions.exec_read = Some(cx.spawn(async move |this, cx| {
+                let read = runtime
+                    .spawn(async move {
+                        let accounts = client.exec_accounts().await?;
+                        // Whose each strategy is: an algo's is never offered
+                        // or placed under. Not read is not "none": the
+                        // execution service still refuses an algo's.
+                        let held = client
+                            .algos()
+                            .await
+                            .map(|algos| {
+                                algos
+                                    .into_iter()
+                                    .map(|a| (a.strategy, a.name))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let mut strategies = std::collections::HashMap::new();
+                        for account in accounts.iter().filter(|a| a.takes_hand_orders().is_ok()) {
+                            if let Ok(names) =
+                                client.strategy_names(&account.venue, &account.alias).await
+                            {
+                                strategies
+                                    .insert((account.venue.clone(), account.alias.clone()), names);
+                            }
+                        }
+                        Ok::<_, galata_desk_core::markets::MarketsError>((
+                            accounts, held, strategies,
+                        ))
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.actions.exec = Some(match read {
+                        Ok(Ok((accounts, held, strategies))) => {
+                            this.actions.algo_strategies = held;
+                            this.actions.account_strategies = strategies;
+                            Ok(accounts)
+                        }
+                        Ok(Err(e)) => Err(e.to_string().trim_end_matches('.').to_string()),
+                        Err(_) => Err("the read was interrupted".into()),
+                    });
+                    cx.notify();
+                });
+            }));
+        }
+        #[cfg(test)]
+        let _ = (&self.actions.exec_client, &self.actions.exec_read, &cx);
+    }
+
+    /// The accounts the ticket lists on its venue and the one it trades
+    /// from, once they are read.
+    fn ticket_accounts(&self, t: &Ticket, cx: &App) -> Option<Result<Listed, String>> {
+        let read = self.actions.exec.as_ref()?;
+        Some(read.clone().map(|all| {
+            let remembered = t
+                .account
+                .clone()
+                .or_else(|| Core::get(cx).store.ticket_account(&t.venue));
+            ticket_accounts(&all, &t.venue, remembered.as_deref())
+        }))
+    }
+
+    /// Why the ticket cannot send for want of an account, and whether that
+    /// is a problem rather than something still loading. `None` where it
+    /// has one, or where this portfolio's orders do not go through
+    /// galata-markets.
+    fn ticket_account_problem(&self, t: &Ticket, cx: &App) -> Option<(String, bool)> {
+        if self.actions.not_answering {
+            return Some(("The environment is not answering.".into(), true));
+        }
+        match self.ticket_accounts(t, cx) {
+            None => Some(("Reading the accounts\u{2026}".into(), false)),
+            Some(Err(why)) => Some((format!("The accounts could not be read: {why}."), true)),
+            Some(Ok((listed, None))) => {
+                // The account the ticket would have traded from, where it
+                // is the one that cannot be: the one remembered, or the
+                // venue's only one.
+                let remembered = t
+                    .account
+                    .clone()
+                    .or_else(|| Core::get(cx).store.ticket_account(&t.venue));
+                let refused = listed
+                    .iter()
+                    .find(|a| Some(&a.alias) == remembered.as_ref())
+                    .or_else(|| listed.first().filter(|_| listed.len() == 1))
+                    .and_then(|a| Some((a.alias.as_str(), a.reason?)));
+                Some((
+                    match refused {
+                        Some((alias, why)) => {
+                            format!("{}/{alias} cannot be traded from: {why}", t.venue)
+                        }
+                        None => format!(
+                            "No account on {} takes this login\u{2019}s orders by hand.",
+                            t.venue
+                        ),
+                    },
+                    true,
+                ))
+            }
+            Some(Ok((_, Some(_)))) => None,
+        }
+    }
+
+    /// The account the ticket trades from, once the accounts are read and
+    /// one takes orders by hand.
+    fn ticket_account(&self, t: &Ticket, cx: &App) -> Option<String> {
+        self.ticket_accounts(t, cx)?.ok()?.1
+    }
+
+    /// This login's limits on the account the ticket trades from.
+    fn ticket_limits(
+        &self,
+        t: &Ticket,
+        cx: &App,
+    ) -> Option<galata_desk_core::markets::OrderLimits> {
+        let alias = self.ticket_account(t, cx)?;
+        self.actions
+            .exec
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|a| a.venue == t.venue && a.alias == alias)?
+            .limits
+            .clone()
+    }
+
+    /// The limits as the ticket shows them: the largest order, the largest
+    /// holding in one instrument, and how far through the mid a price may
+    /// be. A figure not stated is said to be.
+    fn ticket_limit_words(&self, t: &Ticket, cx: &App) -> Option<[String; 3]> {
+        let limits = self.ticket_limits(t, cx)?;
+        let usd = |text: &Option<String>| {
+            text.as_deref()
+                .and_then(|text| text.parse::<Decimal>().ok())
+                .map_or("not stated".to_string(), f::usd)
+        };
+        Some([
+            usd(&limits.order_usd),
+            usd(&limits.instrument_usd),
+            limits
+                .price_band_pct
+                .as_deref()
+                .and_then(|text| text.parse::<Decimal>().ok())
+                .map_or("not stated".to_string(), |band| {
+                    format!("{}% through the mid", band.normalize())
+                }),
+        ])
+    }
+
+    /// The strategies offered for an order through galata-markets: those
+    /// this desk placed under since it started, latest first, then the
+    /// chosen account's as galata-markets lists them; never one an algo
+    /// holds.
+    /// The strategies the ticket offers: those this desk has just used, then
+    /// every one the account has (`strategy-desk-view`).
+    pub fn offered_strategies(&self) -> Vec<String> {
+        let mut offered = self.actions.used_strategies.clone();
+        if let Some(t) = &self.actions.ticket {
+            let alias = t.account.clone().or_else(|| {
+                let all = self.actions.exec.as_ref()?.as_ref().ok()?;
+                ticket_accounts(all, &t.venue, None).1
+            });
+            if let Some(names) = alias.and_then(|alias| {
+                self.actions
+                    .account_strategies
+                    .get(&(t.venue.clone(), alias))
+            }) {
+                for name in names {
+                    if !offered.contains(name) {
+                        offered.push(name.clone());
+                    }
+                }
+            }
+        }
+        offered.retain(|name| self.algo_holding(name).is_none() && name != OPENING);
+        offered
+    }
+
+    /// The algo that holds the strategy `name`, if one does.
+    fn algo_holding(&self, name: &str) -> Option<&str> {
+        self.actions
+            .algo_strategies
+            .iter()
+            .find(|(strategy, _)| strategy == name)
+            .map(|(_, algo)| algo.as_str())
+    }
+
+    /// Why the ticket cannot place at all, whatever it holds: nothing
+    /// reaches a galata-markets (a screenshot run's ticket).
+    fn ticket_unavailable(&self) -> Option<&'static str> {
+        (self.actions.placer.is_none() && self.actions.exec_client.is_none())
+            .then_some("This view cannot place orders")
+    }
+
+    /// What places the ticket's order through galata-markets.
+    fn the_placer(&self, cx: &App) -> Option<Placer> {
+        self.actions.placer.clone().or_else(|| {
+            let client = self.actions.exec_client.clone()?;
+            let runtime = Core::get(cx).runtime.clone();
+            Some(Rc::new(move |order: HandOrder| {
+                let client = client.clone();
+                let placing =
+                    runtime.spawn(async move { hand::place(&client, &order, &hand::WAITS).await });
+                Box::pin(async move {
+                    placing.await.unwrap_or(Answered {
+                        placed: Placed::Unknown("the request was interrupted".into()),
+                        repeat: false,
+                    })
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = Answered>>>
+            }) as Placer)
+        })
+    }
+
+    /// The user confirmed a ticket of an environment: one request to its
+    /// galata-markets for the chosen account, under an id of the desk's own.
+    fn confirm_through(
+        &mut self,
+        mut t: Box<Ticket>,
+        order: CheckedOrder,
+        pricing: Pricing,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(alias), Some(placer)) = (self.ticket_account(&t, cx), self.the_placer(cx)) else {
+            self.actions.ticket = Some(t);
+            return;
+        };
+        let typed = t.strategy.read(cx).value().trim().to_string();
+        let price = match pricing {
+            Pricing::Market { worst } => worst,
+            Pricing::Limit { price } => price,
+        };
+        let sending = HandOrder {
+            venue: t.venue.clone(),
+            alias: alias.clone(),
+            order: galata_desk_core::markets::exec::NewOrder {
+                client_order_id: galata_desk_core::trade::ClientId::fresh().hex(),
+                ticker: t.market.ticker().to_string(),
+                dex: Some(t.market.dex().to_string()).filter(|dex| !dex.is_empty()),
+                side: Some(if t.buy { "buy" } else { "sell" }.to_string()),
+                size: Some(rules::wire(order.size)),
+                // A market order is sent at its worst price, to fill at once
+                // or not at all.
+                price: Some(rules::wire(price)),
+                time_in_force: Some(if t.at_market { "ioc" } else { "gtc" }.to_string()),
+                reduce_only: t.reduce_only,
+                strategy: (!typed.is_empty()).then(|| typed.clone()),
+                // Carried by the order, in force once it fills.
+                take_profit: order.take_profit.map(rules::wire),
+                stop_loss: order.stop_loss.map(rules::wire),
+                ..Default::default()
+            },
+        };
+        if !typed.is_empty() {
+            self.actions.used_strategies.retain(|s| s != &typed);
+            self.actions.used_strategies.insert(0, typed);
+        }
+        // The account an order was last sent from is the one the venue's
+        // next ticket starts on.
+        let _ = Core::get(cx)
+            .store
+            .remember_ticket_account(&t.venue, &alias);
+        let what = OrderSummary {
+            buy: t.buy,
+            label: t.label(),
+            ticker: t.market.ticker().to_string(),
+            size: order.size,
+            price: order.price,
+            at_market: t.at_market,
+        };
+        t.sent = true;
+        self.actions.ticket = Some(t);
+        self.send_for(placer(sending), cx, move |answered| {
+            report_placed(&what, answered)
+        });
+    }
+
+    /// Read what a ticket of an environment needs from its galata-markets:
+    /// the market's size step and its mid. The headless tests hand them in.
+    fn fetch_through_facts(&mut self, market: MarketId, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
+        if let (Some(client), Some(venue)) = (
+            self.actions.exec_client.clone(),
+            self.actions.ticket.as_ref().map(|t| t.venue.clone()),
+        ) {
+            let runtime = Core::get(cx).runtime.clone();
+            self.actions.ticket_pricing = Some(cx.spawn(async move |this, cx| {
+                let (at, ticker) = (venue.clone(), market.ticker().to_string());
+                let read = runtime
+                    .spawn(async move {
+                        let said = |e: galata_desk_core::markets::MarketsError| {
+                            e.to_string().trim_end_matches('.').to_string()
+                        };
+                        let asset = client
+                            .instruments(&at)
+                            .await
+                            .map(|listed| hand::asset(&listed, &ticker))
+                            .map_err(said);
+                        let mid = hand::mid(&client, &at, &ticker)
+                            .await
+                            .map_err(|why| why.trim_end_matches('.').to_string());
+                        (asset, mid)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(t) = this
+                        .actions
+                        .ticket
+                        .as_mut()
+                        .filter(|t| t.market == market && t.venue == venue)
+                    else {
+                        return;
+                    };
+                    let (asset, mid) = read.unwrap_or_else(|_| {
+                        let why = || "the read was interrupted".to_string();
+                        (Err(why()), Err(why()))
+                    });
+                    t.asset = match asset {
+                        Ok(Some(asset)) => Fetch::Got(asset),
+                        Ok(None) => Fetch::Failed(
+                            "galata-markets states no size step for this market".into(),
+                        ),
+                        Err(why) => Fetch::Failed(why),
+                    };
+                    t.mid = match mid {
+                        Ok(Some(mid)) => Fetch::Got(mid),
+                        Ok(None) => {
+                            Fetch::Failed("galata-markets states no price for this market".into())
+                        }
+                        Err(why) => Fetch::Failed(why),
+                    };
+                    cx.notify();
+                });
+            }));
+        }
+        #[cfg(test)]
+        let _ = (&market, &cx);
+    }
+
+    /// Trade the ticket's venue from `alias`, and start from it next time.
+    fn choose_account(&mut self, alias: String, cx: &mut Context<Self>) {
+        let Some(t) = self.ticket_mut() else {
+            return;
+        };
+        let venue = t.venue.clone();
+        t.account = Some(alias.clone());
+        let _ = Core::get(cx).store.remember_ticket_account(&venue, &alias);
+        cx.notify();
+    }
+
+    /// The ticket's account list: each account of the venue, the one traded
+    /// from marked, and one that cannot be chosen with its reason.
+    fn ticket_account_rows(&self, t: &Ticket, cx: &mut Context<Self>) -> AnyElement {
+        let caption = div()
+            .text_size(px(11.5))
+            .text_color(Palette::muted())
+            .child(format!("Account on {}", t.venue));
+        let rows = v_flex().gap(px(6.)).child(caption);
+        let (listed, start) = match self.ticket_accounts(t, cx) {
+            Some(Ok(read)) => read,
+            _ => {
+                let (text, problem) = self.ticket_account_problem(t, cx).unwrap_or_default();
+                return rows
+                    .child(message_line("ticket-accounts-unread", text, problem))
+                    .into_any_element();
+            }
+        };
+        let mut choosable = h_flex().gap_1().flex_wrap();
+        let mut refused = Vec::new();
+        for (ix, account) in listed.iter().enumerate() {
+            match account.reason {
+                None => {
+                    let alias = account.alias.clone();
+                    let button = Button::new(("ticket-account", ix))
+                        .small()
+                        .label(account.alias.clone());
+                    let button = if start.as_deref() == Some(account.alias.as_str()) {
+                        button.primary()
+                    } else {
+                        button.ghost()
+                    };
+                    choosable = choosable.child(button.disabled(t.sent).on_click(
+                        cx.listener(move |this, _, _, cx| this.choose_account(alias.clone(), cx)),
+                    ));
+                }
+                Some(reason) => {
+                    let says = format!("{}: {reason}", account.alias);
+                    refused.push(
+                        div()
+                            .id(SharedString::from(format!("ticket-account-refused-{ix}")))
+                            .aria_label(says.clone())
+                            .text_size(px(12.))
+                            .text_color(Palette::muted())
+                            .child(says)
+                            .test_support(),
+                    )
+                }
+            }
+        }
+        let rows = rows.child(choosable).children(refused);
+        match self.ticket_account_problem(t, cx) {
+            Some((text, _)) => rows.child(
+                div()
+                    .id("ticket-no-account")
+                    .aria_label(text.clone())
+                    .text_size(px(12.5))
+                    .text_color(Palette::amber_text())
+                    .child(text)
+                    .test_support(),
+            ),
+            None => rows,
+        }
+        .into_any_element()
     }
 
     /// Buy or Sell pressed on `market`: a docked ticket is filled and
@@ -253,7 +741,7 @@ impl Portfolio {
             Some(t) if t.market == market && !t.sent => {}
             other => {
                 let buy = other.as_ref().is_none_or(|t| t.buy);
-                self.start_ticket(market, buy, false, window, cx);
+                self.start_ticket(PERPS_VENUE.to_string(), market, buy, false, window, cx);
             }
         }
     }
@@ -357,7 +845,7 @@ impl Portfolio {
     /// Place the order the ticket shows. The ticket's button is the
     /// confirmation: it is enabled only while the form checks out.
     fn place_ticket(&mut self, cx: &mut Context<Self>) {
-        if !self.can_act() {
+        if self.ticket_unavailable().is_some() || !self.can_act() {
             return;
         }
         if let Some(t) = self.actions.ticket.take() {
@@ -365,61 +853,10 @@ impl Portfolio {
         }
     }
 
-    /// Ask the venue what the ticket needs: the market's number and size
-    /// step, what the account can trade in it, and its mid.
+    /// Ask galata-markets what the ticket needs: the market's size step and
+    /// its mid.
     fn fetch_ticket_facts(&mut self, market: MarketId, cx: &mut Context<Self>) {
-        let trading = self.actions.trading.clone();
-        self.actions.ticket_pricing = Some(cx.spawn(async move |this, cx| {
-            fn still<'a>(this: &'a mut Portfolio, market: &MarketId) -> Option<&'a mut Ticket> {
-                match &mut this.actions.ticket {
-                    Some(t) if &t.market == market => Some(t),
-                    _ => None,
-                }
-            }
-            let asset = trading
-                .market(market.dex().to_string(), market.coin().to_string())
-                .await;
-            let asset = match asset {
-                Ok(Some(asset)) => Fetch::Got(asset),
-                Ok(None) => Fetch::Failed("Hyperliquid does not list this market".into()),
-                Err(why) => Fetch::Failed(why),
-            };
-            if this
-                .update(cx, |this, cx| {
-                    if let Some(t) = still(this, &market) {
-                        t.asset = asset;
-                        cx.notify();
-                    }
-                })
-                .is_err()
-            {
-                return;
-            }
-            let active = match trading.active_asset(market.coin().to_string()).await {
-                Ok(active) => Fetch::Got(active),
-                Err(why) => Fetch::Failed(why),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(t) = still(this, &market) {
-                    t.active = active;
-                    cx.notify();
-                }
-            });
-            let mid = match trading
-                .mid(market.dex().to_string(), market.ticker().to_string())
-                .await
-            {
-                Ok(Some(mid)) => Fetch::Got(mid),
-                Ok(None) => Fetch::Failed("Hyperliquid lists no price for this market".into()),
-                Err(why) => Fetch::Failed(why),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(t) = still(this, &market) {
-                    t.mid = mid;
-                    cx.notify();
-                }
-            });
-        }));
+        self.fetch_through_facts(market, cx);
     }
 
     fn retry_ticket(&mut self, cx: &mut Context<Self>) {
@@ -427,7 +864,6 @@ impl Portfolio {
             return;
         };
         t.asset = Fetch::Loading;
-        t.active = Fetch::Loading;
         t.mid = Fetch::Loading;
         let market = t.market.clone();
         self.fetch_ticket_facts(market, cx);
@@ -448,20 +884,77 @@ impl Portfolio {
         }
     }
 
-    /// The account's position in the ticket's market, signed; zero for none.
-    fn ticket_position(&self, market: &MarketId) -> Decimal {
-        self.holdings()
-            .and_then(|h| {
-                h.positions
-                    .iter()
-                    .find(|p| p.dex == market.dex() && p.market == market.ticker())
-            })
-            .map(|p| p.size)
-            .unwrap_or_default()
+    /// The position held in the ticket's market, in the account the ticket
+    /// trades from.
+    fn ticket_held(&self, t: &Ticket, cx: &App) -> Option<&PositionRow> {
+        let account = self.ticket_account(t, cx)?;
+        self.holdings()?.positions.iter().find(|p| {
+            p.dex == t.market.dex()
+                && p.market == t.market.ticker()
+                && !p.size.is_zero()
+                && p.account
+                    .as_ref()
+                    .is_some_and(|held| held.venue == t.venue && held.alias == account)
+        })
+    }
+
+    /// The position in the ticket's market, signed; zero for none.
+    fn ticket_position(&self, t: &Ticket, cx: &App) -> Decimal {
+        self.ticket_held(t, cx).map_or(Decimal::ZERO, |p| p.size)
+    }
+
+    /// The largest order this login may send from the ticket's account, in
+    /// US dollars: what the share buttons are shares of. `None` where the
+    /// limit is not stated.
+    fn ticket_order_limit(&self, t: &Ticket, cx: &App) -> Option<Decimal> {
+        self.ticket_limits(t, cx)?
+            .order_usd?
+            .parse::<Decimal>()
+            .ok()
+            .filter(|limit| limit.is_sign_positive() && !limit.is_zero())
+    }
+
+    /// The order's price as the ticket stands: the worst price at market,
+    /// the limit price once it is a price, and the mid until then.
+    fn ticket_price(&self, t: &Ticket, cx: &App) -> Option<Decimal> {
+        if t.at_market {
+            return match (&t.mid, t.asset.got()) {
+                (Fetch::Got(mid), Some(asset)) => {
+                    Some(rules::slippage(*mid, t.buy, asset, MARKET_SLIPPAGE_PCT))
+                }
+                _ => None,
+            };
+        }
+        t.price
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<Decimal>()
+            .ok()
+            .filter(|p| p.is_sign_positive() && !p.is_zero())
+            .or_else(|| t.mid.got().copied())
     }
 
     /// Check the ticket's form as it stands.
     pub(super) fn ticket_check(&self, t: &Ticket, cx: &App) -> TicketCheck {
+        if let Some(problem) = self.ticket_account_problem(t, cx) {
+            return Err(problem);
+        }
+        // The order is held to this login's limits, below.
+        let typed = t.strategy.read(cx).value().trim().to_string();
+        if !typed.is_empty() {
+            if let Err(why) = strategy_name_ok(&typed) {
+                return Err((why.into(), true));
+            }
+            if let Some(algo) = self.algo_holding(&typed) {
+                return Err((
+                    format!(
+                        "The strategy {typed} is the algo {algo}\u{2019}s: an order by hand cannot be placed under it."
+                    ),
+                    true,
+                ));
+            }
+        }
         let Some(asset) = t.asset.got().copied() else {
             return Err(match &t.asset {
                 Fetch::Failed(why) => (format!("The market could not be read: {why}."), true),
@@ -480,12 +973,6 @@ impl Portfolio {
             }
             (_, false) => None,
         };
-        if let Fetch::Failed(why) = &t.active {
-            return Err((
-                format!("What this account can trade could not be read: {why}."),
-                true,
-            ));
-        }
         let size = t.size.read(cx).value().to_string();
         let price = t.price.read(cx).value().to_string();
         let tp = t.take_profit.read(cx).value().to_string();
@@ -504,15 +991,27 @@ impl Portfolio {
         };
         let ctx = OrderContext {
             asset,
-            position: self.ticket_position(&t.market),
-            max_size: t.active.got().map(|a| a.max_size(t.buy)),
+            position: self.ticket_position(t, cx),
+            max_size: None,
         };
         let checked = rules::check_order(&input, &ctx).map_err(|rule| {
             let unchanged = matches!(rule, Rule::SizeNotNumber) && size.trim().is_empty();
             (rule.to_string(), !unchanged)
         })?;
-        if t.active == Fetch::Loading {
-            return Err(("Reading what this account can trade\u{2026}".into(), false));
+        // This login's limits on the account, said before anything is sent.
+        if let Some(limits) = self.ticket_limits(t, cx) {
+            let signed = if t.buy { checked.size } else { -checked.size };
+            let held = hand::Held {
+                buy: t.buy,
+                value: checked.value(),
+                holding_after: ctx.position + signed,
+                price: checked.price,
+                mid: t.mid.got().copied(),
+                market_pct: t.at_market.then(|| Decimal::from(MARKET_SLIPPAGE_PCT)),
+            };
+            if let Some(named) = hand::broken(&limits, &held) {
+                return Err((named, true));
+            }
         }
         let pricing = match worst {
             Some(worst) => Pricing::Market { worst },
@@ -524,35 +1023,15 @@ impl Portfolio {
     }
 
     /// The Quick buttons for the saved quick sizes, and, while any of them is
-    /// more than can be traded on this side, the most that can (in whole
-    /// dollars). Until the venue says what the account can trade, every
-    /// button is usable and the order's own checks are the guard.
+    /// more than this login's order limit, that limit (in whole dollars).
+    /// Until the limit is read, every button is usable and the order's own
+    /// checks are the guard.
     pub(super) fn ticket_quick(&self, t: &Ticket, cx: &App) -> (Vec<QuickButton>, Option<u64>) {
         let size = t.size.read(cx).value().trim().to_string();
         let typed = (t.unit == SizeUnit::Usd)
             .then(|| size.parse::<Decimal>().ok())
             .flatten();
-        let most = t.active.got().map(|active| {
-            // The order's price: the worst price at market, the limit price
-            // once it is a price, and the mark until then.
-            let price = if t.at_market {
-                match (&t.mid, t.asset.got()) {
-                    (Fetch::Got(mid), Some(asset)) => {
-                        Some(rules::slippage(*mid, t.buy, asset, MARKET_SLIPPAGE_PCT))
-                    }
-                    _ => None,
-                }
-            } else {
-                t.price
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .parse::<Decimal>()
-                    .ok()
-                    .filter(|p| p.is_sign_positive() && !p.is_zero())
-            };
-            active.max_size(t.buy) * price.unwrap_or(active.mark_px)
-        });
+        let most = self.ticket_order_limit(t, cx);
         let buttons: Vec<QuickButton> = Core::get(cx)
             .quick_sizes
             .amounts()
@@ -582,25 +1061,24 @@ impl Portfolio {
         cx.notify();
     }
 
-    /// Fill in a share of the largest size the venue allows on this side.
+    /// Fill in a share of this login's order limit: in US dollars, or in
+    /// the coin at the order's price, rounded down to the size step.
     fn pick_ticket_share(&mut self, pct: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.ticket_mut() else {
+        let Some(t) = self.actions.ticket.as_deref().filter(|t| !t.sent) else {
             return;
         };
-        let (Some(asset), Some(active)) = (t.asset.got().copied(), t.active.got()) else {
+        let (Some(limit), Some(asset)) = (self.ticket_order_limit(t, cx), t.asset.got().copied())
+        else {
             return;
         };
-        let coin = rules::share_of(active.max_size(t.buy), pct, &asset);
+        let usd = (limit * Decimal::from(pct) / Decimal::from(100)).floor();
         let text = match t.unit {
-            SizeUnit::Coin => rules::wire(coin),
-            SizeUnit::Usd => {
-                let price = match (&t.mid, t.at_market) {
-                    (Fetch::Got(mid), _) => *mid,
-                    _ => active.mark_px,
+            SizeUnit::Usd => rules::wire(usd),
+            SizeUnit::Coin => {
+                let Some(price) = self.ticket_price(t, cx) else {
+                    return;
                 };
-                // Whole dollars, down, so the coin size it makes stays within
-                // the share.
-                rules::wire((coin * price).floor())
+                rules::wire(rules::share_of(usd / price, 100, &asset))
             }
         };
         let size = t.size.clone();
@@ -622,154 +1100,21 @@ impl Portfolio {
     }
 
     /// The user confirmed the ticket: send what it shows.
-    pub(super) fn confirm_ticket(&mut self, mut t: Box<Ticket>, cx: &mut Context<Self>) {
+    pub(super) fn confirm_ticket(&mut self, t: Box<Ticket>, cx: &mut Context<Self>) {
         let checked = self.ticket_check(&t, cx);
-        let (Ok((order, pricing)), Some(asset)) = (checked, t.asset.got().copied()) else {
+        let (Ok((order, pricing)), Some(_)) = (checked, t.asset.got()) else {
             // The button is disabled while the form is not valid.
             self.actions.ticket = Some(t);
             return;
         };
-        // A real order's strategy must be one galata-markets would store:
-        // said before anything is sent.
-        if self.paper.is_none() && self.linked_account().is_some() {
-            let typed = t.strategy.read(cx).value().trim().to_string();
-            if !typed.is_empty()
-                && let Err(why) = super::strategies::strategy_name_ok(&typed)
-            {
-                self.actions.report = Some(Report {
-                    text: why.into(),
-                    more: None,
-                    problem: true,
-                });
-                self.actions.ticket = Some(t);
-                cx.notify();
-                return;
-            }
-        }
-        let new_order = NewOrder {
-            asset,
-            buy: t.buy,
-            size: order.size,
-            pricing,
-            reduce_only: t.reduce_only,
-            take_profit: order.take_profit,
-            stop_loss: order.stop_loss,
-            client_id: galata_desk_core::trade::ClientId::fresh(),
-        };
-        // A paper order carries its strategy (`paper-desk`); the account
-        // remembers it to offer again.
-        if let Some(paper) = &mut self.paper {
-            let typed = t.strategy.read(cx).value().trim().to_string();
-            paper.trader.set_strategy(Some(typed.clone()));
-            if !typed.is_empty() {
-                paper.used.retain(|s| s != &typed);
-                paper.used.insert(0, typed);
-            }
-        }
-        // A real order's strategy is stored under its client id first, then
-        // the order is sent whatever came of that (`order-actions`).
-        let store = self.store_for(&new_order, &t, cx);
-        self.ticket_store = store.as_ref().map(|(stored, _)| stored.clone());
-        let trading = self.actions.trading.clone();
-        let reply: std::pin::Pin<Box<dyn std::future::Future<Output = _>>> = match store {
-            Some((stored, storing)) => Box::pin(async move {
-                let outcome = storing.await;
-                *stored.outcome.borrow_mut() = Some(outcome);
-                trading.place(new_order).await
-            }),
-            None => trading.place(new_order),
-        };
-        let what = OrderSummary {
-            buy: t.buy,
-            label: t.label(),
-            ticker: t.market.ticker().to_string(),
-            size: order.size,
-            price: order.price,
-            at_market: t.at_market,
-        };
-        t.sent = true;
-        self.actions.ticket = Some(t);
-        self.send_for(
-            Vec::new(),
-            vec![asset.number],
-            Doing::Placing,
-            reply,
-            cx,
-            move |answer| report_order(&what, answer),
-        );
-    }
-
-    /// The galata account the connected wallet is linked to, for a real
-    /// order's strategy (`strategy-account-link`).
-    pub fn linked_account(&self) -> Option<galata_desk_core::store::GalataAccount> {
-        self.real.as_ref()?.linked.clone()
-    }
-
-    fn the_storer(&self, cx: &App) -> Option<super::strategies::Storer> {
-        let real = self.real.as_ref()?;
-        real.storer.clone().or_else(|| {
-            real.client
-                .clone()
-                .map(|c| super::strategies::storer(c, Core::get(cx).runtime.clone()))
-        })
-    }
-
-    /// What a real order's strategy is stored as before it is sent, and the
-    /// storing: `None` for a paper order, an unlinked wallet, or the venue's
-    /// name.
-    #[allow(clippy::type_complexity)]
-    fn store_for(
-        &self,
-        order: &NewOrder,
-        t: &Ticket,
-        cx: &App,
-    ) -> Option<(
-        Stored,
-        std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>,
-    )> {
-        if self.paper.is_some() {
-            return None;
-        }
-        let account = self.linked_account()?;
-        let typed = t.strategy.read(cx).value().trim().to_string();
-        if typed.is_empty() {
-            return None;
-        }
-        let storer = self.the_storer(cx)?;
-        let stored = Stored {
-            account: account.clone(),
-            client_id: order.client_id.hex(),
-            strategy: typed.clone(),
-            outcome: Default::default(),
-        };
-        let storing = storer(account, stored.client_id.clone(), typed);
-        Some((stored, storing))
-    }
-
-    /// Store the last real order's strategy again, after it failed.
-    pub fn store_strategy_again(&mut self, cx: &mut Context<Self>) {
-        let (Some(stored), Some(storer)) = (self.ticket_store.clone(), self.the_storer(cx)) else {
-            return;
-        };
-        *stored.outcome.borrow_mut() = None;
-        let storing = storer(
-            stored.account.clone(),
-            stored.client_id.clone(),
-            stored.strategy.clone(),
-        );
-        cx.notify();
-        self.drill_store_task = Some(cx.spawn(async move |this, cx| {
-            let outcome = storing.await;
-            *stored.outcome.borrow_mut() = Some(outcome);
-            let _ = this.update(cx, |_, cx| cx.notify());
-        }));
+        self.confirm_through(t, order, pricing, cx);
     }
 
     /// The ticket, over the screen.
     /// The ticket over the screen, unless a panel holds it or a
     /// confirmation is showing.
     pub(super) fn ticket_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.actions.ticket_docked || self.actions.dialog.is_some() {
+        if self.actions.ticket_docked {
             return None;
         }
         let t = self.actions.ticket.as_ref()?;
@@ -805,11 +1150,23 @@ impl Portfolio {
 
     /// The ticket's title, form and buttons, wherever it is drawn.
     fn ticket_parts(&self, t: &Ticket, cx: &mut Context<Self>) -> (String, AnyElement, AnyElement) {
-        let network = Core::get(cx).network;
         let ticker = t.market.ticker().to_string();
         let checked = self.ticket_check(t, cx);
-        let unavailable = self.actions.availability.as_ref().err().cloned();
-        let position = self.ticket_position(&t.market);
+        let unavailable = self.ticket_unavailable();
+        let position = self.ticket_position(t, cx);
+        // Leverage is shown only where a position is held: the account's
+        // position row states it. With none held, galata-markets states none.
+        let leverage = self.ticket_held(t, cx).map(|p| {
+            format!(
+                "{}x {}",
+                p.leverage,
+                match p.mode {
+                    MarginMode::Cross => "Cross",
+                    MarginMode::Isolated => "Isolated",
+                }
+            )
+        });
+        let order_limit = self.ticket_order_limit(t, cx);
         let side_button =
             |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
                 let buy = id == "ticket-buy";
@@ -862,71 +1219,24 @@ impl Portfolio {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_ticket(cx, |t| t.unit = unit)))
         };
 
-        let leverage = match &t.active {
-            Fetch::Got(a) => format!(
-                "{}x {}",
-                a.leverage.value,
-                match a.leverage.mode {
-                    MarginMode::Cross => "Cross",
-                    MarginMode::Isolated => "Isolated",
-                }
-            ),
-            Fetch::Loading => "\u{2026}".into(),
-            Fetch::Failed(_) => "\u{2014}".into(),
-        };
-        let available = match &t.active {
-            Fetch::Got(a) => format!("{} USDC", f::amount(a.available(t.buy).round_dp(2))),
-            Fetch::Loading => "\u{2026}".into(),
-            Fetch::Failed(_) => "\u{2014}".into(),
-        };
         let position_text = if position.is_zero() {
             "None".to_string()
         } else {
             f::size(position, &ticker)
         };
 
-        let (order_value, margin, fee, coin_size) = match &checked {
-            Ok((order, _)) => {
-                let value = order.value();
-                let lev = t
-                    .active
-                    .got()
-                    .map(|a| Decimal::from(a.leverage.value.max(1)))
-                    .unwrap_or(Decimal::ONE);
-                let rate = self.overview().map(|o| {
-                    if t.at_market {
-                        o.fees.user_cross_rate
-                    } else {
-                        o.fees.user_add_rate
-                    }
-                });
-                (
-                    f::usd(value),
-                    if t.reduce_only {
-                        "\u{2014}".to_string()
-                    } else {
-                        f::usd(value / lev)
-                    },
-                    rate.map(|r| f::usd(value * r))
-                        .unwrap_or_else(|| "\u{2014}".into()),
-                    Some(order.size),
-                )
-            }
-            Err(_) => (
-                "\u{2014}".into(),
-                "\u{2014}".into(),
-                "\u{2014}".into(),
-                None,
-            ),
+        let (order_value, coin_size) = match &checked {
+            Ok((order, _)) => (f::usd(order.value()), Some(order.size)),
+            Err(_) => ("\u{2014}".into(), None),
         };
 
         let (quick, most) = self.ticket_quick(t, cx);
         let verb = if t.buy { "Buy" } else { "Sell" };
         let (message, problem) = match (&unavailable, &checked) {
-            (Some(why), _) => (explain(why, Acting::Placing).0, true),
+            (Some(why), _) => ((*why).to_string(), true),
             (None, Ok((order, pricing))) => (
                 format!(
-                    "Sends: {verb} {} {ticker} {}{}{} on {}.",
+                    "Sends: {verb} {} {ticker} {}{}{}.",
                     rules::wire(order.size),
                     match pricing {
                         Pricing::Market { worst } =>
@@ -945,7 +1255,6 @@ impl Portfolio {
                         (None, Some(sl)) => format!(", with a stop-loss at {}", rules::wire(sl)),
                         (None, None) => String::new(),
                     },
-                    network.label()
                 ),
                 false,
             ),
@@ -993,11 +1302,43 @@ impl Portfolio {
                     .child(mode_button("ticket-market", "Market", t.at_market, cx))
                     .child(mode_button("ticket-limit", "Limit", !t.at_market, cx)),
             )
-            .child(facts(vec![
-                ("Available", mono(available)),
-                ("Position", mono(position_text)),
-                ("Leverage", mono(leverage)),
-            ]));
+            .child(self.ticket_account_rows(t, cx))
+            .children(self.ticket_limit_words(t, cx).map(|[order, holding, band]| {
+                let says = format!(
+                    "This login\u{2019}s limits: order {order}, holding in one instrument {holding}, price {band}"
+                );
+                div()
+                    .id("ticket-limits")
+                    .aria_label(says)
+                    .child(facts(vec![
+                        ("Order limit", mono(order)),
+                        ("Holding limit", mono(holding)),
+                        ("Price band", mono(band)),
+                    ]))
+                    .test_support()
+            }))
+            .child({
+                // Available margin is not stated by galata-markets: the
+                // order is held to this login's limits instead.
+                let mut rows = vec![("Position", mono(position_text))];
+                if let Some(leverage) = leverage {
+                    rows.push((
+                        "Leverage",
+                        div()
+                            .id("ticket-leverage")
+                            .aria_label(leverage.clone())
+                            .child(mono(leverage))
+                            .test_support()
+                            .into_any_element(),
+                    ));
+                }
+                let names = rows.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+                div()
+                    .id("ticket-account-facts")
+                    .aria_label(names.join(", "))
+                    .child(facts(rows))
+                    .test_support()
+            });
         if t.at_market {
             let worst = match (&t.mid, t.asset.got()) {
                 (Fetch::Got(mid), Some(asset)) => format!(
@@ -1064,7 +1405,7 @@ impl Portfolio {
                         ))
                     }))
                     .child(div().w(px(1.)).h(px(18.)).mx_1().bg(Palette::line()))
-                    .child(small_caption("Of max"))
+                    .child(small_caption("Of limit"))
                     .children([25u32, 50, 75, 100].map(|pct| {
                         Button::new(ElementId::NamedInteger(
                             "ticket-share".into(),
@@ -1073,12 +1414,31 @@ impl Portfolio {
                         .small()
                         .outline()
                         .label(format!("{pct}%"))
-                        .disabled(t.active.got().is_none() || t.asset.got().is_none())
+                        .disabled(order_limit.is_none() || t.asset.got().is_none() || t.sent)
                         .on_click(cx.listener(
                             move |this, _, window, cx| this.pick_ticket_share(pct, window, cx),
                         ))
                     })),
             )
+            .child({
+                // What the account can trade is not stated: the shares are
+                // of this login's order limit alone (design, gap 2).
+                let says = match order_limit {
+                    Some(limit) => format!(
+                        "The shares are of this login\u{2019}s order limit, {}, not of what the account can trade.",
+                        f::usd(limit)
+                    ),
+                    None => "The shares need this login\u{2019}s order limit, which is not stated."
+                        .to_string(),
+                };
+                div()
+                    .id("ticket-share-basis")
+                    .aria_label(says.clone())
+                    .text_size(px(12.))
+                    .text_color(Palette::muted())
+                    .child(says)
+                    .test_support()
+            })
             .when(
                 most.is_some() || (coin_size.is_some() && t.unit == SizeUnit::Usd),
                 |d| {
@@ -1087,7 +1447,7 @@ impl Portfolio {
                             .text_size(px(12.5))
                             .children(most.map(|most| {
                                 let text = format!(
-                                    "You can trade up to {} on this side.",
+                                    "This login\u{2019}s order limit is {}.",
                                     QuickSizes::label(most)
                                 );
                                 div()
@@ -1118,32 +1478,22 @@ impl Portfolio {
                                 this.set_ticket(cx, |t| t.reduce_only = on)
                             })),
                     )
-                    // A paper order takes no take-profit or stop-loss.
-                    .when(self.paper.is_none(), |d| {
-                        d.child(
-                            Checkbox::new("ticket-tpsl")
-                                .label("Take-profit / Stop-loss")
-                                .checked(t.with_tpsl)
-                                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                    let on = *on;
-                                    this.set_ticket(cx, |t| t.with_tpsl = on)
-                                })),
-                        )
-                    }),
+                    // Sent with the order, in force once it fills.
+                    .child(
+                        Checkbox::new("ticket-tpsl")
+                            .label("Take-profit / Stop-loss")
+                            .checked(t.with_tpsl)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                let on = *on;
+                                this.set_ticket(cx, |t| t.with_tpsl = on)
+                            })),
+                    ),
             );
-        // A paper order names its strategy: empty is the venue's name, and
-        // every strategy the account has used is offered, this desk's latest
-        // first (`strategy-desk-view`).
-        if self.paper.is_none() && self.real.is_some() && self.linked_account().is_none() {
-            body = body.child(message_line(
-                "ticket-strategy-unlinked",
-                "This wallet is not linked to a galata account: the order is placed under hyperliquid. Link it in Settings."
-                    .into(),
-                false,
-            ));
-        }
-        if self.paper.is_some() || self.linked_account().is_some() {
+        // An order names its strategy: empty is the venue's name, and every
+        // strategy the account has used is offered (`strategy-desk-view`).
+        {
             let used = self.offered_strategies();
+            let venue_name = t.venue.as_str();
             body = body.child(field("Strategy".into(), &t.strategy)).child(
                 h_flex()
                     .gap_1()
@@ -1153,7 +1503,7 @@ impl Portfolio {
                         div()
                             .id("ticket-strategy-default")
                             .text_color(Palette::muted())
-                            .child("Empty is the venue's name: hyperliquid.")
+                            .child(format!("Empty is the venue's name: {venue_name}."))
                             .test_support(),
                     )
                     .children(used.into_iter().enumerate().map(|(i, name)| {
@@ -1189,109 +1539,80 @@ impl Portfolio {
                     ("At SL", mono(estimate(sl_text))),
                 ]));
         }
-        body = body.child(facts(match &self.paper {
-            // A paper order is never signed, and no network takes it.
-            Some(paper) => {
+        body = body.child(facts({
+            // The account it is placed on and the strategy it is placed
+            // under.
+            {
                 let typed = t.strategy.read(cx).value().trim().to_string();
+                let account = match self.ticket_account(t, cx) {
+                    Some(alias) => format!("{}/{alias}", t.venue),
+                    None => "\u{2014}".into(),
+                };
+                let environment = self
+                    .actions
+                    .environment
+                    .clone()
+                    .unwrap_or_else(|| "unknown".into());
                 vec![
                     ("Order value", mono(order_value)),
-                    ("Margin", mono(margin)),
-                    ("Fee", mono(fee)),
-                    ("Account", paper_badge(&paper.label)),
+                    ("Account", mono(account)),
+                    (
+                        "Environment",
+                        div()
+                            .id("ticket-environment")
+                            .aria_label(environment.clone())
+                            .text_size(px(12.5))
+                            .child(environment)
+                            .test_support()
+                            .into_any_element(),
+                    ),
                     (
                         "Strategy",
-                        mono(if typed.is_empty() {
-                            "hyperliquid".into()
-                        } else {
-                            typed
-                        }),
+                        div()
+                            .id("ticket-strategy-named")
+                            .aria_label(if typed.is_empty() {
+                                t.venue.clone()
+                            } else {
+                                typed.clone()
+                            })
+                            .font_family(MONO)
+                            .text_size(px(12.5))
+                            .child(if typed.is_empty() {
+                                t.venue.clone()
+                            } else {
+                                typed
+                            })
+                            .test_support()
+                            .into_any_element(),
                     ),
                 ]
-            }
-            None => {
-                let mut facts = vec![
-                    ("Order value", mono(order_value)),
-                    ("Margin", mono(margin)),
-                    ("Fee", mono(fee)),
-                    ("Network", network_badge(network)),
-                    ("Signed by", signer(self.actions.wallet.as_deref())),
-                ];
-                if self.linked_account().is_some() {
-                    let typed = t.strategy.read(cx).value().trim().to_string();
-                    facts.push((
-                        "Strategy",
-                        mono(if typed.is_empty() {
-                            "hyperliquid".into()
-                        } else {
-                            typed
-                        }),
-                    ));
-                }
-                facts
             }
         }));
 
         let failed = matches!(t.asset, Fetch::Failed(_))
-            || matches!(t.active, Fetch::Failed(_))
             || (t.at_market && matches!(t.mid, Fetch::Failed(_)));
-        // A real order's strategy, as stored before it was sent.
-        if t.sent
-            && let Some(stored) = &self.ticket_store
-        {
-            let outcome = stored.outcome.borrow().clone();
-            body = body.child(match outcome {
-                None => message_line(
-                    "ticket-strategy-storing",
-                    format!("Storing the strategy {}\u{2026}", stored.strategy),
-                    false,
-                ),
-                Some(Ok(())) => message_line(
-                    "ticket-strategy-stored",
-                    format!("Under {}.", stored.strategy),
-                    false,
-                ),
-                Some(Err(why)) => h_flex()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(message_line(
-                        "ticket-strategy-failed",
-                        format!(
-                            "Placed under hyperliquid: {} was not stored ({why}).",
-                            stored.strategy
-                        ),
-                        true,
-                    )))
-                    .child(
-                        Button::new("ticket-strategy-retry")
-                            .small()
-                            .label(format!("Store {} again", stored.strategy))
-                            .on_click(cx.listener(|this, _, _, cx| this.store_strategy_again(cx))),
-                    )
-                    .into_any_element(),
-            });
-        }
         body = match (pending, outcome) {
-            (true, _) => body.child(message_line("ticket-message", "Sending\u{2026}".into(), false)),
+            (true, _) => body.child(message_line(
+                "ticket-message",
+                "Sending\u{2026}".into(),
+                false,
+            )),
             (false, Some(report)) => body
-                .child(message_line("ticket-message", report.text.to_string(), report.problem))
+                .child(message_line(
+                    "ticket-message",
+                    report.text.to_string(),
+                    report.problem,
+                ))
                 .children(report.more.clone().map(note)),
             (false, None) => body
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(message_line("ticket-message", message, problem)),
-                        )
-                        .when(unavailable.as_ref().is_some_and(|u| explain(u, Acting::Placing).2), |d| {
-                            d.child(
-                                Button::new("ticket-settings")
-                                    .small()
-                                    .label("Open Settings")
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PortfolioEvent::OpenSettings))),
-                            )
-                        })
+                        .child(div().flex_1().min_w_0().child(message_line(
+                            "ticket-message",
+                            message,
+                            problem,
+                        )))
                         .when(failed && unavailable.is_none(), |d| {
                             d.child(
                                 Button::new("ticket-retry")
@@ -1302,7 +1623,7 @@ impl Portfolio {
                         }),
                 )
                 .child(note(
-                    "Nothing is sent until you confirm. This order can open or add to a position. Leverage is set on Hyperliquid.",
+                    "Nothing is sent until you confirm. This order can open or add to a position.",
                 )),
         };
 
@@ -1324,11 +1645,6 @@ impl Portfolio {
             let label = match &checked {
                 Ok((order, _)) => format!("{verb} {} {ticker}", rules::wire(order.size)),
                 Err(_) => format!("{verb} {ticker}"),
-            };
-            // The confirm control names the paper account it places on.
-            let label = match &self.paper {
-                Some(paper) => format!("{label} on {}", paper.label),
-                None => label,
             };
             h_flex()
                 .gap_2()
@@ -1353,44 +1669,9 @@ impl Portfolio {
                 )
                 .into_any_element()
         };
-        let title = match &self.paper {
-            Some(_) => format!("PAPER \u{b7} Place an order \u{b7} {}", t.label()),
-            None => format!("Place an order \u{b7} {}", t.label()),
-        };
+        let title = format!("Place an order \u{b7} {}", t.label());
         (title, body.into_any_element(), buttons)
     }
-}
-
-/// **A real order's strategy, stored before it was sent**
-/// (`attribute-real-accounts`): under the client id it was sent with, so
-/// the order lands under it whatever the venue answered. A failure leaves the
-/// order on the venue's name, said, with a way to store it again.
-#[derive(Clone)]
-pub struct Stored {
-    pub account: galata_desk_core::store::GalataAccount,
-    pub client_id: String,
-    pub strategy: String,
-    /// `None` while it is being stored.
-    pub outcome: std::rc::Rc<std::cell::RefCell<Option<Result<(), String>>>>,
-}
-
-/// The paper account an order goes to, marked as paper.
-fn paper_badge(label: &str) -> AnyElement {
-    h_flex()
-        .gap_1()
-        .child(
-            div()
-                .id("ticket-paper-badge")
-                .px_1()
-                .rounded(px(4.))
-                .bg(Palette::amber().opacity(0.16))
-                .text_color(Palette::amber())
-                .text_size(px(11.))
-                .child("PAPER")
-                .test_support(),
-        )
-        .child(div().font_family(MONO).child(label.to_string()))
-        .into_any_element()
 }
 
 /// What a sent order was, to say what came of it.
@@ -1403,231 +1684,119 @@ pub(super) struct OrderSummary {
     at_market: bool,
 }
 
-/// An IOC that met no order within its price is refused in these words.
-fn unmatched(why: &str) -> bool {
-    why.contains("could not immediately match")
-}
-
-pub(super) fn report_order(o: &OrderSummary, answer: Result<Answer, Unavailable>) -> Report {
+/// What the ticket says of an order sent through galata-markets, from the
+/// outcome read by the order's id.
+pub(super) fn report_placed(o: &OrderSummary, answered: Answered) -> Report {
     let (did, side) = if o.buy {
         ("Bought", "Buy")
     } else {
         ("Sold", "Sell")
     };
-    match answer {
-        Err(e) => unsent(&e),
-        Ok(Answer::Unknown(why)) => Report {
-            text: format!(
-                "No answer from Hyperliquid ({why}). The order may or may not have gone through; positions and orders are being reloaded."
-            )
-            .into(),
-            more: None,
-            problem: true,
-        },
-        Ok(Answer::Refused(why)) => refused("order", &why),
-        Ok(Answer::Each(outcomes)) => {
-            // The entry's outcome comes first; its take-profit and stop-loss
-            // follow.
-            let triggers: Vec<String> = outcomes
-                .iter()
-                .skip(1)
-                .filter_map(|o| match o {
-                    Outcome::Refused(why) => Some(format!("A take-profit or stop-loss was not placed: {why}")),
-                    _ => None,
-                })
-                .collect();
-            let more_triggers = (!triggers.is_empty()).then(|| triggers.join(" "));
-            match outcomes.first() {
-                Some(Outcome::Done {
-                    filled: Some(traded),
-                    resting,
-                }) => {
-                    let avg = traded
-                        .avg_price
-                        .map(|a| format!(" at an average of {}", rules::wire(a)))
-                        .unwrap_or_default();
-                    let filled = traded.size.unwrap_or(o.size);
-                    let (text, rest) = if filled < o.size {
-                        (
-                            format!("{did} {} of {} {}{avg}.", rules::wire(filled), rules::wire(o.size), o.label),
-                            Some(if *resting || !o.at_market {
-                                "The rest rests at its price, listed in Open orders.".to_string()
-                            } else {
-                                format!(
-                                    "The rest did not fill within the price limit of {}; nothing is left resting.",
-                                    rules::wire(o.price)
-                                )
-                            }),
-                        )
-                    } else {
-                        (format!("{did} {} {}{avg}.", rules::wire(filled), o.label), None)
-                    };
-                    let more = [rest, more_triggers].into_iter().flatten().collect::<Vec<_>>();
-                    Report {
-                        text: text.into(),
-                        more: (!more.is_empty()).then(|| more.join(" ").into()),
-                        problem: !triggers.is_empty(),
-                    }
-                }
-                Some(Outcome::Done { resting: true, .. }) => Report {
-                    text: format!(
-                        "Order placed: {side} {} {} at {}. It is resting and listed in Open orders.",
-                        rules::wire(o.size),
-                        o.ticker,
-                        rules::wire(o.price)
-                    )
-                    .into(),
-                    more: more_triggers.map(Into::into),
-                    problem: !triggers.is_empty(),
-                },
-                Some(Outcome::Done { .. }) => Report {
-                    text: format!("Order sent: {side} {} {}.", rules::wire(o.size), o.ticker).into(),
-                    more: more_triggers.map(Into::into),
-                    problem: !triggers.is_empty(),
-                },
-                Some(Outcome::Refused(why)) if o.at_market && unmatched(why) => Report {
-                    text: format!(
-                        "Not filled: nothing on the book within the price limit of {}.",
-                        rules::wire(o.price)
-                    )
-                    .into(),
-                    more: Some(format!("Hyperliquid said: {why}").into()),
-                    problem: true,
-                },
-                Some(Outcome::Refused(why)) => refused("order", why),
-                None => Report {
-                    text: "Hyperliquid's answer named no order. The orders are being reloaded.".into(),
-                    more: None,
-                    problem: true,
-                },
-            }
-        }
-    }
-}
-
-#[cfg(feature = "shot")]
-impl Portfolio {
-    /// `ticket=buy|sell-limit|tpsl|bad|nokey|filled|resting|refused` in
-    /// `GALATA_DESK_SHOT_STATE`: open the ticket for `market` at `mid` in
-    /// that state. The trading is a stand-in, so nothing can be sent.
-    pub fn stage_ticket_shot(
-        &mut self,
-        market: MarketId,
-        mid: Decimal,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(state) = self.actions.ticket_shot.take() else {
-            return;
-        };
-        let availability = match state.as_str() {
-            "nokey" => Err(Unavailable::NoKey(
-                galata_desk_core::network::Network::Testnet,
-            )),
-            _ => Ok(()),
-        };
-        let staged = super::orders::Staged::new(availability);
-        *staged.mid.borrow_mut() = Ok(Some(mid));
-        let mut active = super::orders::staged_active_asset();
-        active.mark_px = mid;
-        // Up to about $18,700 either way, as at 5x on 3,737 USDC.
-        let max = (Decimal::from(18_687) / mid).round_dp(2);
-        active.max_trade_szs = [max, max];
-        *staged.active.borrow_mut() = Ok(active);
-        self.use_trading(std::rc::Rc::new(staged));
-        let buy = !state.starts_with("sell");
-        self.open_ticket(market.clone(), buy, window, cx);
-        let up = |pct: i64| (mid * (Decimal::ONE + Decimal::new(pct, 2))).round_dp(2);
-        let set = |input: &Entity<InputState>,
-                   text: String,
-                   window: &mut Window,
-                   cx: &mut Context<Self>| {
-            input.update(cx, |i, cx| i.set_value(text, window, cx));
-        };
-        let Some(t) = &mut self.actions.ticket else {
-            return;
-        };
-        let (size, price, tp, sl) = (
-            t.size.clone(),
-            t.price.clone(),
-            t.take_profit.clone(),
-            t.stop_loss.clone(),
-        );
-        match state.as_str() {
-            "sell-limit" => {
-                t.at_market = false;
-                t.unit = SizeUnit::Coin;
-                set(&size, "2".into(), window, cx);
-                set(&price, rules::wire(up(2)), window, cx);
-            }
-            "tpsl" => {
-                t.with_tpsl = true;
-                set(&size, "250".into(), window, cx);
-                set(&tp, rules::wire(up(8)), window, cx);
-                set(&sl, rules::wire(up(-5)), window, cx);
-            }
-            "bad" => set(&size, "5".into(), window, cx),
-            "filled" | "resting" | "refused" => {
-                let at_market = state != "resting";
-                t.at_market = at_market;
-                t.sent = true;
-                let what = OrderSummary {
-                    buy: true,
-                    label: t.label(),
-                    ticker: market.ticker().to_string(),
-                    // What the form's $250 comes to at the order's price.
-                    size: (Decimal::from(250) / if at_market { up(5) } else { up(-1) })
-                        .round_dp_with_strategy(
-                            2,
-                            galata_desk_core::rust_decimal::RoundingStrategy::ToZero,
-                        ),
-                    price: if at_market { up(5) } else { up(-1) },
-                    at_market,
-                };
-                let outcome = match state.as_str() {
-                    "filled" => Outcome::Done {
-                        filled: Some(galata_desk_core::trade::Traded {
-                            size: Some(what.size),
-                            avg_price: Some(mid),
-                        }),
-                        resting: false,
-                    },
-                    "resting" => Outcome::Done {
-                        filled: None,
-                        resting: true,
-                    },
-                    _ => Outcome::Refused(
-                        "Order could not immediately match against any resting orders.".into(),
-                    ),
-                };
-                set(&size, "250".into(), window, cx);
-                self.actions.report = Some(report_order(&what, Ok(Answer::Each(vec![outcome]))));
-            }
-            _ => set(&size, "250".into(), window, cx),
-        }
-        cx.notify();
+    let average = |a: Option<Decimal>| {
+        a.map(|a| format!(" at an average of {}", rules::wire(a)))
+            .unwrap_or_default()
+    };
+    let (text, more, problem) = match answered.placed {
+        Placed::Filled { size, average: a } => (
+            format!(
+                "{did} {} {}{}.",
+                rules::wire(size.unwrap_or(o.size)),
+                o.label,
+                average(a)
+            ),
+            None,
+            false,
+        ),
+        Placed::Partly {
+            size,
+            average: a,
+            rests,
+        } => (
+            format!(
+                "{did} {} of {} {}{}.",
+                rules::wire(size),
+                rules::wire(o.size),
+                o.label,
+                average(a)
+            ),
+            Some(if rests {
+                "The rest rests at its price, listed in Open orders.".to_string()
+            } else if o.at_market {
+                format!(
+                    "The rest did not fill within its worst price of {}; nothing is left resting.",
+                    rules::wire(o.price)
+                )
+            } else {
+                "The rest was cancelled; nothing is left resting.".to_string()
+            }),
+            false,
+        ),
+        Placed::Resting => (
+            format!(
+                "Order placed: {side} {} {} at {}. It is resting and listed in Open orders.",
+                rules::wire(o.size),
+                o.ticker,
+                rules::wire(o.price)
+            ),
+            None,
+            false,
+        ),
+        Placed::Sent => (
+            format!(
+                "Order sent: {side} {} {}. galata-markets stored it and the execution service has not answered yet; positions and orders are being reloaded.",
+                rules::wire(o.size),
+                o.ticker
+            ),
+            None,
+            false,
+        ),
+        Placed::Cancelled { by, reason } => (
+            if o.at_market {
+                format!(
+                    "Nothing filled within the worst price of {}; the order was cancelled.",
+                    rules::wire(o.price)
+                )
+            } else {
+                "The order was cancelled with nothing filled.".to_string()
+            },
+            match (by, reason) {
+                (Some(by), Some(reason)) => Some(format!("Cancelled by {by}: {reason}")),
+                (Some(by), None) => Some(format!("Cancelled by {by}.")),
+                (None, Some(reason)) => Some(reason),
+                (None, None) => None,
+            },
+            true,
+        ),
+        Placed::Refused { by, reason } => (
+            format!("{} refused the order: {reason}", by.words()),
+            None,
+            true,
+        ),
+        Placed::Unknown(why) => (
+            format!(
+                "No answer from galata-markets ({why}). The order may or may not have gone through; positions and orders are being reloaded."
+            ),
+            None,
+            true,
+        ),
+    };
+    // Sent before under this id: nothing was placed again.
+    let more = match (more, answered.repeat) {
+        (more, false) => more,
+        (None, true) => Some("This order's id was already used: nothing was placed again.".into()),
+        (Some(more), true) => Some(format!(
+            "{more} This order's id was already used: nothing was placed again."
+        )),
+    };
+    Report {
+        text: text.into(),
+        more: more.map(Into::into),
+        problem,
     }
 }
 
 #[cfg(test)]
 impl Portfolio {
-    /// Whether an action could be taken now, and who it is shown as acting
-    /// for: the signing wallet, or a paper account.
-    pub fn acting_as(&self) -> (bool, Option<String>) {
-        (
-            self.actions.availability.is_ok(),
-            self.actions.wallet.clone(),
-        )
-    }
-
-    /// The ticket's strategy field, as typed.
-    pub fn ticket_strategy_text(&self, cx: &App) -> Option<String> {
-        self.actions
-            .ticket
-            .as_ref()
-            .map(|t| t.strategy.read(cx).value().to_string())
-    }
-
     /// Type into the ticket's strategy field.
     pub fn type_ticket_strategy(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = &self.actions.ticket {
@@ -1637,12 +1806,76 @@ impl Portfolio {
         }
     }
 
-    /// The ticket's limit price field, as typed.
-    pub fn ticket_price_text(&self, cx: &App) -> Option<String> {
-        self.actions
-            .ticket
-            .as_ref()
-            .map(|t| t.price.read(cx).value().to_string())
+    /// Hand the open ticket its market's size step and mid, as a read of
+    /// galata-markets does.
+    pub fn set_ticket_facts(&mut self, sz_decimals: u32, mid: Decimal, cx: &mut Context<Self>) {
+        if let Some(t) = &mut self.actions.ticket {
+            t.asset = Fetch::Got(Asset {
+                number: 0,
+                sz_decimals,
+                spot: false,
+            });
+            t.mid = Fetch::Got(mid);
+        }
+        cx.notify();
+    }
+
+    /// Place through `placer` in place of galata-markets.
+    pub fn set_placer(&mut self, placer: Placer) {
+        self.actions.placer = Some(placer);
+    }
+
+    /// The strategies algos hold, each with its algo's name, and the
+    /// strategies of `venue/alias`, as a read does.
+    pub fn set_strategies_read(
+        &mut self,
+        held: &[(&str, &str)],
+        venue: &str,
+        alias: &str,
+        names: &[&str],
+        cx: &mut Context<Self>,
+    ) {
+        self.actions.algo_strategies = held
+            .iter()
+            .map(|(strategy, algo)| (strategy.to_string(), algo.to_string()))
+            .collect();
+        self.actions.account_strategies.insert(
+            (venue.to_string(), alias.to_string()),
+            names.iter().map(|n| n.to_string()).collect(),
+        );
+        cx.notify();
+    }
+
+    /// How many times the lists were asked for again after an action.
+    pub fn reloads(&self) -> usize {
+        self.actions.refreshes
+    }
+
+    /// Hand the ticket the environment's execution accounts, as a read does.
+    pub fn set_exec_accounts(
+        &mut self,
+        accounts: Vec<galata_desk_core::markets::ExecAccount>,
+        cx: &mut Context<Self>,
+    ) {
+        self.actions.exec = Some(Ok(accounts));
+        cx.notify();
+    }
+
+    /// The ticket's venue, and its accounts as listed: alias, why it cannot
+    /// be chosen, and whether it is the one traded from.
+    pub fn ticket_account_list(&self, cx: &App) -> Option<(String, Vec<ListedForTest>)> {
+        let t = self.actions.ticket.as_ref()?;
+        let (listed, start) = self.ticket_accounts(t, cx)?.ok()?;
+        Some((
+            t.venue.clone(),
+            listed
+                .into_iter()
+                .map(|a| {
+                    let chosen = start.as_deref() == Some(a.alias.as_str());
+                    (a.alias, a.reason.map(str::to_string), chosen)
+                })
+                .collect(),
+        ))
     }
 
     /// Whether the ticket is open, and on which side and type.
@@ -1653,23 +1886,16 @@ impl Portfolio {
             .map(|t| (t.market.coin().to_string(), t.buy, t.at_market))
     }
 
-    /// Whether any of what the ticket asks the venue for when it opens, its
-    /// market, the account's limits in it and its mid, is still to come.
-    pub fn ticket_loading(&self) -> Option<bool> {
-        self.actions.ticket.as_ref().map(|t| {
-            matches!(t.asset, Fetch::Loading)
-                || matches!(t.active, Fetch::Loading)
-                || matches!(t.mid, Fetch::Loading)
-        })
-    }
-
     /// What the ticket says now, and whether it can be sent.
     pub fn ticket_state(&self, cx: &App) -> Option<(String, bool)> {
         let Some(t) = &self.actions.ticket else {
             return None;
         };
-        if let Some(why) = self.actions.availability.as_ref().err() {
-            return Some((explain(why, Acting::Placing).0, false));
+        if let Some((text, _)) = self.ticket_account_problem(t, cx) {
+            return Some((text, false));
+        }
+        if let Some(why) = self.ticket_unavailable() {
+            return Some((why.to_string(), false));
         }
         Some(match self.ticket_check(t, cx) {
             Ok((order, pricing)) => (
@@ -1688,11 +1914,6 @@ impl Portfolio {
         })
     }
 
-    /// The ticket's size unit.
-    pub fn ticket_unit(&self) -> Option<SizeUnit> {
-        self.actions.ticket.as_ref().map(|t| t.unit)
-    }
-
     /// Fill in the ticket, as typing does.
     pub fn type_ticket(
         &mut self,
@@ -1709,21 +1930,6 @@ impl Portfolio {
             p.update(cx, |input, cx| {
                 input.set_value(price.to_string(), window, cx)
             });
-        }
-        cx.notify();
-    }
-
-    pub fn type_ticket_tpsl(
-        &mut self,
-        tp: &str,
-        sl: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(t) = &self.actions.ticket {
-            let (a, b) = (t.take_profit.clone(), t.stop_loss.clone());
-            a.update(cx, |input, cx| input.set_value(tp.to_string(), window, cx));
-            b.update(cx, |input, cx| input.set_value(sl.to_string(), window, cx));
         }
         cx.notify();
     }
@@ -1756,17 +1962,19 @@ impl Portfolio {
         });
     }
 
-    pub fn ticket_share(&mut self, pct: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_ticket_share(pct, window, cx);
-    }
-
-    /// The ticket's Quick buttons, and the most that can be traded while
-    /// any of them is out of reach.
-    pub fn ticket_quick_buttons(&self, cx: &App) -> Option<(Vec<QuickButton>, Option<u64>)> {
-        self.actions
-            .ticket
-            .as_ref()
-            .map(|t| self.ticket_quick(t, cx))
+    /// Type the take-profit and stop-loss prices.
+    pub fn type_ticket_levels(
+        &self,
+        tp: &str,
+        sl: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(t) = &self.actions.ticket {
+            let (a, b) = (t.take_profit.clone(), t.stop_loss.clone());
+            a.update(cx, |input, cx| input.set_value(tp.to_string(), window, cx));
+            b.update(cx, |input, cx| input.set_value(sl.to_string(), window, cx));
+        }
     }
 
     /// The ticket's size field, as typed.
@@ -1776,26 +1984,12 @@ impl Portfolio {
             .as_ref()
             .map(|t| t.size.read(cx).value().to_string())
     }
-
-    /// The ticket's result line, once it has one.
-    pub fn ticket_outcome(&self) -> Option<(String, Option<String>, bool)> {
-        match &self.actions.ticket {
-            Some(t) if t.sent => self.actions.report.as_ref().map(|r| {
-                (
-                    r.text.to_string(),
-                    r.more.as_ref().map(|m| m.to_string()),
-                    r.problem,
-                )
-            }),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
 impl Portfolio {
-    /// Close whatever dialog is open, as its Keep or Done button does.
+    /// Close the ticket, as its Done button does.
     pub fn dismiss_dialog(&mut self, cx: &mut Context<Self>) {
-        self.close_dialog(cx);
+        self.close_ticket(cx);
     }
 }

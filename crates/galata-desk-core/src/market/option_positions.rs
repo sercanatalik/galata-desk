@@ -1,5 +1,5 @@
 //! **The owner's Derive option positions**, read-only, from galata-markets
-//! (`markets-workspace`): every Derive subaccount the token can read, summed
+//! (`markets-workspace`): every Derive subaccount the desk is granted, summed
 //! by instrument, with the subaccounts' orders and recent fills.
 //!
 //! ```text
@@ -332,7 +332,7 @@ impl FillsSchedule {
 }
 
 impl Client {
-    /// The Derive subaccounts the token can read.
+    /// The Derive subaccounts the desk is granted.
     pub async fn derive_aliases(&self) -> Result<Vec<String>, SharedError> {
         let body = self.answer(self.http.get(self.at("/v1/accounts"))).await?;
         Ok(body["accounts"]

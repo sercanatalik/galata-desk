@@ -9,7 +9,22 @@ use std::str::FromStr;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use super::assets::Asset;
-use super::sign::Tpsl;
+
+/// A take-profit or a stop-loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tpsl {
+    Tp,
+    Sl,
+}
+
+/// How an order is priced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pricing {
+    /// Fill at once at this price or better, or not at all.
+    Market { worst: Decimal },
+    /// Rest on the book at this price.
+    Limit { price: Decimal },
+}
 
 /// The venue refuses an order worth less than this many dollars.
 pub const MIN_VALUE: u32 = 10;

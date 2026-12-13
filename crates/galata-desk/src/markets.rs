@@ -16,10 +16,10 @@ use galata_desk_core::market::fills::{CandleFills, FillSide, SideFills};
 use galata_desk_core::market::sort::SortBy;
 use galata_desk_core::market::{Interval, MarketId, MarketPeriod};
 use galata_desk_core::model::OrderRow;
+use galata_desk_core::model::Side;
 use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::rust_decimal::prelude::ToPrimitive;
-use galata_desk_core::trade::sign::Tpsl;
-use galata_desk_core::venue::Side;
+use galata_desk_core::trade::rules::Tpsl;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::chart::CandlestickChart;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -82,7 +82,7 @@ mod tiles;
 mod workspace;
 
 #[cfg(test)]
-pub use blotter::{BlotterPanel, BlotterTab};
+pub use blotter::BlotterPanel;
 pub use chart::ChartPanel;
 #[cfg(test)]
 pub use chart::period_item;
@@ -138,8 +138,13 @@ pub struct Markets {
 }
 
 impl Markets {
-    pub fn new(portfolio: Entity<Portfolio>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let model = cx.new(|cx| MarketsModel::new(portfolio.clone(), cx));
+    pub fn new(
+        portfolio: Entity<Portfolio>,
+        through: galata_desk_core::markets::Client,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let model = cx.new(|cx| MarketsModel::new(portfolio.clone(), through, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search markets"));
         let layout_name = cx.new(|cx| InputState::new(window, cx).placeholder("Layout name"));
         // A tile picked shows its market in the panel above.
@@ -677,19 +682,6 @@ impl Markets {
             .into_any_element()
     }
 
-    /// The History and Funding views, for the workspace's blotter.
-    pub fn set_sources(
-        &mut self,
-        history: Entity<crate::history::History>,
-        funding: Entity<crate::funding::Funding>,
-        cx: &mut Context<Self>,
-    ) {
-        self.model.update(cx, |m, _| {
-            m.history = Some(history);
-            m.funding = Some(funding);
-        });
-    }
-
     /// Use this connection to the watcher, or none. The window calls this
     /// whenever its connection changes.
     pub fn set_watcher(
@@ -778,11 +770,6 @@ impl Markets {
         self.model.update(cx, |m, cx| m.add(market, cx));
     }
 
-    /// Follow the shared watchlist as Settings now say.
-    pub fn reconnect_shared(&mut self, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, cx| m.connect_shared(cx));
-    }
-
     fn remove(&mut self, market: &MarketId, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| m.remove(market, cx));
     }
@@ -841,12 +828,13 @@ impl Markets {
             )
         };
         let view = self.model.downgrade();
+        let periods = self.model.read(cx).periods();
         let period = Button::new("mperiod")
             .small()
             .outline()
             .label(format!("{} \u{25be}", chosen.label()))
             .dropdown_menu(move |mut menu, _, _| {
-                for choice in MarketPeriod::ALL {
+                for choice in periods.clone() {
                     let view = view.clone();
                     menu = menu.item(
                         PopupMenuItem::new(period_words(choice))
@@ -1376,8 +1364,13 @@ impl Markets {
                 )
                 .child(
                     div()
+                        .id("panel-unavailable")
                         .text_color(Palette::muted())
-                        .child("Unavailable: the venue no longer lists this market."),
+                        .child(
+                            "Not captured: galata-markets does not capture this market. \
+                             It is not read from the venue.",
+                        )
+                        .test_support(),
                 )
                 .child(
                     Button::new("panel-remove")
@@ -1452,22 +1445,7 @@ fn dex_tag(dex: &str) -> gpui_kit::Div {
 
 impl Render for Markets {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Only a screenshot run needs the window here.
-        #[cfg(not(feature = "shot"))]
-        let _ = window;
-        self.model.update(cx, |m, cx| m.want_about(cx));
-        // A screenshot run's order ticket opens once the selected market has
-        // a price.
-        #[cfg(feature = "shot")]
-        if let Some(market) = self.selected(cx)
-            && let Some(mid) = self.model.read(cx).last_price(&market)
-        {
-            self.model
-                .read(cx)
-                .portfolio
-                .clone()
-                .update(cx, |p, cx| p.stage_ticket_shot(market, mid, window, cx));
-        }
+        self.model.update(cx, |m, _| m.want_about());
         // The workspace shows in fullscreen, or while the Workspace switch
         // says so. Entering or leaving fullscreen hands it back to the
         // window.
@@ -2930,6 +2908,21 @@ impl Markets {
         self.model.read(cx).read_only()
     }
 
+    /// The periods the toolbar offers, by label.
+    pub fn periods_offered(&self, cx: &gpui_kit::App) -> Vec<&'static str> {
+        self.model
+            .read(cx)
+            .periods()
+            .into_iter()
+            .map(MarketPeriod::label)
+            .collect()
+    }
+
+    /// What a tile says of a market that cannot be shown.
+    pub fn unavailable_says(&self, cx: &gpui_kit::App) -> Option<String> {
+        Some(self.model.read(cx).unavailable_says().to_string())
+    }
+
     pub fn set_snapshot(&mut self, snapshot: MarketSnapshot, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| {
             m.snapshot = snapshot;
@@ -2983,22 +2976,10 @@ impl Markets {
         self.tiles.read(cx).hovered_market()
     }
 
-    pub fn picker_is_open(&self) -> bool {
-        self.picker_open
-    }
-
     /// Put the keyboard focus on a market's tile.
     pub fn focus_market(&self, market: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.tiles
             .update(cx, |tiles, cx| tiles.focus_market(market, window, cx));
-    }
-
-    /// Type into the add-market search field.
-    pub fn set_search(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |input, cx| {
-            input.set_value(text.to_string(), window, cx)
-        });
-        cx.notify();
     }
 }
 
@@ -3105,5 +3086,28 @@ mod call_level_tests {
             round_price(0.123_456, Decimal::new(123, 3)),
             Decimal::new(123, 3)
         );
+    }
+}
+
+impl Markets {
+    /// The hourly funding rate of each watched market that states one, by
+    /// venue and the venue's name for the market.
+    pub fn funding_rates(&self, cx: &gpui_kit::App) -> galata_desk_core::book_funding::Rates {
+        self.model
+            .read(cx)
+            .snapshot
+            .tiles
+            .iter()
+            .filter_map(|tile| {
+                let rate = tile.live.as_ref()?.funding?;
+                Some((
+                    (
+                        tile.market.venue().to_string(),
+                        tile.market.coin().to_string(),
+                    ),
+                    rate,
+                ))
+            })
+            .collect()
     }
 }

@@ -13,7 +13,24 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::network::Network;
+/// The network a watcher's configuration watches. The desk is only ever
+/// the main network's: an environment trades no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Network {
+    #[default]
+    Mainnet,
+    Testnet,
+}
+
+impl Network {
+    pub fn label(self) -> &'static str {
+        match self {
+            Network::Mainnet => "Mainnet",
+            Network::Testnet => "Testnet",
+        }
+    }
+}
 
 /// The watcher's configuration, from `GET /config`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

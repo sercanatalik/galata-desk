@@ -3,7 +3,6 @@
 //! Everything here is from the account's side: a plus is funding received.
 //! The venue's rate keeps its own sign: positive means longs pay shorts.
 
-pub mod feed;
 pub mod history;
 
 use std::collections::HashMap;
@@ -176,7 +175,7 @@ pub fn summary(rows: &[FundingRow]) -> FundingSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::venue::MarginMode;
+    use crate::model::MarginMode;
 
     fn d(s: &str) -> Decimal {
         s.parse().unwrap()
@@ -184,6 +183,7 @@ mod tests {
 
     fn position(market: &str, dex: &str, size: &str, value: &str, funding: &str) -> PositionRow {
         PositionRow {
+            account: None,
             asset: None,
             market: market.into(),
             dex: dex.into(),

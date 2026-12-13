@@ -1,0 +1,64 @@
+# Release notes
+
+## 2.0.0
+
+galata-desk 2.0.0 is the desk of a Galata stack. It no longer connects to a
+venue on its own: it reads and trades only through an environment's
+galata-markets, which admits this Mac by its Tailscale login. The desk holds no
+key, no token and no wallet.
+
+### What it needs
+
+- A Galata stack whose galata-markets serves the tailnet-admitted listener.
+- Tailscale running on this Mac, logged in with an identity that environment
+  admits.
+
+Without one, the desk opens to the environment chooser and says why nothing
+can be opened. It does not work on its own against a venue account.
+
+### Added
+
+- **Environments by Tailscale.** At start the desk finds the galata-markets on
+  your tailnet and lists each under the name it gives itself. You choose one;
+  you can switch to another at any time. No address or token is entered or
+  stored.
+- **Algos.** The environment's algos, their state and their detail.
+- **Squawk.** The environment's voice clips.
+- **Risk and Watcher through the environment.** The book's risk and the
+  watcher's levels and alerts are read through the open environment's
+  galata-markets.
+- **Orders through galata-exec.** The ticket, closes, amends and cancels,
+  including the Markets panel's Cancel and Cancel all, are sent to
+  galata-markets and carried out by galata-exec. The ticket can attach a take
+  profit and a stop loss, and a held position's TP/SL can be set or changed.
+- **First-start cleanup.** At its first start 2.0.0 removes what earlier
+  versions kept and it no longer uses: the API keys and the galata-watcher and
+  galata-markets tokens in the keychain, the wallet's address and its link to
+  an account, and the network, mainnet switch and address settings. It says
+  once what it removed. Other applications' keychain entries are not touched.
+
+### Removed
+
+- The wallet and WalletConnect.
+- The venue connection: no request goes to a venue, and no venue stream is
+  opened.
+- API keys and order signing.
+- The testnet/mainnet switch.
+- The paper ticket. Paper accounts are traded by their algos and shown in
+  Algos.
+- The Strategies tab, until it returns through the environment.
+- The 1Y chart period.
+- Browsing any venue's markets. Markets shows the instruments the environment
+  captures.
+- "Available" in the order ticket. The share buttons size from this login's
+  order limit, and the ticket says so; leverage is shown only where a position
+  is held.
+
+### Going back to 1.x
+
+1.x remains installable from its release, but:
+
+- 1.x does not read 2.0.0's settings file, so it starts from its default
+  settings.
+- The keychain entries the first-start cleanup removed are not restored. Enter
+  an API key again to use 1.x against a venue.

@@ -5,40 +5,29 @@
 //! figure and reads no venue for one: it reads that answer every
 //! [`EVERY`] and shows it.
 //!
-//! **The token goes only in the `Authorization` header, only to the saved
-//! address.** No error carries the token or a URL.
+//! **Read through the open environment**, which admits this Mac by its
+//! Tailscale login: the desk sends no token. No error carries a URL.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use reqwest::header::AUTHORIZATION;
-use reqwest::{StatusCode, redirect};
 use serde::Deserialize;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::watcher::WatcherUrl;
-
 /// How often galata-markets is asked. galata-risk measures when a position
 /// changes or every five minutes, and reads positions every 30 seconds.
 pub const EVERY: Duration = Duration::from_secs(30);
-
-/// The Keychain name galata-markets' token for the desk is kept under.
-pub const MARKETS_TOKEN_NAME: &str = "markets-controlboard-token";
-
-/// Where galata-markets answers. The same rule as the watcher's address: the
-/// token crosses plain HTTP only on this Mac, a private network or Tailscale.
-pub type MarketsUrl = WatcherUrl;
 
 /// Why the book's risk could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RiskError {
     #[error("galata-markets did not answer.")]
     Unreachable,
-    #[error("galata-markets refused the token.")]
-    TokenRefused,
-    #[error("galata-markets does not grant this token risk data.")]
+    /// The open environment did not take this Mac's Tailscale login.
+    #[error("galata-markets did not admit this Mac's Tailscale login.")]
+    NotAdmitted,
+    #[error("galata-markets does not grant the desk risk data.")]
     NotGranted,
     #[error("The book has not been measured yet.")]
     NotMeasured,
@@ -305,71 +294,30 @@ pub struct BookRisk {
     pub measurement: Measurement,
 }
 
-/// A client of galata-markets' risk routes.
+/// Where the book's risk is read from: the open environment's
+/// galata-markets, which admits this Mac by its Tailscale login. The desk
+/// holds no token (`desk-data-source`).
 #[derive(Clone)]
-pub struct Client {
-    http: reqwest::Client,
-    url: MarketsUrl,
-    token: String,
-}
+pub struct Source(crate::markets::Client);
 
-impl fmt::Debug for Client {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client")
-            .field("url", &self.url)
-            .field("token", &"<hidden>")
-            .finish()
+impl From<crate::markets::Client> for Source {
+    fn from(client: crate::markets::Client) -> Self {
+        Source(client)
     }
 }
 
-impl Client {
-    pub fn new(url: MarketsUrl, token: impl Into<String>) -> Self {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(10))
-            .redirect(redirect::Policy::none())
-            .user_agent(concat!("galata-desk/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("the HTTP client builds with static settings");
-        Self {
-            http,
-            url,
-            token: token.into().trim().to_string(),
-        }
-    }
-
-    /// `GET /v1/risk`: the newest measurement.
+impl Source {
+    /// The newest measurement of the book.
     pub async fn book(&self) -> Result<BookRisk, RiskError> {
-        self.read("/v1/risk").await
-    }
-
-    /// `GET /v1/risk/paper/{alias}`: a paper account's newest measurement
-    /// (`add-strategy-risk`). An account not measured, or not held, is
-    /// [`RiskError::NotMeasured`].
-    pub async fn paper(&self, alias: &str) -> Result<BookRisk, RiskError> {
-        self.read(&format!("/v1/risk/paper/{alias}")).await
-    }
-
-    async fn read(&self, path: &str) -> Result<BookRisk, RiskError> {
-        let r = self
-            .http
-            .get(format!("{}{path}", self.url.as_str()))
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
-            .send()
-            .await
-            // The library's error names the URL; it is dropped here.
-            .map_err(|_| RiskError::Unreachable)?;
-        let status = r.status();
-        match status {
-            StatusCode::OK => r.json().await.map_err(|_| RiskError::Unexpected {
-                status: status.as_u16(),
-            }),
-            StatusCode::UNAUTHORIZED => Err(RiskError::TokenRefused),
-            StatusCode::FORBIDDEN => Err(RiskError::NotGranted),
-            StatusCode::NOT_FOUND => Err(RiskError::NotMeasured),
-            StatusCode::SERVICE_UNAVAILABLE => Err(RiskError::Unavailable),
-            s => Err(RiskError::Unexpected { status: s.as_u16() }),
-        }
+        use crate::markets::MarketsError as E;
+        self.0.risk().await.map_err(|e| match e {
+            E::Unreachable | E::Unanswered => RiskError::Unreachable,
+            E::NotAdmitted => RiskError::NotAdmitted,
+            E::NotGranted => RiskError::NotGranted,
+            E::NotFound => RiskError::NotMeasured,
+            E::Unexpected { status } => RiskError::Unexpected { status },
+            _ => RiskError::Unavailable,
+        })
     }
 }
 
@@ -396,12 +344,13 @@ pub struct RiskFeed {
 impl RiskFeed {
     /// Read `/v1/risk` every [`EVERY`] on the current Tokio runtime, the
     /// first time at once.
-    pub fn start(client: Client) -> Self {
-        Self::start_every(client, EVERY)
+    pub fn start(source: impl Into<Source>) -> Self {
+        Self::start_every(source, EVERY)
     }
 
     /// The same, at another interval (for tests).
-    pub fn start_every(client: Client, every: Duration) -> Self {
+    pub fn start_every(source: impl Into<Source>, every: Duration) -> Self {
+        let client = source.into();
         let (tx, snapshots) = watch::channel(RiskSnapshot::default());
         let task = tokio::spawn(async move {
             let mut ticks = tokio::time::interval(every);
@@ -558,13 +507,6 @@ mod tests {
         assert_eq!(btc.unmeasured[0].why, "capture serves no pricing for it");
         assert_eq!(r.totals_usd.theta_day, Some(125.0));
         assert_eq!(r.awaiting_settlement[0].amount, 3.0);
-    }
-
-    #[test]
-    fn the_client_never_shows_its_token() {
-        let url = MarketsUrl::parse("http://127.0.0.1:8780").unwrap();
-        let text = format!("{:?}", Client::new(url, "secret-token"));
-        assert!(!text.contains("secret-token"), "{text}");
     }
 
     // ---- add-strategy-risk ----------------------------------------------------

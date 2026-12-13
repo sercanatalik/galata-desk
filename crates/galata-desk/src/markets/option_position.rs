@@ -10,14 +10,12 @@ use galata_desk_core::format as f;
 use galata_desk_core::market::MarketId;
 use galata_desk_core::market::option_positions::{OptionPosition, RECENT_TRADES, Trade};
 use galata_desk_core::rust_decimal::Decimal;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, Hsla, TestSupportExt, div, px};
+use gpui_kit::{AnyElement, App, Hsla, TestSupportExt, div, px};
 
 use super::model::{DeriveState, MarketsModel};
 use super::{expiry_time, greek_text, section_title, time_left};
-use crate::portfolio::{Portfolio, PortfolioEvent};
 use crate::theme::{MONO, Palette};
 use crate::ui;
 
@@ -156,7 +154,6 @@ fn signed_amount(amount: Decimal) -> String {
 pub(crate) fn option_position(
     model: &MarketsModel,
     market: &MarketId,
-    portfolio: &Entity<Portfolio>,
     narrow: bool,
     _cx: &App,
 ) -> AnyElement {
@@ -193,7 +190,6 @@ pub(crate) fn option_position(
     let (book, read_ms) = match &model.derive {
         DeriveState::Ready { book, read_ms } => (book, *read_ms),
         DeriveState::Unavailable(why) => {
-            let portfolio = portfolio.clone();
             return v_flex()
                 .id("option-position-unavailable")
                 .size_full()
@@ -210,16 +206,7 @@ pub(crate) fn option_position(
                         .border_color(Palette::amber_line())
                         .text_size(px(12.))
                         .text_color(Palette::amber_text())
-                        .child(*why)
-                        .child(
-                            Button::new("option-position-settings")
-                                .small()
-                                .label("Open Settings")
-                                .on_click(move |_, _, cx| {
-                                    portfolio
-                                        .update(cx, |_, cx| cx.emit(PortfolioEvent::OpenSettings))
-                                }),
-                        ),
+                        .child(*why),
                 )
                 .child(
                     div()

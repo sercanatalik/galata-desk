@@ -8,18 +8,16 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::watcher::{
-    Client, ConfigState, Direction, Level, Problem, WatcherError, WatcherFeed, WatcherSnapshot,
-    WatcherUrl,
+    ConfigState, Direction, Level, Problem, WatcherError, WatcherFeed, WatcherSnapshot,
 };
 use serde_json::json;
 use tokio::sync::watch;
-use watcher_fake::{Fake, TOKEN};
+use watcher_fake::{Fake, client};
 
 const SLOW: Duration = Duration::from_secs(3600);
 
 async fn feed(fake: &Fake, every: Duration) -> WatcherFeed {
-    let base = fake.serve().await;
-    WatcherFeed::start_every(Client::new(WatcherUrl::parse(&base).unwrap(), TOKEN), every)
+    WatcherFeed::start_every(client(fake.serve().await), every)
 }
 
 /// Wait, at most two seconds, for a snapshot that passes `ok`.
@@ -72,7 +70,7 @@ async fn a_failed_read_keeps_the_last_data_and_says_why() {
 
     fake.fail_with(Some(StatusCode::UNAUTHORIZED));
     let stale = until(&mut rx, |s| s.problem.is_some()).await;
-    assert_eq!(stale.problem, Some(Problem::TokenRefused));
+    assert_eq!(stale.problem, Some(Problem::NotAdmitted));
     assert_eq!(stale.config, good.config);
     assert_eq!(stale.alerts, good.alerts);
     assert_eq!(stale.reached_ms, good.reached_ms);
@@ -86,10 +84,7 @@ async fn a_failed_read_keeps_the_last_data_and_says_why() {
 
 #[tokio::test]
 async fn nothing_listening_is_unreachable_with_nothing_to_show() {
-    let f = WatcherFeed::start_every(
-        Client::new(WatcherUrl::parse("http://127.0.0.1:9").unwrap(), TOKEN),
-        SLOW,
-    );
+    let f = WatcherFeed::start_every(client(9), SLOW);
     let mut rx = f.snapshots();
     let s = until(&mut rx, |s| s.problem.is_some()).await;
     assert_eq!(s.problem, Some(Problem::Unreachable));

@@ -20,9 +20,6 @@ use galata_desk_core::market::sort::{self, SortBy};
 use galata_desk_core::market::watchlist::{AddError, Watchlist};
 use galata_desk_core::market::{MarketId, MarketPeriod};
 use galata_desk_core::model::PositionRow;
-#[cfg(feature = "shot")]
-use galata_desk_core::rust_decimal::Decimal;
-use galata_desk_core::venue::Http;
 use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task};
 
 use super::CallLevel;
@@ -111,12 +108,12 @@ impl ChartHolds {
 pub struct MarketsModel {
     pub(super) portfolio: Entity<Portfolio>,
     pub(super) feed: MarketFeed,
+    /// The open environment's galata-markets: the markets are read from it
+    /// and from no venue, and one it does not capture is said to be not
+    /// captured.
+    through: galata_desk_core::markets::Client,
     /// The charts the panels show of their own.
     pub(super) holds: ChartHolds,
-    /// The History and Funding views, whose lists a blotter mirrors. Set by
-    /// the window once Markets is made.
-    pub(super) history: Option<Entity<crate::history::History>>,
-    pub(super) funding: Option<Entity<crate::funding::Funding>>,
     pub(super) snapshot: MarketSnapshot,
     /// `None` until the default list can be decided, which needs the
     /// account's positions.
@@ -214,18 +211,17 @@ pub(super) enum DeriveState {
 
 /// Why the option position panel has nothing to read.
 pub(super) const POSITIONS_NEED_MARKETS: &str =
-    "Option positions need galata-markets. Add its address and token in Settings.";
+    "Option positions need the environment's galata-markets.";
 /// Why galata-markets will not show the Derive subaccounts.
 pub(super) const POSITIONS_NEED_ACCESS: &str =
-    "Option positions need a galata-markets token with account access. Use one in Settings.";
+    "galata-markets does not grant the desk the Derive subaccounts' positions.";
 
 /// How often the Derive subaccounts are read while shown.
 #[cfg(not(test))]
 const DERIVE_EVERY: Duration = Duration::from_secs(2);
 
 /// Why an option chart has nothing to load from.
-pub(super) const NEEDS_MARKETS: &str =
-    "Option charts need galata-markets. Add its address and token in Settings.";
+pub(super) const NEEDS_MARKETS: &str = "Option charts need the environment's galata-markets.";
 
 /// Something asked of galata-markets for the add action.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -287,7 +283,11 @@ impl Account {
 }
 
 impl MarketsModel {
-    pub fn new(portfolio: Entity<Portfolio>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        portfolio: Entity<Portfolio>,
+        through: galata_desk_core::markets::Client,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let core = Core::get(cx);
         let stored = core.store.watchlist();
         let watched: Vec<MarketId> = stored
@@ -295,14 +295,10 @@ impl MarketsModel {
             .map(|w| w.markets().to_vec())
             .unwrap_or_default();
         // The feed's tasks run on the I/O runtime.
+        let environment = through.clone();
         let feed = {
             let _io = core.runtime.enter();
-            MarketFeed::live(
-                Http::at(core.info_url()),
-                core.ws_url(),
-                MarketPeriod::default(),
-                watched,
-            )
+            MarketFeed::through(through, MarketPeriod::default(), watched)
         };
         #[allow(unused_mut)]
         let mut snapshots = feed.snapshots();
@@ -347,9 +343,8 @@ impl MarketsModel {
         let mut this = Self {
             portfolio,
             feed,
+            through: environment,
             holds: ChartHolds::default(),
-            history: None,
-            funding: None,
             snapshot: MarketSnapshot::default(),
             watchlist: stored,
             period: MarketPeriod::default(),
@@ -385,27 +380,16 @@ impl MarketsModel {
         this
     }
 
-    /// Follow the shared watchlist as Settings now say: while galata-markets'
-    /// address and token are saved, the list is its; otherwise it is this
-    /// machine's, as before.
+    /// Follow the open environment's shared watchlist.
     pub(super) fn connect_shared(&mut self, cx: &mut Context<Self>) {
-        let core = Core::get(cx);
-        let token = core
-            .secrets
-            .get(galata_desk_core::risk::MARKETS_TOKEN_NAME)
-            .ok()
-            .flatten();
-        let (Some(url), Some(token)) = (core.markets_url.clone(), token) else {
-            self.shared = None;
-            self.restart_option_charts(cx);
-            return;
-        };
-        let client = SharedClient::new(url, token);
+        // The list is the open environment's galata-markets', asked with no
+        // address and no token saved here.
+        let client = SharedClient::through(&self.through);
         // The headless tests give the model its states directly.
         #[cfg(not(test))]
         let (feed, watch) = {
             let feed = {
-                let _io = core.runtime.enter();
+                let _io = Core::get(cx).runtime.enter();
                 SharedFeed::start(client.clone())
             };
             let mut states = feed.states();
@@ -475,10 +459,11 @@ impl MarketsModel {
     #[cfg(test)]
     pub(super) fn share_for_test(&mut self, state: SharedState, cx: &mut Context<Self>) {
         if self.shared.is_none() {
-            let url = galata_desk_core::risk::MarketsUrl::parse("http://127.0.0.1:9")
-                .expect("a loopback address");
+            let markets = galata_desk_core::markets::Client::new(
+                galata_desk_core::markets::Address::on_this_mac(9),
+            );
             self.shared = Some(SharedLink {
-                client: SharedClient::new(url, "stand-in"),
+                client: SharedClient::through(&markets),
                 state: SharedState::default(),
                 copying: false,
                 _feed: None,
@@ -1107,7 +1092,7 @@ impl MarketsModel {
                             m.derive = DeriveState::Ready { book, read_ms: now };
                         }
                         Ok(Err(
-                            shared::SharedError::NotGranted | shared::SharedError::TokenRefused,
+                            shared::SharedError::NotGranted | shared::SharedError::NotAdmitted,
                         )) => m.derive = DeriveState::Unavailable(POSITIONS_NEED_ACCESS),
                         // Kept as last read; a first failure is said.
                         _ => {
@@ -1316,7 +1301,8 @@ impl MarketsModel {
         let Some(config) = snapshot.config.config() else {
             return (Vec::new(), false);
         };
-        if config.network != Core::get(cx).network {
+        // An environment trades the main network alone.
+        if config.network != galata_desk_core::watcher::Network::Mainnet {
             return (Vec::new(), false);
         }
         let levels = config
@@ -1329,10 +1315,11 @@ impl MarketsModel {
         (levels, snapshot.editable().is_some())
     }
 
-    /// Ask the venue what each watched market is, once per session. A main
-    /// dex market has nothing to ask: it is crypto, its oracle the
-    /// validators'. A failed answer is asked again a minute later.
-    pub(super) fn want_about(&mut self, cx: &mut Context<Self>) {
+    /// Say what each watched main dex market is: crypto, its oracle the
+    /// validators'. What a builder dex market is, beyond its instrument
+    /// reference, galata-markets does not serve, and it is not asked of the
+    /// venue.
+    pub(super) fn want_about(&mut self) {
         let markets: Vec<MarketId> = self
             .snapshot
             .tiles
@@ -1345,78 +1332,6 @@ impl MarketsModel {
                     .put(market, galata_desk_core::market::about::About::main_dex());
             }
         }
-        // The headless tests do not reach the venue.
-        if cfg!(test) {
-            return;
-        }
-        let core = Core::get(cx);
-        let runtime = core.runtime.clone();
-        let info = galata_desk_core::venue::Info::new(Http::at(core.info_url()));
-        if !self.about.dexes_asked {
-            self.about.dexes_asked = true;
-            let (runtime, info) = (runtime.clone(), info.clone());
-            cx.spawn(async move |this, cx| {
-                let answer = runtime.spawn(async move { info.dex_infos().await }).await;
-                let _ = this.update(cx, |this, cx| match answer {
-                    Ok(Ok(dexes)) => {
-                        this.about.put_dexes(dexes);
-                        cx.notify();
-                    }
-                    _ => this.retry_about(None, cx),
-                });
-            })
-            .detach();
-        }
-        let wanted: Vec<MarketId> = self
-            .snapshot
-            .tiles
-            .iter()
-            .filter(|t| !t.unavailable && !t.market.dex().is_empty())
-            .map(|t| t.market.clone())
-            .filter(|m| self.about.get(m).is_none() && !self.about.asked.contains(m))
-            .collect();
-        for market in wanted {
-            self.about.asked.insert(market.clone());
-            let (runtime, info) = (runtime.clone(), info.clone());
-            cx.spawn(async move |this, cx| {
-                let coin = market.coin().to_string();
-                let answer = runtime
-                    .spawn(async move { info.perp_annotation(&coin).await })
-                    .await;
-                let _ = this.update(cx, |this, cx| match answer {
-                    Ok(Ok(annotation)) => {
-                        let about = galata_desk_core::market::about::About::of(
-                            &annotation.unwrap_or_default(),
-                            market.ticker(),
-                        );
-                        this.about.put(market, about);
-                        cx.notify();
-                    }
-                    _ => this.retry_about(Some(market), cx),
-                });
-            })
-            .detach();
-        }
-    }
-
-    /// Forget that `market` (or, for `None`, the dexes) was asked for, a
-    /// minute from now, so the next draw asks again.
-    fn retry_about(&mut self, market: Option<MarketId>, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(60))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match market {
-                    Some(m) => {
-                        this.about.asked.remove(&m);
-                    }
-                    None => this.about.dexes_asked = false,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// With no remembered watchlist, start from what the account holds, once
@@ -1611,6 +1526,20 @@ impl MarketsModel {
         )
     }
 
+    /// The periods offered: every one, but through galata-markets not the
+    /// one built from a candle its tape does not have.
+    pub(super) fn periods(&self) -> Vec<MarketPeriod> {
+        MarketPeriod::ALL
+            .into_iter()
+            .filter(|p| p.interval() != galata_desk_core::market::Interval::D3)
+            .collect()
+    }
+
+    /// What a tile says of a market that cannot be shown.
+    pub(super) fn unavailable_says(&self) -> &'static str {
+        "Not captured"
+    }
+
     /// What the feed last reported for `market`, or a blank tile.
     pub(super) fn tile_of(&self, market: &MarketId) -> Tile {
         self.snapshot
@@ -1619,23 +1548,13 @@ impl MarketsModel {
             .find(|t| &t.market == market)
             .cloned()
             .unwrap_or(Tile {
+                stale_secs: None,
                 market: market.clone(),
                 live: None,
                 stats: None,
                 max_leverage: None,
                 unavailable: false,
             })
-    }
-
-    /// The last price of `market`, while the feed has one.
-    #[cfg(feature = "shot")]
-    pub(super) fn last_price(&self, market: &MarketId) -> Option<Decimal> {
-        self.snapshot
-            .tiles
-            .iter()
-            .find(|t| &t.market == market)
-            .and_then(|t| t.live.as_ref())
-            .map(|l| l.last)
     }
 
     /// The account's positions and per-market PNL, for the tiles.

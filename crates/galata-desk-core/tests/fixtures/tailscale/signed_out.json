@@ -1,0 +1,8 @@
+{
+  "Version": "1.0.0",
+  "BackendState": "NeedsLogin",
+  "AuthURL": "",
+  "Self": {"HostName": "mac-one", "DNSName": "", "UserID": 0, "Online": false},
+  "Peer": null,
+  "User": null
+}

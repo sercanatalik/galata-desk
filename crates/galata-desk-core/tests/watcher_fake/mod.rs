@@ -1,5 +1,7 @@
-//! A stand-in for `galata-watcher-api`, answering with the answers recorded
-//! from the real one (`tests/fixtures/watcher`), and keeping its version
+//! A stand-in for `galata-watcher-api` as the desk reaches it: through
+//! galata-markets' forwarding route `/v1/watcher`, which holds the watcher's
+//! token, so the desk sends none. It answers with the answers recorded from
+//! the real one (`tests/fixtures/watcher`), and keeps its version
 //! rules: `PUT /config` needs the current version in `If-Match`, and a body
 //! naming an address, where an account's alias belongs or at all, is refused
 //! with the recorded problems.
@@ -17,8 +19,6 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-pub const TOKEN: &str = "fake-token-SECRET-123";
-
 /// One request the fake saw.
 #[derive(Debug, Clone)]
 pub struct Seen {
@@ -28,6 +28,9 @@ pub struct Seen {
     pub if_match: Option<String>,
     pub body: Option<Value>,
 }
+
+/// Where galata-markets forwards to the watcher.
+const FORWARDED: &str = "/v1/watcher";
 
 #[derive(Default)]
 pub struct Inner {
@@ -88,14 +91,24 @@ impl Fake {
         self.0.lock().unwrap().config.clone()
     }
 
-    /// Serve on a free local port. Returns `http://127.0.0.1:<port>`.
-    pub async fn serve(&self) -> String {
+    /// Serve on a free port on this Mac, as an environment's galata-markets
+    /// would. Returns the port.
+    pub async fn serve(&self) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr: SocketAddr = listener.local_addr().unwrap();
         let app = Router::new().fallback(handle).with_state(self.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{addr}")
+        addr.port()
     }
+}
+
+/// The watcher client the desk builds: through the galata-markets at
+/// `port` on this Mac.
+pub fn client(port: u16) -> galata_desk_core::watcher::Client {
+    use galata_desk_core::markets;
+    galata_desk_core::watcher::Client::through(markets::Client::new(markets::Address::on_this_mac(
+        port,
+    )))
 }
 
 pub fn fixture(name: &str) -> Value {
@@ -126,13 +139,19 @@ async fn handle(
             .and_then(|v: &header::HeaderValue| v.to_str().ok())
             .map(str::to_string)
     };
+    // The watcher's own path, under galata-markets' forwarding route.
+    let full = uri
+        .path_and_query()
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    let Some(path) = full.strip_prefix(FORWARDED).map(str::to_string) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let route = path.split('?').next().unwrap_or("").to_string();
     let mut i = fake.0.lock().unwrap();
     i.seen.push(Seen {
         method: method.clone(),
-        path: uri
-            .path_and_query()
-            .map(|p| p.to_string())
-            .unwrap_or_default(),
+        path,
         authorization: text(header::AUTHORIZATION),
         if_match: text(header::IF_MATCH),
         body: serde_json::from_slice(&body).ok(),
@@ -148,10 +167,7 @@ async fn handle(
         );
         return r;
     }
-    if text(header::AUTHORIZATION).as_deref() != Some(&format!("Bearer {TOKEN}")) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    match (method, uri.path()) {
+    match (method, route.as_str()) {
         (Method::GET, "/health") => {
             let mut h = fixture("health.json");
             h["config_version"] = json!(i.version);

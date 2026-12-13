@@ -1,0 +1,17 @@
+{
+  "Version": "1.0.0",
+  "BackendState": "Running",
+  "MagicDNSSuffix": "example-net.ts.net",
+  "Self": {"HostName": "mac-one", "DNSName": "mac-one.example-net.ts.net.", "UserID": 1001, "Online": true},
+  "Peer": {
+    "nodekey:01": {"HostName": "mac-two", "DNSName": "mac-two.example-net.ts.net.", "UserID": 1001, "Online": true},
+    "nodekey:02": {"HostName": "phone", "DNSName": "phone.example-net.ts.net.", "UserID": 1001, "Online": false},
+    "nodekey:03": {"HostName": "colleague", "DNSName": "colleague.example-net.ts.net.", "UserID": 1002, "Online": true},
+    "nodekey:04": {"HostName": "server", "DNSName": "server.example-net.ts.net.", "UserID": 2000, "Online": true}
+  },
+  "User": {
+    "1001": {"ID": 1001, "LoginName": "user@example.com", "DisplayName": "A User"},
+    "1002": {"ID": 1002, "LoginName": "colleague@example.com", "DisplayName": "A Colleague"},
+    "2000": {"ID": 2000, "LoginName": "tagged-devices", "DisplayName": "Tagged Devices"}
+  }
+}

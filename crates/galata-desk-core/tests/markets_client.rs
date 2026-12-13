@@ -6,19 +6,27 @@ use std::sync::{Arc, Mutex};
 
 use galata_desk_core::market::shared::{Client, Sampled, SharedError};
 use galata_desk_core::market::{Interval, MarketId};
-use galata_desk_core::risk::MarketsUrl;
 use galata_desk_core::rust_decimal::Decimal;
 use std::str::FromStr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// The shared client as the desk builds it: through the environment's
+/// galata-markets at `port` on this Mac, with no token of its own.
+fn shared(port: u16) -> Client {
+    let markets = galata_desk_core::markets::Client::new(
+        galata_desk_core::markets::Address::on_this_mac(port),
+    );
+    Client::through(&markets)
+}
+
 /// A stand-in galata-markets: each request's method and path answered by
 /// `answer`, and every path kept.
 async fn markets(
     answer: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
-) -> (MarketsUrl, Arc<Mutex<Vec<String>>>) {
+) -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = MarketsUrl::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let url = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let kept = seen.clone();
     let answer = Arc::new(answer);
@@ -77,7 +85,7 @@ fn bars(first: &str, second: &str) -> String {
 #[tokio::test]
 async fn an_options_mark_candles_are_asked_for_by_series_and_decoded_exactly() {
     let (url, seen) = markets(|_| (200, bars("100", "104.75"))).await;
-    let client = Client::new(url, "token");
+    let client = shared(url);
     let put = MarketId::option(PUT);
     let candles = client
         .candles(&put, Sampled::Mark, Interval::H2, T0, T0 + 4 * HOUR)
@@ -114,7 +122,7 @@ async fn an_options_mark_candles_are_asked_for_by_series_and_decoded_exactly() {
 #[tokio::test]
 async fn an_options_volatility_is_asked_for_as_the_iv_series() {
     let (url, seen) = markets(|_| (200, bars("0.55", "0.5125"))).await;
-    let client = Client::new(url, "token");
+    let client = shared(url);
     let candles = client
         .candles(
             &MarketId::option(PUT),
@@ -149,7 +157,7 @@ async fn three_day_candles_are_folded_from_daily_ones() {
         daily(3, "92", "93", "91", "92.5"),
     );
     let (url, seen) = markets(move |_| (200, body.clone())).await;
-    let client = Client::new(url, "token");
+    let client = shared(url);
     let candles = client
         .candles(
             &MarketId::option(PUT),
@@ -183,7 +191,7 @@ async fn a_refused_or_unreachable_answer_is_an_error_not_an_empty_chart() {
         )
     })
     .await;
-    let client = Client::new(url, "token");
+    let client = shared(url);
     let refused = client
         .candles(
             &MarketId::option(PUT),
@@ -198,7 +206,7 @@ async fn a_refused_or_unreachable_answer_is_an_error_not_an_empty_chart() {
         "{refused:?}"
     );
 
-    let gone = Client::new(MarketsUrl::parse("http://127.0.0.1:9").unwrap(), "token")
+    let gone = shared(9)
         .candles(
             &MarketId::option(PUT),
             Sampled::Mark,
@@ -259,10 +267,7 @@ async fn the_derive_subaccounts_are_read_and_summed_by_instrument() {
         }
     })
     .await;
-    let book = Client::new(url, "token")
-        .derive_book(Some(T0))
-        .await
-        .unwrap();
+    let book = shared(url).derive_book(Some(T0)).await.unwrap();
     assert_eq!(
         book.aliases,
         ["alpha_s1", "beta_s3", "gamma_s2"],
@@ -293,9 +298,9 @@ async fn the_derive_subaccounts_are_read_and_summed_by_instrument() {
 }
 
 #[tokio::test]
-async fn a_token_without_account_access_is_told_apart_from_an_empty_book() {
+async fn a_login_without_account_access_is_told_apart_from_an_empty_book() {
     let (url, _) = markets(|_| (403, r#"{"error":"not granted"}"#.into())).await;
-    let refused = Client::new(url, "token").derive_book(None).await;
+    let refused = shared(url).derive_book(None).await;
     assert!(
         matches!(refused, Err(SharedError::NotGranted)),
         "{refused:?}"
@@ -314,10 +319,7 @@ async fn fills_that_cannot_be_read_leave_the_trades_unknown_not_the_position() {
         }
     })
     .await;
-    let book = Client::new(url, "token")
-        .derive_book(Some(T0))
-        .await
-        .unwrap();
+    let book = shared(url).derive_book(Some(T0)).await.unwrap();
     let p = book.position("ETH-20301227-1600-P");
     assert!(p.total.is_some());
     assert_eq!(p.trades, None, "unknown, not empty");

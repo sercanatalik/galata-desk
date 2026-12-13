@@ -17,7 +17,7 @@ use galata_desk_core::rust_decimal::Decimal;
 #[cfg(not(test))]
 use galata_desk_core::watcher::WatcherFeed;
 use galata_desk_core::watcher::{
-    Accounts, Client, Direction, Level, WatcherConfig, WatcherError, WatcherSnapshot, WatcherUrl,
+    Accounts, Client, Direction, Level, WatcherConfig, WatcherError, WatcherSnapshot,
 };
 use gpui_kit::{App, AppContext, Context, Entity, Task};
 
@@ -43,8 +43,8 @@ pub struct WatcherLink {
     /// What a test's next save answers. Taken by that save.
     #[cfg(test)]
     pub next_outcome: Option<WatcherError>,
-    /// The venue's last prices, as a test gives them: a market not here is
-    /// not listed.
+    /// The last prices galata-markets states, as a test gives them: a
+    /// market not here has none.
     #[cfg(test)]
     pub mids: std::collections::HashMap<String, Decimal>,
     /// What a test's watcher answers to `GET /accounts`, and how many times
@@ -56,13 +56,12 @@ pub struct WatcherLink {
 }
 
 impl WatcherLink {
-    /// Connect to the watcher at `url` with `token`, and start reading it.
+    /// Connect to the watcher `client` reaches, and start reading it.
     #[cfg_attr(test, allow(unused_variables))]
-    pub fn start(url: WatcherUrl, token: String, cx: &mut App) -> Entity<Self> {
+    pub fn start_with(client: Client, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             #[cfg(not(test))]
             {
-                let client = Client::new(url.clone(), token);
                 let feed = {
                     let core = Core::get(cx);
                     let _io = core.runtime.enter();
@@ -89,7 +88,7 @@ impl WatcherLink {
             }
             #[cfg(test)]
             {
-                let _ = (Client::new(url, token), &cx);
+                let _ = (client, &cx);
                 Self {
                     snapshot: WatcherSnapshot::default(),
                     saved: Vec::new(),
@@ -207,7 +206,7 @@ impl WatcherLink {
                 Some(last) => last,
                 None => {
                     return Err(format!(
-                        "{market} is not listed on the venue, so no level was saved."
+                        "galata-markets states no price for {market}, so no level was saved."
                     ));
                 }
             };
@@ -220,7 +219,8 @@ impl WatcherLink {
         })
     }
 
-    /// The venue's mid price of `market`, or `None` when it isn't listed.
+    /// The mid of `market` as the environment's galata-markets states it,
+    /// or `None` where it states none. Never asked of a venue.
     #[cfg_attr(test, allow(unused_variables))]
     fn last_price(
         &self,
@@ -234,20 +234,23 @@ impl WatcherLink {
         #[cfg(not(test))]
         {
             let id = galata_desk_core::market::MarketId::new(market);
-            let core = Core::get(cx);
-            let (runtime, url) = (core.runtime.clone(), core.info_url());
-            let asking = runtime.spawn(async move {
-                let info =
-                    galata_desk_core::venue::Info::new(galata_desk_core::venue::Http::at(url));
-                info.mid(id.dex(), id.ticker()).await
-            });
             let market = market.to_string();
+            let markets = self.client.markets().clone();
+            let runtime = Core::get(cx).runtime.clone();
+            let asking = runtime.spawn(async move {
+                galata_desk_core::markets::hand::mid(
+                    &markets,
+                    galata_desk_core::market::PERPS_VENUE,
+                    id.ticker(),
+                )
+                .await
+            });
             cx.background_spawn(async move {
                 match asking.await {
                     Ok(Ok(mid)) => Ok(mid),
-                    Ok(Err(e)) => Err(format!(
-                        "{market}'s price could not be read: {}",
-                        crate::ui::explain(&e)
+                    Ok(Err(why)) => Err(format!(
+                        "{market}'s price could not be read: {}.",
+                        why.trim_end_matches('.')
                     )),
                     Err(_) => Err(format!("{market}'s price could not be read.")),
                 }
@@ -276,53 +279,6 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
-}
-
-/// What "Test connection" got: the watcher's health, its configuration, and
-/// when it watches every account, the accounts it lists.
-pub type TestAnswer = Result<
-    (
-        galata_desk_core::watcher::Health,
-        Result<WatcherConfig, WatcherError>,
-        Option<Accounts>,
-    ),
-    WatcherError,
->;
-
-/// What "Test connection" says about the answers it got: the watched
-/// accounts by venue and alias, never an address.
-pub fn describe_test(url: &WatcherUrl, answer: TestAnswer, now_ms: u64) -> (String, bool) {
-    match answer {
-        Err(WatcherError::Unreachable) => (format!("Nothing answered at {url}. Is the watcher running?"), true),
-        Err(e) => (e.to_string(), true),
-        Ok((_, Err(WatcherError::NoConfig), _)) => (
-            "Connected, but the watcher has no configuration yet. Write its first one, with its Telegram chat, as galata-watcher's README shows.".into(),
-            false,
-        ),
-        Ok((_, Err(e), _)) => (e.to_string(), true),
-        Ok((health, Ok(config), listed)) => {
-            let checked = health
-                .last_ok_ms
-                .map(|t| format!("last checked {}", ago(now_ms, t)))
-                .unwrap_or_else(|| "it has not checked yet".into());
-            let watching = match (&config.accounts, listed) {
-                (Some(_), _) => config.watched(),
-                (None, Some(listed)) if !listed.accounts.is_empty() => format!(
-                    "every account ({})",
-                    listed.accounts.iter().map(|a| a.account().to_string()).collect::<Vec<_>>().join(", ")
-                ),
-                (None, _) => "every account galata-markets serves it".into(),
-            };
-            (
-                format!(
-                    "Connected. Watching {watching} on {}, configuration version {}, {checked}.",
-                    config.network.label().to_lowercase(),
-                    config.version,
-                ),
-                false,
-            )
-        }
-    }
 }
 
 #[cfg(test)]

@@ -4,18 +4,15 @@
 
 use std::sync::Arc;
 
-use galata_desk_core::risk::{BookRisk, MARKETS_TOKEN_NAME, RiskError, RiskSnapshot};
+use galata_desk_core::risk::{BookRisk, RiskError, RiskSnapshot};
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 
-use super::watcher::{open_settings_page, open_tall};
-use crate::Core;
-use crate::desk::{Desk, Section};
+use super::watcher::open_tall;
+use crate::desk::Desk;
 use crate::risk::Risk;
 
 const NOW: u64 = 1_794_873_600_000;
-const MARKETS: &str = "http://100.64.0.7:8780";
-const TOKEN: &str = "test-markets-token";
 
 /// An invented book: two factors, one limit set.
 fn measured(minutes_ago: u64) -> BookRisk {
@@ -69,11 +66,9 @@ fn schema_2() -> BookRisk {
     .unwrap()
 }
 
-/// Open the app connected, save galata-markets in Settings when `saved`,
-/// and go to Risk.
+/// Open the development environment and go to its Risk.
 fn go_to_risk(
     cx: &mut TestAppContext,
-    saved: bool,
 ) -> (
     WindowHandle<Root>,
     Entity<Desk>,
@@ -81,19 +76,6 @@ fn go_to_risk(
     tempfile::TempDir,
 ) {
     let (window, desk, dir) = open_tall(cx);
-    if saved {
-        let settings = open_settings_page(cx, window, &desk);
-        cx.update_window(window.into(), |_, window, cx| {
-            settings.update(cx, |view, cx| {
-                view.set_markets_text(MARKETS, TOKEN, window, cx);
-                view.click_save_markets(window, cx);
-            });
-            window.render_frame(cx);
-            window.click("settings-done", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
     let risk = cx
         .update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -131,73 +113,8 @@ fn answered(book: BookRisk) -> RiskSnapshot {
 }
 
 #[gpui_kit::test]
-fn without_galata_markets_risk_says_where_to_connect_it(cx: &mut TestAppContext) {
-    let (window, desk, risk, _dir) = go_to_risk(cx, false);
-    cx.update_window(window.into(), |_, window, cx| {
-        assert_eq!(desk.read(cx).section(), Some(Section::Risk));
-        assert!(!risk.read(cx).connected());
-        assert_eq!(risk.read(cx).drawn().state, "not-connected");
-        assert!(window.try_find("risk-not-connected").is_some());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn saving_galata_markets_keeps_the_token_in_the_keychain_and_connects(cx: &mut TestAppContext) {
-    let (window, desk, risk, dir) = go_to_risk(cx, true);
-    cx.update_window(window.into(), |_, _, cx| {
-        assert!(risk.read(cx).connected());
-        assert_eq!(risk.read(cx).drawn().state, "loading");
-        let core = Core::get(cx);
-        assert_eq!(core.markets_url.as_ref().unwrap().as_str(), MARKETS);
-        assert_eq!(
-            core.secrets.get(MARKETS_TOKEN_NAME).unwrap().as_deref(),
-            Some(TOKEN)
-        );
-    })
-    .unwrap();
-    // The address is remembered; the token is in no file.
-    for entry in std::fs::read_dir(dir.path()).unwrap() {
-        let path = entry.unwrap().path();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            assert!(!text.contains(TOKEN), "{}", path.display());
-        }
-    }
-    // Removing it disconnects the section.
-    let settings = open_settings_page(cx, window, &desk);
-    cx.update_window(window.into(), |_, window, cx| {
-        settings.update(cx, |view, cx| view.click_remove_markets(window, cx));
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(window.into(), |_, _, cx| {
-        assert!(Core::get(cx).markets_url.is_none());
-        assert_eq!(Core::get(cx).secrets.get(MARKETS_TOKEN_NAME).unwrap(), None);
-        assert!(!risk.read(cx).connected());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn a_public_plain_http_address_is_refused(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = open_tall(cx);
-    let settings = open_settings_page(cx, window, &desk);
-    cx.update_window(window.into(), |_, window, cx| {
-        settings.update(cx, |view, cx| {
-            view.set_markets_text("http://203.0.113.5:8780", TOKEN, window, cx);
-            view.click_save_markets(window, cx);
-        });
-        assert!(Core::get(cx).markets_url.is_none());
-        assert_eq!(Core::get(cx).secrets.get(MARKETS_TOKEN_NAME).unwrap(), None);
-        let message = settings.read(cx).markets_message().unwrap();
-        assert!(message.starts_with("Not saved"), "{message}");
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
 fn a_measured_book_shows_its_figures_factors_limits_and_time(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(measured(3)));
     cx.update_window(window.into(), |_, window, cx| {
         let d = risk.read(cx).drawn();
@@ -228,7 +145,7 @@ fn a_measured_book_shows_its_figures_factors_limits_and_time(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn an_unmeasured_book_names_what_and_why_and_shows_no_var(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(unmeasured()));
     cx.update_window(window.into(), |_, window, cx| {
         let d = risk.read(cx).drawn();
@@ -243,7 +160,7 @@ fn an_unmeasured_book_names_what_and_why_and_shows_no_var(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn an_old_measurement_says_so_and_a_failed_read_keeps_the_last(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(
         cx,
         window,
@@ -269,9 +186,9 @@ fn an_old_measurement_says_so_and_a_failed_read_keeps_the_last(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn with_no_answer_risk_says_why_and_shows_no_figure(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     for (problem, state) in [
-        (RiskError::TokenRefused, "unreachable"),
+        (RiskError::NotAdmitted, "unreachable"),
         (RiskError::NotMeasured, "not-measured"),
     ] {
         give(
@@ -296,7 +213,7 @@ fn with_no_answer_risk_says_why_and_shows_no_figure(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn no_control_on_the_risk_screen_trades(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(measured(1)));
     cx.update_window(window.into(), |_, window, _| {
         for forbidden in [
@@ -313,7 +230,7 @@ fn no_control_on_the_risk_screen_trades(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn spot_and_perpetual_on_one_ticker_show_each_leg_and_the_net(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(schema_2()));
     cx.update_window(window.into(), |_, window, cx| {
         let d = risk.read(cx).drawn();
@@ -344,7 +261,7 @@ fn spot_and_perpetual_on_one_ticker_show_each_leg_and_the_net(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn options_held_show_gamma_and_vega_beside_the_var(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(schema_2()));
     cx.update_window(window.into(), |_, window, cx| {
         let d = risk.read(cx).drawn();
@@ -373,7 +290,7 @@ fn options_held_show_gamma_and_vega_beside_the_var(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_schema_1_measurement_states_the_breakdown_as_not_measured(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(measured(1)));
     cx.update_window(window.into(), |_, window, cx| {
         let d = risk.read(cx).drawn();
@@ -430,7 +347,7 @@ fn schema_3() -> BookRisk {
 
 #[gpui_kit::test]
 fn an_underlyings_option_risk_shows_greeks_ladders_and_expiries(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(schema_3()));
     cx.update_window(window.into(), |_, window, cx| {
         let d = risk.read(cx).drawn();
@@ -462,7 +379,7 @@ fn an_underlyings_option_risk_shows_greeks_ladders_and_expiries(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn ladders_unmeasured_for_one_underlying_name_why(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(schema_3()));
     cx.update_window(window.into(), |_, window, cx| {
         let d = risk.read(cx).drawn();
@@ -486,7 +403,7 @@ fn ladders_unmeasured_for_one_underlying_name_why(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_schema_2_measurement_states_the_option_risk_as_not_measured(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(schema_2()));
     cx.update_window(window.into(), |_, window, cx| {
         let d = risk.read(cx).drawn();
@@ -529,7 +446,7 @@ fn with_strategies(unmeasured_strategy: bool) -> BookRisk {
 
 #[gpui_kit::test]
 fn two_strategies_are_listed_a_hedge_said_as_such(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(with_strategies(false)));
     cx.update_window(window.into(), |_, window, cx| {
         assert!(window.try_find("risk-strategies").is_some());
@@ -549,7 +466,7 @@ fn two_strategies_are_listed_a_hedge_said_as_such(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn an_unmeasured_strategy_is_named_with_no_figures(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(with_strategies(true)));
     cx.update_window(window.into(), |_, window, cx| {
         assert!(window.try_find("risk-strategies").is_some());
@@ -565,7 +482,7 @@ fn an_unmeasured_strategy_is_named_with_no_figures(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_measurement_without_strategies_shows_no_table(cx: &mut TestAppContext) {
-    let (window, _desk, risk, _dir) = go_to_risk(cx, true);
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
     give(cx, window, &risk, answered(measured(1)));
     cx.update_window(window.into(), |_, window, _| {
         assert!(window.try_find("risk-strategies").is_none());

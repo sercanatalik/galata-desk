@@ -59,7 +59,6 @@ impl Tone {
 pub enum Glyph {
     Pencil,
     Cross,
-    Copy,
     /// A word in place of an icon: `Limit`, `Market`.
     Word(&'static str),
 }
@@ -89,8 +88,6 @@ pub type OnPress = Rc<dyn Fn(&'static str, u64, &mut Window, &mut App)>;
 pub struct Cell {
     parts: Vec<(SharedString, Tone)>,
     buttons: Vec<RowButton>,
-    /// Shown on hover: what the cell's words stand for.
-    tip: Option<SharedString>,
 }
 
 impl Cell {
@@ -98,7 +95,6 @@ impl Cell {
         Self {
             parts: vec![(text.into(), tone)],
             buttons: Vec::new(),
-            tip: None,
         }
     }
 
@@ -107,7 +103,6 @@ impl Cell {
         Self {
             parts: Vec::new(),
             buttons,
-            tip: None,
         }
     }
 
@@ -123,18 +118,6 @@ impl Cell {
     pub fn and(mut self, text: impl Into<SharedString>, tone: Tone) -> Self {
         self.parts.push((text.into(), tone));
         self
-    }
-
-    /// Explain the cell on hover.
-    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
-        self.tip = Some(tip.into());
-        self
-    }
-
-    /// The cell's tooltip, for tests.
-    #[cfg(test)]
-    pub fn tip_text(&self) -> Option<&str> {
-        self.tip.as_deref()
     }
 
     /// Buttons after the cell's text: a value with its edit control.
@@ -287,23 +270,6 @@ impl Grid {
         self.markets.get(ix)?.as_ref()
     }
 
-    /// What to say when there are no rows, from now on.
-    pub fn set_empty(&mut self, empty: impl Into<SharedString>) {
-        self.empty = empty.into();
-    }
-
-    /// What the table says when it has no rows, for tests.
-    #[cfg(test)]
-    pub fn empty_text(&self) -> String {
-        self.empty.to_string()
-    }
-
-    /// A cell as given, for tests: by its row as drawn and its column.
-    #[cfg(test)]
-    pub fn cell(&self, row_ix: usize, col_ix: usize) -> Option<&Cell> {
-        self.row(row_ix).and_then(|r| r.get(col_ix))
-    }
-
     /// A copy with the same columns, rows and button handler, for drawing
     /// the same list in a second place. Its sort is its own.
     pub fn mirror(&self) -> Grid {
@@ -346,20 +312,6 @@ impl Grid {
         }
         self.set_keyed_rows(cells, keys);
         self.markets = markets;
-    }
-
-    /// Press a row button, as a click on it does, for tests.
-    #[cfg(test)]
-    pub fn press(&self, id: &'static str, key: u64, window: &mut Window, cx: &mut App) {
-        if let Some(on_press) = &self.on_press {
-            on_press(id, key, window, cx);
-        }
-    }
-
-    /// How many columns the list has, for tests.
-    #[cfg(test)]
-    pub fn col_count(&self) -> usize {
-        self.cols.len()
     }
 
     /// Report presses of row buttons to `on_press`.
@@ -457,7 +409,6 @@ impl TableDelegate for Grid {
             let button = match b.glyph {
                 Glyph::Pencil => button.ghost().icon(crate::ui::pencil_icon()),
                 Glyph::Cross => button.ghost().icon(Icon::new(IconName::Close)),
-                Glyph::Copy => button.ghost().icon(Icon::new(IconName::Copy)),
                 // A word on its own reads as text: the outline says it can
                 // be pressed.
                 Glyph::Word(word) => button.outline().label(word),
@@ -482,7 +433,6 @@ impl TableDelegate for Grid {
                 .children(buttons)
                 .into_any_element();
         }
-        let tip = cell.tip.clone();
         h_flex()
             .id(ElementId::NamedInteger(
                 "cell".into(),
@@ -491,11 +441,6 @@ impl TableDelegate for Grid {
             .w_full()
             .gap_2()
             .when(numeric, |d| d.justify_end())
-            .when_some(tip, |d, tip| {
-                d.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                })
-            })
             .font_family(MONO)
             .text_size(px(12.5))
             .whitespace_nowrap()

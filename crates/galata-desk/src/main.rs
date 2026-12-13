@@ -1,20 +1,27 @@
 //! galata-desk: a native, read-only view of a Hyperliquid account's portfolio.
 
-mod connect;
+mod algos;
+mod book;
+mod book_funding;
+mod choosing;
 mod desk;
-mod funding;
+mod dialog;
+mod environment;
+mod funding_plot;
 mod grid;
-mod history;
 mod level_form;
 mod market_about;
 mod market_position;
 mod market_tile;
 mod markets;
+mod player;
 mod portfolio;
+mod records;
 mod risk;
 mod settings;
 #[cfg(feature = "shot")]
 mod shot;
+mod squawk;
 mod theme;
 mod ui;
 #[cfg(test)]
@@ -24,8 +31,6 @@ mod watcher_link;
 
 use std::sync::Arc;
 
-use galata_desk_core::network::{self, Network};
-use galata_desk_core::secrets::Secrets;
 use galata_desk_core::store::{QuickSizes, Store};
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
@@ -47,27 +52,12 @@ pub struct Core {
     /// on what they send back.
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub store: Store,
-    /// Where secrets are kept: the system keychain.
-    pub secrets: Arc<dyn Secrets>,
-    /// Which of the venue's networks is shown. Chosen in settings.
-    pub network: Network,
-    /// The user has allowed order actions on the main network. Chosen in
-    /// settings, off until then.
-    pub allow_mainnet_trading: bool,
     /// The order ticket's Quick buttons. Chosen in settings; always a list
     /// that keeps every rule.
     pub quick_sizes: QuickSizes,
-    /// Where galata-watcher answers, when one is connected in settings. Its
-    /// token is read from `secrets` when needed, never kept here.
-    pub watcher_url: Option<galata_desk_core::watcher::WatcherUrl>,
-    /// Where galata-markets answers, for the Risk section. Its token is read
-    /// from `secrets` when needed, never kept here.
-    pub markets_url: Option<galata_desk_core::watcher::WatcherUrl>,
-    /// `GALATA_DESK_INFO_URL` points the app at another info endpoint, for
-    /// development. It is used whatever the network.
-    pub info_override: Option<String>,
-    /// `GALATA_DESK_WS_URL` does the same for the market data stream.
-    pub ws_override: Option<String>,
+    /// What this start removed of what the desk kept before, said once
+    /// (`leftovers`).
+    pub leftovers_note: Option<String>,
 }
 
 impl Global for Core {}
@@ -77,60 +67,43 @@ impl Core {
         cx.global::<Core>()
     }
 
-    fn endpoints(&self) -> network::Endpoints {
-        network::endpoints(
-            self.network,
-            self.info_override.clone(),
-            self.ws_override.clone(),
-        )
-    }
-
-    /// The venue's info endpoint for the network in use.
-    pub fn info_url(&self) -> String {
-        self.endpoints().info_url
-    }
-
-    /// The venue's market data stream for the network in use.
-    pub fn ws_url(&self) -> String {
-        self.endpoints().ws_url
-    }
-
-    /// The addresses come from the development environment, not the network.
-    pub fn overridden(&self) -> bool {
-        self.endpoints().overridden
-    }
-
-    /// What is remembered across launches.
-    pub fn settings(&self) -> galata_desk_core::store::Settings {
-        galata_desk_core::store::Settings {
-            network: self.network,
-            allow_mainnet_trading: self.allow_mainnet_trading,
-            quick_sizes: self.quick_sizes.clone(),
-            watcher_url: self.watcher_url.clone(),
-            markets_url: self.markets_url.clone(),
+    /// Everything shared, for a start on `store`: what the desk kept before
+    /// is removed from `keychain` and the store first, once.
+    pub fn start(
+        runtime: Arc<tokio::runtime::Runtime>,
+        store: Store,
+        keychain: &dyn galata_desk_core::secrets::Secrets,
+    ) -> Core {
+        let leftovers_note =
+            galata_desk_core::leftovers::clean(&store, keychain).and_then(|cleaned| cleaned.note());
+        let settings = store.settings();
+        Core {
+            runtime,
+            store,
+            quick_sizes: settings.quick_sizes,
+            leftovers_note,
         }
+    }
+
+    /// What is remembered across launches: the quick sizes chosen here,
+    /// and everything else as the store holds it.
+    pub fn settings(&self) -> galata_desk_core::store::Settings {
+        let mut settings = self.store.settings();
+        settings.quick_sizes = self.quick_sizes.clone();
+        settings
     }
 }
 
-/// The system keychain. A screenshot run keeps its secrets in memory, so it
-/// can never read or change real ones.
-fn secrets() -> Arc<dyn Secrets> {
+/// The system keychain, where the desk kept its keys and tokens before. A
+/// screenshot run is given an empty one, so it can never change real ones.
+fn keychain() -> Box<dyn galata_desk_core::secrets::Secrets> {
     #[cfg(all(target_os = "macos", not(feature = "shot")))]
     {
-        Arc::new(galata_desk_core::secrets::Keychain::new())
+        Box::new(galata_desk_core::secrets::Keychain::new())
     }
     #[cfg(not(all(target_os = "macos", not(feature = "shot"))))]
     {
-        #[allow(unused_mut)]
-        let mut secrets = galata_desk_core::secrets::MemorySecrets::default();
-        // A screenshot of what galata-markets serves is given its token for
-        // the one run: `GALATA_DESK_SHOT_MARKETS_TOKEN`.
-        #[cfg(feature = "shot")]
-        if let Ok(token) = std::env::var("GALATA_DESK_SHOT_MARKETS_TOKEN") {
-            use galata_desk_core::secrets::Secrets as _;
-            let _ = secrets.set(galata_desk_core::risk::MARKETS_TOKEN_NAME, &token);
-        }
-        Arc::new(secrets)
+        Box::new(galata_desk_core::secrets::MemorySecrets::default())
     }
 }
 
@@ -182,20 +155,7 @@ fn main() {
             crate::markets::dock::register(cx);
             #[cfg(target_os = "macos")]
             set_dock_icon();
-            let store = store();
-            let settings = store.settings();
-            cx.set_global(Core {
-                runtime: Arc::new(runtime),
-                store,
-                secrets: secrets(),
-                network: settings.network,
-                allow_mainnet_trading: settings.allow_mainnet_trading,
-                quick_sizes: settings.quick_sizes,
-                watcher_url: settings.watcher_url,
-                markets_url: settings.markets_url,
-                info_override: std::env::var("GALATA_DESK_INFO_URL").ok(),
-                ws_override: std::env::var("GALATA_DESK_WS_URL").ok(),
-            });
+            cx.set_global(Core::start(Arc::new(runtime), store(), &*keychain()));
 
             // `GALATA_DESK_SIZE=1100x700` opens the window at another size.
             let (width, height) = std::env::var("GALATA_DESK_SIZE")
@@ -217,7 +177,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| desk::Desk::new(window, cx))
+                cx.new(|cx| desk::Desk::with_environments(window, cx))
             })
             .expect("the main window opens");
             #[cfg(feature = "shot")]

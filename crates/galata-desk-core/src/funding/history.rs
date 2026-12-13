@@ -193,6 +193,18 @@ impl History {
         (last < latest).then(|| (last + HOUR_MS, latest + HOUR_MS - 1))
     }
 
+    /// How many hours of the buckets `shown` hold no row. A bucket's rate is
+    /// the sum of the rows it has, so each such hour counts as nothing in it.
+    pub fn missing_hours(&self, shown: &Window) -> usize {
+        let (Some(oldest), Some(newest)) = (shown.buckets.first(), shown.buckets.last()) else {
+            return 0;
+        };
+        let span = shown.resolution.bucket_hours() * HOUR_MS;
+        let start = (oldest.end_ms + HOUR_MS).saturating_sub(span);
+        let hours = ((newest.end_ms - start) / HOUR_MS + 1) as usize;
+        hours.saturating_sub(self.rows.range(start..=newest.end_ms).count())
+    }
+
     /// The window `resolution` shows, as far as it has loaded.
     ///
     /// Buckets end at the newest row and run backwards, so every bucket is

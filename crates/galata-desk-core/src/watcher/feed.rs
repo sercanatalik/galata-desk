@@ -29,7 +29,9 @@ pub const ALERTS_KEPT: usize = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
     Unreachable,
-    TokenRefused,
+    /// galata-markets, which the watcher is reached through, did not admit
+    /// this login.
+    NotAdmitted,
     /// Some other answer, by its status.
     Unexpected(u16),
 }
@@ -38,7 +40,7 @@ impl Problem {
     fn of(e: &WatcherError) -> Self {
         match e {
             WatcherError::Unreachable => Self::Unreachable,
-            WatcherError::TokenRefused => Self::TokenRefused,
+            WatcherError::NotAdmitted => Self::NotAdmitted,
             WatcherError::Unexpected { status } => Self::Unexpected(*status),
             // Not answers to a read.
             WatcherError::NoConfig
@@ -51,7 +53,7 @@ impl Problem {
     pub fn message(self) -> String {
         match self {
             Self::Unreachable => WatcherError::Unreachable.to_string(),
-            Self::TokenRefused => WatcherError::TokenRefused.to_string(),
+            Self::NotAdmitted => WatcherError::NotAdmitted.to_string(),
             Self::Unexpected(status) => WatcherError::Unexpected { status }.to_string(),
         }
     }

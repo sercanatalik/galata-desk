@@ -108,7 +108,7 @@ fn measure(colour: ColourBy, tile: &Tile) -> Option<f64> {
     match colour {
         ColourBy::Change => tile.stats.as_ref().map(|s| s.change),
         ColourBy::Volatility => tile.stats.as_ref().and_then(|s| s.volatility),
-        ColourBy::Funding => tile.live.as_ref().and_then(|l| l.funding.to_f64()),
+        ColourBy::Funding => tile.live.as_ref().and_then(|l| l.funding?.to_f64()),
     }
 }
 

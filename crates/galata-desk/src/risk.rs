@@ -15,20 +15,21 @@
 //! the book's VaR (a hedge's negative, and said so), what no strategy
 //! accounts for, and the diversification; or why none is stated.
 //!
-//! galata-markets' address is saved in Settings and its token in the
-//! keychain. The section reads it every 30 seconds while an account is
-//! connected; [`Risk::reconnect`] starts again after Settings change it.
+//! The section reads the open environment's galata-markets every 30
+//! seconds; it admits this Mac by its Tailscale login, so no address or
+//! token is kept for it ([`Risk::of_environment`]).
 
 use std::cell::RefCell;
 
 use galata_desk_core::market::feed::{Clock, system_clock};
 #[cfg(not(test))]
-use galata_desk_core::risk::{Client, RiskFeed};
-use galata_desk_core::risk::{MARKETS_TOKEN_NAME, Measurement, RiskError, RiskSnapshot};
+use galata_desk_core::risk::RiskFeed;
+use galata_desk_core::risk::{Measurement, RiskError, RiskSnapshot};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Task, TestSupportExt, Window, div, px};
 
+#[cfg(not(test))]
 use crate::Core;
 use crate::theme::Palette;
 use crate::ui;
@@ -40,7 +41,7 @@ pub const STALE_MS: u64 = 15 * 60 * 1000;
 /// What the section last drew, for tests.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drawn {
-    /// `not-connected`, `loading`, `unreachable`, `not-measured`,
+    /// `loading`, `unreachable`, `not-measured`,
     /// `measured` or `unmeasured`.
     pub state: &'static str,
     /// The cards along the top, as `name: value`.
@@ -92,8 +93,6 @@ pub struct Drawn {
 
 pub struct Risk {
     snapshot: RiskSnapshot,
-    /// An address and a token are saved.
-    connected: bool,
     clock: Clock,
     drawn: RefCell<Drawn>,
     #[cfg(not(test))]
@@ -102,56 +101,51 @@ pub struct Risk {
 }
 
 impl Risk {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    /// The open environment's Risk, read through `client`: `None` in a
+    /// screenshot run, which is handed what it shows.
+    pub fn of_environment(
+        client: Option<galata_desk_core::markets::Client>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        #[cfg_attr(test, allow(unused_mut))]
         let mut this = Self {
             snapshot: RiskSnapshot::default(),
-            connected: false,
             clock: system_clock(),
             drawn: RefCell::new(Drawn::default()),
             #[cfg(not(test))]
             _feed: None,
             _watch: Task::ready(()),
         };
-        this.reconnect(cx);
+        // The headless tests give the view its snapshots directly.
+        #[cfg(not(test))]
+        if let Some(client) = client {
+            let feed = {
+                let _io = Core::get(cx).runtime.enter();
+                RiskFeed::start(client)
+            };
+            this.watch(&feed, cx);
+            this._feed = Some(feed);
+        }
+        #[cfg(test)]
+        let _ = (client, cx);
         this
     }
 
-    /// Read galata-markets as Settings now say: a new reader when an address
-    /// and token are saved, none otherwise.
-    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
-        let core = Core::get(cx);
-        let token = core.secrets.get(MARKETS_TOKEN_NAME).ok().flatten();
-        let url = core.markets_url.clone();
-        self.snapshot = RiskSnapshot::default();
-        self.connected = url.is_some() && token.is_some();
-        // The headless tests give the view its snapshots directly.
-        #[cfg(not(test))]
-        {
-            self._feed = None;
-            self._watch = Task::ready(());
-            if let (Some(url), Some(token)) = (url, token) {
-                let feed = {
-                    let _io = core.runtime.enter();
-                    RiskFeed::start(Client::new(url, token))
-                };
-                let mut snapshots = feed.snapshots();
-                self._watch = cx.spawn(async move |this, cx| {
-                    while snapshots.changed().await.is_ok() {
-                        let snapshot = snapshots.borrow_and_update().clone();
-                        if this
-                            .update(cx, |this: &mut Self, cx| this.set_snapshot(snapshot, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
-                self._feed = Some(feed);
+    /// Show each snapshot `feed` reads, for as long as the view lives.
+    #[cfg(not(test))]
+    fn watch(&mut self, feed: &RiskFeed, cx: &mut Context<Self>) {
+        let mut snapshots = feed.snapshots();
+        self._watch = cx.spawn(async move |this, cx| {
+            while snapshots.changed().await.is_ok() {
+                let snapshot = snapshots.borrow_and_update().clone();
+                if this
+                    .update(cx, |this: &mut Self, cx| this.set_snapshot(snapshot, cx))
+                    .is_err()
+                {
+                    break;
+                }
             }
-        }
-        #[cfg(test)]
-        let _ = (url, token);
-        cx.notify();
+        });
     }
 
     pub fn set_snapshot(&mut self, snapshot: RiskSnapshot, cx: &mut Context<Self>) {
@@ -178,18 +172,6 @@ impl Risk {
     }
 
     fn body(&self, drawn: &mut Drawn) -> AnyElement {
-        if !self.connected {
-            drawn.state = "not-connected";
-            return ui::panel()
-                .id("risk-not-connected")
-                .test_support()
-                .p_5()
-                .gap_2()
-                .child(ui::label(
-                    "The book's risk comes from galata-markets. Connect it in Settings, under galata-markets, with its address and the desk's token.",
-                ))
-                .into_any_element();
-        }
         if let Some(problem) = &self.snapshot.problem {
             drawn.problem = problem.to_string();
         }
@@ -998,10 +980,6 @@ impl Risk {
 
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
-    }
-
-    pub fn connected(&self) -> bool {
-        self.connected
     }
 }
 

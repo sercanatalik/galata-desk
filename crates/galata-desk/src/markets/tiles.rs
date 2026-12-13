@@ -474,7 +474,7 @@ impl TilesPanel {
                     div()
                         .text_size(px(12.))
                         .text_color(Palette::muted())
-                        .child("Unavailable"),
+                        .child(self.model.read(cx).unavailable_says()),
                 )
                 .child(h_flex().child(remove_labelled(ix, &market, cx)))
                 .into_any_element()
@@ -502,6 +502,12 @@ impl TilesPanel {
             // What a screen reader says for the tile.
             if let Some(live) = &tile.live {
                 name.push_str(&format!(", last {}", f::price(live.last)));
+                if let Some(secs) = tile.stale_secs {
+                    name.push_str(&format!(
+                        ", stale {}",
+                        galata_desk_core::market::feed::age_words(secs)
+                    ));
+                }
             }
             if let Some(s) = stats {
                 name.push_str(&format!(", {}", f::pct_signed_f(s.change, 2)));
@@ -572,6 +578,20 @@ impl TilesPanel {
                             }
                             None => pending(110., 22.),
                         })
+                        // A price past its allowance says so, with its age.
+                        .children(tile.stale_secs.map(|secs| {
+                            let says = format!(
+                                "stale {}",
+                                galata_desk_core::market::feed::age_words(secs)
+                            );
+                            div()
+                                .id(("tile-stale", ix))
+                                .aria_label(says.clone())
+                                .text_size(px(10.5))
+                                .text_color(Palette::amber_text())
+                                .child(says)
+                                .test_support()
+                        }))
                         .child(div().flex_1())
                         // Sorted by funding, the tile shows what it is sorted by.
                         .child(
@@ -583,11 +603,11 @@ impl TilesPanel {
                         .child(match (by_funding, &tile.live, stats) {
                             (true, Some(live), _) => div()
                                 .id(("tile-vol", ix))
-                                .aria_label(f::funding_hourly(live.funding))
+                                .aria_label(unknown_or(live.funding, f::funding_hourly))
                                 .font_family(MONO)
                                 .text_size(px(10.5))
                                 .text_color(soft)
-                                .child(f::funding_hourly(live.funding))
+                                .child(unknown_or(live.funding, f::funding_hourly))
                                 .test_support()
                                 .into_any_element(),
                             (false, _, Some(s)) => div()
@@ -860,4 +880,10 @@ fn remove_button(ix: usize, market: &MarketId, cx: &mut Context<TilesPanel>) -> 
         .accessibility_label(format!("Remove {}", market.ticker()))
         .tooltip("Remove from the watchlist")
         .on_click(cx.listener(move |this, _, _, cx| this.remove(&market, cx)))
+}
+
+/// A figure galata-markets may not know yet: said to be unknown, never
+/// written as a zero.
+pub(super) fn unknown_or<T>(value: Option<T>, write: impl Fn(T) -> String) -> String {
+    value.map_or_else(|| "Unknown".to_string(), write)
 }
