@@ -159,7 +159,7 @@ pub fn draw(footer: &Footer, cx: &mut gpui_kit::Context<Desk>) -> AnyElement {
         .xsmall()
         .ghost()
         .label(SharedString::from(footer.squawk.clone()))
-        .tooltip("Open or close Squawk")
+        .tooltip("Squawk is in Watcher")
         .on_click(cx.listener(|desk, _, _, cx| desk.toggle_squawk(cx)));
     h_flex()
         .id("footer")

@@ -5,6 +5,9 @@
 
 use galata_desk_core::risk::{Books, Measurement};
 
+/// One risk limit: its name, state, figure and limit.
+pub type LimitRow = (String, String, Option<f64>, Option<f64>);
+
 /// "Close to limit" from 85% of it (decided on the owner's delegation,
 /// 2026-12-13: one threshold for the whole desk).
 pub const CLOSE_PCT: f64 = 85.0;

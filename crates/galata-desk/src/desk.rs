@@ -64,8 +64,6 @@ enum Stage {
         squawk: Entity<Squawk>,
         /// Which of the environment's sections is showing.
         room: Room,
-        /// Squawk's panel, open over the section from the footer.
-        squawk_open: bool,
         /// The user asked to switch while an order action awaited its
         /// answer, and has not yet confirmed leaving it.
         leaving: bool,
@@ -74,6 +72,8 @@ enum Stage {
         _guards: Subscription,
         /// Hands Algos the lines Portfolio reads.
         _algo_lines: Subscription,
+        /// Hands Watcher the book's risk limits.
+        _limits: Subscription,
     },
 }
 
@@ -117,6 +117,13 @@ impl Room {
             Room::Watcher => "Watcher",
         }
     }
+}
+
+/// What Watcher's Squawk panel says of following the environment.
+pub fn squawk_note(environment: &str) -> String {
+    format!(
+        "Squawk follows the environment: these are {environment}'s clips. Switching stops them at once, and nothing queued carries over. The watcher and the voice service are found through {environment}'s galata-markets, so there is no address or token to enter for either."
+    )
 }
 
 /// The environment marker in words: `production · REAL ACCOUNTS`.
@@ -451,6 +458,14 @@ impl Desk {
             let link = watcher_link.clone();
             cx.new(|cx| WatcherSection::new(link, window, cx))
         };
+        // Watcher's whole-book rows read the environment's risk limits.
+        let _limits = cx.observe(&risk, {
+            let watcher = watcher.clone();
+            move |_, risk, cx| {
+                let limits = risk.read(cx).limits();
+                watcher.update(cx, |view, cx| view.set_limits(limits, cx));
+            }
+        });
         // Markets draws the watcher's call levels from the same link.
         markets.update(cx, |view, cx| {
             view.set_watcher(Some(watcher_link.clone()), cx)
@@ -472,24 +487,19 @@ impl Desk {
             squawk,
             // An environment opens on its book.
             room: Room::Portfolio,
-            squawk_open: false,
             leaving: false,
             _changes,
             _guards,
             _algo_lines,
+            _limits,
         };
         cx.notify();
     }
 
     /// Show one of the environment's sections.
     pub fn show_room(&mut self, to: Room, cx: &mut Context<Self>) {
-        if let Stage::Open {
-            room, squawk_open, ..
-        } = &mut self.stage
-        {
+        if let Stage::Open { room, .. } = &mut self.stage {
             *room = to;
-            // Choosing a section closes Squawk's panel over it.
-            *squawk_open = false;
             cx.notify();
         }
     }
@@ -503,12 +513,9 @@ impl Desk {
         self.show_room(Room::History, cx);
     }
 
-    /// Open or close Squawk's panel over the section shown.
+    /// Show Squawk's panel: it lives in Watcher.
     pub fn toggle_squawk(&mut self, cx: &mut Context<Self>) {
-        if let Stage::Open { squawk_open, .. } = &mut self.stage {
-            *squawk_open = !*squawk_open;
-            cx.notify();
-        }
+        self.show_room(Room::Watcher, cx);
     }
 
     /// The top bar's tab at `ix` was chosen.
@@ -742,7 +749,6 @@ impl Render for Desk {
                 algos,
                 squawk,
                 room,
-                squawk_open,
                 environment,
                 ..
             } => {
@@ -796,31 +802,38 @@ impl Render for Desk {
                                 .into_any_element(),
                             Room::History => records.clone().into_any_element(),
                             Room::Risk => risk.clone().into_any_element(),
-                            Room::Watcher => watcher.clone().into_any_element(),
-                            Room::Algos => algos.clone().into_any_element(),
-                        };
-                        // Squawk's panel, over the section, from the footer.
-                        let body = if *squawk_open {
-                            div()
-                                .relative()
+                            // Squawk is controlled from Watcher
+                            // (`redesign-desk-watcher`): its panel, its
+                            // messages and its settings beside the levels.
+                            Room::Watcher => h_flex()
                                 .size_full()
-                                .child(body)
+                                .items_start()
+                                .child(div().flex_1().min_w_0().h_full().child(watcher.clone()))
                                 .child(
-                                    deferred(
-                                        div()
-                                            .id("squawk-panel")
-                                            .absolute()
-                                            .inset_0()
-                                            .occlude()
-                                            .bg(cx.theme().background)
-                                            .child(squawk.clone())
-                                            .test_support(),
-                                    )
-                                    .with_priority(2),
+                                    v_flex()
+                                        .id("squawk-panel")
+                                        .w(gpui_kit::px(520.))
+                                        .flex_shrink_0()
+                                        .h_full()
+                                        .border_l_1()
+                                        .border_color(Palette::line())
+                                        .child(
+                                            div()
+                                                .id("squawk-follows")
+                                                .px_4()
+                                                .pt_3()
+                                                .text_size(gpui_kit::px(12.))
+                                                .text_color(Palette::muted())
+                                                .child(gpui_kit::SharedString::from(squawk_note(
+                                                    &environment.read(cx).name(),
+                                                )))
+                                                .test_support(),
+                                        )
+                                        .child(div().flex_1().min_h_0().child(squawk.clone()))
+                                        .test_support(),
                                 )
-                                .into_any_element()
-                        } else {
-                            body
+                                .into_any_element(),
+                            Room::Algos => algos.clone().into_any_element(),
                         };
                         (Some(tabs), Some(status), body, Some(footer))
                     }

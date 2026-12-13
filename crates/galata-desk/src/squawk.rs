@@ -435,6 +435,20 @@ impl Squawk {
             .map(|item| (item.entry.kind.replace('_', " "), item.entry.time_ms))
     }
 
+    /// The number of the last clip spoken, which Replay last plays again.
+    pub fn last_spoken_seq(&self) -> Option<u64> {
+        self.rules
+            .items()
+            .filter(|item| {
+                matches!(
+                    item.state,
+                    State::Spoken | State::Speaking | State::Replaying
+                )
+            })
+            .map(|item| item.entry.seq)
+            .max()
+    }
+
     /// The voice service, as the footer states it: `None` while it is
     /// unknown.
     pub fn voice_answers(&self) -> Option<bool> {
@@ -762,6 +776,15 @@ impl Squawk {
                     }))
             }))
             .child(div().flex_1())
+            // Replay the last clip spoken (`redesign-desk-watcher`).
+            .children(self.last_spoken_seq().map(|seq| {
+                button("sq-replay-last", "Replay last").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let commands = this.rules.choose(seq);
+                        this.act(commands, cx);
+                    },
+                ))
+            }))
             .child(
                 button(
                     "sq-mute",

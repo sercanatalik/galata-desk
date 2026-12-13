@@ -272,6 +272,32 @@ pub struct Health {
     pub last_error: Option<String>,
     pub last_error_ms: Option<u64>,
     pub config_version: Option<u64>,
+    /// When the watcher last read the book's risk limits, and the last
+    /// error of that read; `None` from a watcher that states neither
+    /// (`redesign-desk-watcher`).
+    #[serde(default)]
+    pub limits: Option<LimitsRead>,
+}
+
+/// The watcher's read of the book's risk limits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct LimitsRead {
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub last_read_ms: Option<u64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_error_ms: Option<u64>,
+}
+
+impl LimitsRead {
+    /// Whether it read the limits within `stale_ms` of `now_ms`.
+    pub fn reading(&self, now_ms: u64, stale_ms: u64) -> bool {
+        self.last_read_ms
+            .is_some_and(|at| now_ms.saturating_sub(at) <= stale_ms)
+    }
 }
 
 /// One row of `GET /alerts`.

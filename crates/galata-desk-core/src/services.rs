@@ -181,6 +181,7 @@ mod tests {
             last_error: error.map(|(e, _)| e.to_string()),
             last_error_ms: error.map(|(_, at)| at),
             config_version: None,
+            limits: None,
         }
     }
 

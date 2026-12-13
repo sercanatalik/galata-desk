@@ -695,3 +695,15 @@ async fn the_books_net_and_its_sub_books_are_read_through_the_client() {
     assert_eq!(books.groups[1].vega, None);
     assert_eq!(m.limits["max_var_99_usd"].limit, Some(20.0));
 }
+
+#[tokio::test]
+async fn the_watchers_read_of_the_limits_is_read_and_absent_is_unknown() {
+    let lab = StandIn::start("lab").await;
+    let watcher = galata_desk_core::watcher::Client::through(lab.client());
+    assert_eq!(watcher.health().await.unwrap().limits, None);
+    lab.watcher_says(Some(json!({"last_ok_ms": 1,
+        "limits": {"read": true, "last_read_ms": 900000, "last_error": null}})));
+    let limits = watcher.health().await.unwrap().limits.expect("stated");
+    assert_eq!(limits.last_read_ms, Some(900_000));
+    assert!(limits.reading(901_000, 60_000));
+}

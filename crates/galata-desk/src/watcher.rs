@@ -50,6 +50,9 @@ pub struct WatcherSection {
     message: Option<(SharedString, bool)>,
     /// The alert history is listed only when asked for.
     show_history: bool,
+    /// The book's risk limits as galata-markets' risk states them: name,
+    /// state, figure and limit (`redesign-desk-watcher`).
+    limits: Option<Vec<crate::risk_overview::LimitRow>>,
     _changes: [Subscription; 2],
 }
 
@@ -76,6 +79,7 @@ impl WatcherSection {
             move_pct,
             message: None,
             show_history: false,
+            limits: None,
             _changes: [on_add, link_changes],
         };
         this.on_snapshot(&link, window, cx);
@@ -873,6 +877,7 @@ impl gpui_kit::Render for WatcherSection {
                             .child(text)
                     }))
                     .child(self.levels_panel(editable, cx))
+                    .child(self.limits_panel(now, cx))
                     .child(
                         h_flex()
                             .gap_4()
@@ -894,6 +899,75 @@ impl gpui_kit::Render for WatcherSection {
                     .when(self.show_history, |d| d.child(self.history_panel(now, cx))),
             )
             .test_support()
+    }
+}
+
+/// How long a watcher's read of the limits stays its word that it reads
+/// them.
+const LIMITS_READ_STALE_MS: u64 = 30 * 60 * 1000;
+
+impl WatcherSection {
+    /// The book's risk limits, from the open environment's risk.
+    pub fn set_limits(
+        &mut self,
+        limits: Option<Vec<crate::risk_overview::LimitRow>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.limits != limits {
+            self.limits = limits;
+            cx.notify();
+        }
+    }
+
+    /// One whole-book row per risk limit: alert when it is crossed, its
+    /// state (close from 85%), and whether the watcher reads the limits.
+    pub fn limit_rows(&self, now_ms: u64, cx: &gpui_kit::App) -> Vec<String> {
+        let reading = self
+            .snapshot(cx)
+            .health
+            .as_ref()
+            .and_then(|h| h.limits.as_ref())
+            .map(|l| l.reading(now_ms, LIMITS_READ_STALE_MS));
+        let reads = match reading {
+            Some(true) => "the watcher reads the limits",
+            Some(false) => "the watcher is not reading the limits",
+            None => "whether the watcher reads the limits is unknown",
+        };
+        let Some(limits) = &self.limits else {
+            return vec![format!(
+                "Whole book: the risk limits are being read; {reads}"
+            )];
+        };
+        if limits.is_empty() {
+            return vec![format!("Whole book: no risk limit is stated; {reads}")];
+        }
+        limits
+            .iter()
+            .map(|(name, state, figure, limit)| {
+                let state = match (state.as_str(), figure, limit) {
+                    ("within", Some(f), Some(l)) if *l > 0.0 && f / l * 100.0 >= crate::risk_overview::CLOSE_PCT => {
+                        format!("close, {:.0}% of the limit", f / l * 100.0)
+                    }
+                    ("within", _, _) => "within".to_string(),
+                    ("breached", _, _) => "breached".to_string(),
+                    ("not_set", _, _) => "not set".to_string(),
+                    (other, _, _) => other.replace('_', " "),
+                };
+                format!("Whole book \u{00B7} {name} \u{00B7} alert when the limit is crossed \u{00B7} {state} \u{00B7} {reads}")
+            })
+            .collect()
+    }
+
+    fn limits_panel(&self, now_ms: u64, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.limit_rows(now_ms, cx);
+        v_flex()
+            .id("watcher-limits")
+            .gap_1()
+            .aria_label(rows.join(". "))
+            .child(heading("RISK LIMITS"))
+            .children(rows.into_iter().map(|r| ui::label(SharedString::from(r))))
+            .test_support()
+            .into_any_element()
     }
 }
 

@@ -640,3 +640,24 @@ fn a_switch_stops_the_clip_drops_the_queue_and_the_next_heard_is_the_other_envir
     assert_eq!(file["squawk"]["last"]["production"], 3, "{file}");
     assert_eq!(file["squawk"]["last"]["development"], 1, "{file}");
 }
+
+// ---- Squawk in Watcher (`redesign-desk-watcher`) --------------------------------
+
+#[gpui_kit::test]
+fn squawk_is_controlled_from_watcher_with_replay_last_and_the_note_on_switching(
+    cx: &mut TestAppContext,
+) {
+    let s = stage(cx);
+    // The footer's Squawk item shows Watcher, where the panel lives.
+    assert_eq!(cx.update(|cx| s.room.read(cx).room()), Some(Room::Watcher));
+    assert!(s.shown(cx, "squawk-panel") && s.shown(cx, "squawk-follows"));
+    assert!(!Room::ALL.iter().any(|r| r.name() == "Squawk"));
+    // A clip spoken can be replayed from the panel.
+    s.read(cx, vec![entry(5, Topic::Markets)]);
+    s.end(cx);
+    assert!(s.shown(cx, "sq-replay-last"));
+    s.click(cx, "sq-replay-last");
+    assert!(s.update(cx, |view, _| view.rules().replaying()));
+    // The note names the environment Squawk follows.
+    assert!(crate::desk::squawk_note("development").contains("development's clips"));
+}

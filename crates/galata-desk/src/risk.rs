@@ -158,6 +158,19 @@ impl Risk {
         });
     }
 
+    /// The book's risk limits, by name: state, figure and limit; `None`
+    /// until the book has been read.
+    pub fn limits(&self) -> Option<Vec<crate::risk_overview::LimitRow>> {
+        let book = self.snapshot.book.as_ref()?;
+        Some(
+            book.measurement
+                .limits
+                .iter()
+                .map(|(name, l)| (name.clone(), l.state.clone(), l.figure, l.limit))
+                .collect(),
+        )
+    }
+
     /// What protects the book, as the Portfolio section read it.
     pub fn set_protection(
         &mut self,

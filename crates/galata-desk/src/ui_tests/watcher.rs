@@ -62,6 +62,7 @@ pub fn answered(config: ConfigState, now_ms: u64) -> WatcherSnapshot {
             last_error: None,
             last_error_ms: None,
             config_version: config.config().map(|c| c.version),
+            limits: None,
         }),
         config,
         alerts: Vec::new(),
@@ -1501,6 +1502,74 @@ fn the_every_market_settings_save_through_the_watcher_and_a_conflict_overwrites_
             "{:?}",
             message.label()
         );
+    })
+    .unwrap();
+}
+
+// ---- Whole-book limit rows (`redesign-desk-watcher`) ---------------------------
+
+#[gpui_kit::test]
+fn each_risk_limit_has_a_whole_book_row_and_says_whether_the_watcher_reads_them(
+    cx: &mut TestAppContext,
+) {
+    let (window, desk, link, _dir) = configured(cx);
+    let section = go_to_watcher(cx, window, &desk);
+    let limits = |rows: &[(&str, &str, Option<f64>, Option<f64>)]| {
+        Some(
+            rows.iter()
+                .map(|(n, s, f, l)| (n.to_string(), s.to_string(), *f, *l))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let rows = |cx: &mut TestAppContext| cx.update(|cx| section.read(cx).limit_rows(now(), cx));
+    // A watcher that states nothing of the limits: unknown.
+    cx.update(|cx| {
+        section.update(cx, |s, cx| {
+            s.set_limits(
+                limits(&[
+                    ("var_99", "within", Some(600.0), Some(1000.0)),
+                    ("gross", "within", Some(900.0), Some(1000.0)),
+                    ("factor_share", "breached", Some(80.0), Some(50.0)),
+                ]),
+                cx,
+            )
+        })
+    });
+    let r = rows(cx);
+    assert!(
+        r[0].contains("var_99 \u{00B7} alert when the limit is crossed \u{00B7} within"),
+        "{}",
+        r[0]
+    );
+    assert!(r[1].contains("close, 90% of the limit"), "{}", r[1]);
+    assert!(r[2].contains("breached"), "{}", r[2]);
+    assert!(
+        r[0].ends_with("whether the watcher reads the limits is unknown"),
+        "{}",
+        r[0]
+    );
+    // The watcher read them a minute ago, then not for an hour.
+    for (ago, word) in [
+        (60_000, "the watcher reads the limits"),
+        (60 * 60_000, "the watcher is not reading the limits"),
+    ] {
+        cx.update(|cx| {
+            link.update(cx, |link, cx| {
+                let mut s = link.snapshot().clone();
+                s.health.as_mut().unwrap().limits = Some(galata_desk_core::watcher::LimitsRead {
+                    read: true,
+                    last_read_ms: Some(now() - ago),
+                    last_error: None,
+                    last_error_ms: None,
+                });
+                link.set_snapshot(s, cx);
+            })
+        });
+        assert!(rows(cx)[0].ends_with(word), "{}", rows(cx)[0]);
+    }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("watcher-limits").is_some());
     })
     .unwrap();
 }
