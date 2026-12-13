@@ -54,6 +54,9 @@ pub struct Tile {
     pub stale_secs: Option<u64>,
     /// Its asset class, as galata-markets' reference states it.
     pub class: AssetClass,
+    /// How old its newest price is, in seconds, where the source states
+    /// its time (`redesign-desk-markets`, the chart's source line).
+    pub age_secs: Option<u64>,
 }
 
 /// A market's asset class, in the order the section groups them

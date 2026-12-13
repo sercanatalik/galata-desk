@@ -275,6 +275,7 @@ fn snapshot(watched: &[&str], listed: &[&str]) -> MarketSnapshot {
         tiles: watched
             .iter()
             .map(|coin| Tile {
+                age_secs: None,
                 class: Default::default(),
                 stale_secs: None,
                 market: MarketId::new(*coin),
@@ -828,6 +829,7 @@ fn priced(coin: &str, last: &str, funding: &str) -> Tile {
     use galata_desk_core::market::feed::Live;
     let px: Decimal = last.parse().unwrap();
     Tile {
+        age_secs: None,
         class: Default::default(),
         stale_secs: None,
         market: MarketId::new(coin),

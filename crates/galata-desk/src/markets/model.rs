@@ -1548,6 +1548,7 @@ impl MarketsModel {
             .find(|t| &t.market == market)
             .cloned()
             .unwrap_or(Tile {
+                age_secs: None,
                 class: Default::default(),
                 stale_secs: None,
                 market: market.clone(),

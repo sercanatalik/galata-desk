@@ -28,6 +28,7 @@ fn tile(ticker: &str, class: AssetClass) -> Tile {
         max_leverage: None,
         unavailable: false,
         stale_secs: None,
+        age_secs: None,
     }
 }
 
@@ -161,4 +162,40 @@ fn each_tile_names_its_venue(cx: &mut TestAppContext) {
         assert!(window.try_find(("tile-30d", 0usize)).is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_chart_draws_the_take_profit_and_the_stop_loss_apart_and_names_its_source(
+    _cx: &mut TestAppContext,
+) {
+    // An environment's open orders state the venue's kind: a reduce-only
+    // trigger is a take-profit or a stop-loss by it.
+    let (stop, _) = stop(2, "BTC");
+    let (mut tp, _) = super::book_orders::stop(3, "BTC");
+    tp.kind = "Take Profit Market".into();
+    tp.trigger_px = Some(Decimal::from(105_000));
+    let (limit, _) = limit(1, "BTC");
+    let levels = crate::markets::order_levels(&[limit, stop, tp], &MarketId::new("BTC"));
+    let marks: Vec<_> = levels.iter().map(|l| l.mark()).collect();
+    assert_eq!(marks, [None, Some("SL"), Some("TP")]);
+
+    // The source line: the venue, through galata-markets, and the age;
+    // stale is said as stale.
+    let mut t = tile("BTC", AssetClass::Crypto);
+    t.age_secs = Some(2);
+    assert_eq!(
+        crate::markets::chart::source_words(&MarketId::new("BTC"), Some(&t)),
+        (
+            "Hyperliquid \u{00B7} through galata-markets, 2 s ago".to_string(),
+            false
+        )
+    );
+    t.stale_secs = Some(180);
+    assert_eq!(
+        crate::markets::chart::source_words(&MarketId::new("BTC"), Some(&t)),
+        (
+            "Hyperliquid \u{00B7} through galata-markets, stale: 3 min ago".to_string(),
+            true
+        )
+    );
 }

@@ -492,6 +492,14 @@ impl State {
                         .get(market.ticker())
                         .copied()
                         .unwrap_or_default(),
+                    age_secs: self
+                        .read
+                        .get(market.ticker())
+                        .and_then(|read| read.at_micros)
+                        .map(|at| {
+                            let at_ms = u64::try_from(at / 1_000).unwrap_or(0);
+                            (self.clock)().saturating_sub(at_ms) / 1000
+                        }),
                     stale_secs: self
                         .read
                         .get(market.ticker())

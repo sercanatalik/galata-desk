@@ -69,7 +69,7 @@ const COMPACT_CHART_WIDTH: f32 = PRICE_AXIS_WIDTH + 8. + 2. * TIME_LABEL_WIDTH;
 const PLOT_TOP_INSET: f32 = 10.;
 
 mod blotter;
-mod chart;
+pub(crate) mod chart;
 mod detail;
 pub mod dock;
 pub mod links;
@@ -1651,7 +1651,7 @@ const ORDER_TAG_HEIGHT: f32 = 18.;
 
 /// An open order's price on the chart.
 #[derive(Clone, Debug, PartialEq)]
-struct OrderLevel {
+pub(crate) struct OrderLevel {
     price: Decimal,
     buy: bool,
     /// Named on its line: a take-profit or stop-loss.
@@ -1661,6 +1661,12 @@ struct OrderLevel {
 }
 
 impl OrderLevel {
+    /// Named on its line: `TP`, `SL`, or `None`.
+    #[cfg(test)]
+    pub(crate) fn mark(&self) -> Option<&'static str> {
+        self.mark
+    }
+
     fn colour(&self) -> gpui_kit::Hsla {
         if self.buy {
             Palette::gain()
@@ -1705,7 +1711,7 @@ fn spread(tops: &mut [f32], pitch: f32, max: f32) {
 
 /// The account's open orders in `market`, as levels on its chart. A trigger
 /// order sits at its trigger price.
-fn order_levels(orders: &[OrderRow], market: &MarketId) -> Vec<OrderLevel> {
+pub(crate) fn order_levels(orders: &[OrderRow], market: &MarketId) -> Vec<OrderLevel> {
     orders
         .iter()
         .filter(|o| o.market == market.ticker() && o.dex == market.dex())
@@ -1714,10 +1720,22 @@ fn order_levels(orders: &[OrderRow], market: &MarketId) -> Vec<OrderLevel> {
             let side = if buy { "Buy" } else { "Sell" };
             let price = o.trigger_px.unwrap_or(o.price);
             let sized = !o.remaining.is_zero();
-            let mark = o.tpsl.map(|t| match t {
-                Tpsl::Tp => "TP",
-                Tpsl::Sl => "SL",
-            });
+            // A take-profit or stop-loss: as the order states it, or by
+            // its kind where it is a reduce-only trigger (an environment's
+            // open orders state the venue's kind).
+            let kind = o.kind.to_ascii_lowercase();
+            let trigger = o.reduce_only && (o.trigger.is_some() || o.trigger_px.is_some());
+            let mark = o
+                .tpsl
+                .map(|t| match t {
+                    Tpsl::Tp => "TP",
+                    Tpsl::Sl => "SL",
+                })
+                .or_else(|| match trigger {
+                    true if kind.contains("take profit") => Some("TP"),
+                    true if kind.contains("stop") => Some("SL"),
+                    _ => None,
+                });
             let size = if sized {
                 f::size(o.remaining, &o.market)
             } else {
@@ -2395,34 +2413,64 @@ fn candle_chart(
     // A line fades in from the left and is strongest at the axis, so the
     // candles stay clear and the level reads where its price is. Only a
     // take-profit or stop-loss is named on it: the colour says buy or sell.
+    // A take-profit is dashed and a stop-loss dotted
+    // (`redesign-desk-markets`): each differs in shape from the last price,
+    // the entry and the alerts, not only in colour, and is named with its
+    // kind and price. A level outside the candles' range widens nothing.
     let order_lines: Vec<AnyElement> = inside
         .iter()
         .map(|(i, level, y)| {
             let colour = level.colour();
-            div()
+            let line = div()
                 .id(("order-line", *i))
                 .absolute()
                 .left_0()
                 .right_0()
                 .top(px(*y))
-                .h(px(1.))
-                .bg(gpui_kit::linear_gradient(
-                    90.,
-                    gpui_kit::linear_color_stop(colour.opacity(0.), 0.),
-                    gpui_kit::linear_color_stop(colour.opacity(ORDER_LINE_STRENGTH), 1.),
-                ))
-                .children(level.mark.map(|mark| {
-                    div()
-                        .absolute()
-                        .right(px(6.))
-                        .bottom(px(2.))
-                        .text_size(px(10.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(colour.opacity(0.8))
-                        .child(mark)
-                }))
-                .test_support()
-                .into_any_element()
+                .h(px(1.));
+            let (line, name) = match level.mark {
+                Some(mark) => {
+                    let (piece, gap, word) = if mark == "TP" {
+                        (7., 4., "take-profit")
+                    } else {
+                        (2., 3., "stop-loss")
+                    };
+                    let name = format!("{word} {}", f::price(level.price));
+                    (
+                        line.flex()
+                            .gap(px(gap))
+                            .aria_label(name.clone())
+                            .children((0..300).map(move |_| {
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(piece))
+                                    .h(px(1.))
+                                    .bg(colour.opacity(ORDER_LINE_STRENGTH))
+                            })),
+                        Some(name),
+                    )
+                }
+                None => (
+                    line.bg(gpui_kit::linear_gradient(
+                        90.,
+                        gpui_kit::linear_color_stop(colour.opacity(0.), 0.),
+                        gpui_kit::linear_color_stop(colour.opacity(ORDER_LINE_STRENGTH), 1.),
+                    )),
+                    None,
+                ),
+            };
+            line.children(name.map(|name| {
+                div()
+                    .absolute()
+                    .right(px(6.))
+                    .bottom(px(2.))
+                    .text_size(px(10.5))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(colour.opacity(0.8))
+                    .child(name)
+            }))
+            .test_support()
+            .into_any_element()
         })
         .collect();
 
