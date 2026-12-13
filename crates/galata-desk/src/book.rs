@@ -34,6 +34,7 @@ use crate::ui;
 mod actions;
 mod cancel_many;
 mod close;
+mod from_markets;
 mod tpsl;
 #[cfg(test)]
 pub use actions::{Actor, Confirming};

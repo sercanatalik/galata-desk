@@ -288,6 +288,13 @@ impl Desk {
                 book.downgrade(),
             );
             let tpsl_desk = desk.clone();
+            let (cancellable, cancel, market_cancellable, cancel_market) = (
+                book.downgrade(),
+                book.downgrade(),
+                book.downgrade(),
+                book.downgrade(),
+            );
+            let (cancel_desk, market_desk) = (desk.clone(), desk.clone());
             held.set_through_positions(crate::portfolio::ThroughPositions {
                 blocked: std::rc::Rc::new(move |market, cx| {
                     blocked
@@ -310,6 +317,34 @@ impl Desk {
                 tpsl: std::rc::Rc::new(move |market, window, cx| {
                     let _ = tpsl.update(cx, |book, cx| book.open_tpsl_in(market, window, cx));
                     let desk = tpsl_desk.clone();
+                    cx.defer(move |cx| {
+                        let _ = desk.update(cx, |desk, cx| desk.show_room(Room::Portfolio, cx));
+                    });
+                }),
+                cancellable: std::rc::Rc::new(move |oid, cx| {
+                    cancellable
+                        .upgrade()
+                        .is_some_and(|book| book.read(cx).cancellable_from_markets(oid))
+                }),
+                cancel: std::rc::Rc::new(move |oid, window, cx| {
+                    let _ = cancel.update(cx, |book, cx| {
+                        book.open_cancel_from_markets(oid, window, cx)
+                    });
+                    let desk = cancel_desk.clone();
+                    cx.defer(move |cx| {
+                        let _ = desk.update(cx, |desk, cx| desk.show_room(Room::Portfolio, cx));
+                    });
+                }),
+                market_cancellable: std::rc::Rc::new(move |market, cx| {
+                    market_cancellable
+                        .upgrade()
+                        .is_some_and(|book| book.read(cx).market_cancellable_from_markets(market))
+                }),
+                cancel_market: std::rc::Rc::new(move |market, _, cx| {
+                    let _ = cancel_market.update(cx, |book, cx| {
+                        book.open_cancel_market_from_markets(market, cx)
+                    });
+                    let desk = market_desk.clone();
                     cx.defer(move |cx| {
                         let _ = desk.update(cx, |desk, cx| desk.show_room(Room::Portfolio, cx));
                     });

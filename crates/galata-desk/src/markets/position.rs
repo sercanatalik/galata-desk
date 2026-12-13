@@ -655,7 +655,7 @@ impl PositionPanel {
                 ),
                 portfolio.can_act_now(),
                 portfolio.position_blocked(market, cx),
-                !portfolio.market_orders(market).is_empty(),
+                portfolio.market_cancellable(market, cx),
             )
         };
         // The position's own controls: an environment's are guarded by the
@@ -994,7 +994,7 @@ impl PositionPanel {
                                 .xsmall()
                                 .label("Cancel all")
                                 .accessibility_label(format!("Cancel all {ticker} orders"))
-                                .disabled(!can_act || !cancellable)
+                                .disabled(!cancellable)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let m = m.clone();
                                     this.portfolio
@@ -1002,6 +1002,16 @@ impl PositionPanel {
                                 })),
                         ),
                     );
+                    // Which orders can be cancelled from here: in an
+                    // environment, the desk's own alone.
+                    let ok: Vec<u64> = {
+                        let portfolio = self.portfolio.read(cx);
+                        lines
+                            .iter()
+                            .map(|o| o.oid)
+                            .filter(|oid| portfolio.order_cancellable(*oid, cx))
+                            .collect()
+                    };
                     for o in lines {
                         let oid = o.oid;
                         let side = if o.buy { "Buy" } else { "Sell" };
@@ -1047,7 +1057,7 @@ impl PositionPanel {
                                             "Cancel {side} {} order in {ticker}",
                                             o.kind
                                         ))
-                                        .disabled(!can_act || !o.cancellable)
+                                        .disabled(!o.cancellable || !ok.contains(&oid))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.portfolio
                                                 .update(cx, |p, cx| p.open_cancel(oid, window, cx));

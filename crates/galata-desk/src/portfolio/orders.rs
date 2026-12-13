@@ -334,6 +334,15 @@ pub struct ThroughPositions {
     /// Open the take-profit and stop-loss form for the position shown for a
     /// market.
     pub tpsl: Rc<dyn Fn(&MarketId, &mut Window, &mut App)>,
+    /// Whether a listed order can be cancelled: one of the desk's own, in an
+    /// environment that answers.
+    pub cancellable: Rc<dyn Fn(u64, &App) -> bool>,
+    /// Open the confirmation that cancels one listed order.
+    pub cancel: Rc<dyn Fn(u64, &mut Window, &mut App)>,
+    /// Whether the desk has orders of its own in a market to cancel.
+    pub market_cancellable: Rc<dyn Fn(&MarketId, &App) -> bool>,
+    /// Open the confirmation that cancels the desk's own orders in a market.
+    pub cancel_market: Rc<dyn Fn(&MarketId, &mut Window, &mut App)>,
 }
 
 /// What is being asked of the user before anything is sent.
@@ -602,7 +611,34 @@ impl Portfolio {
 
     /// Open the cancel confirmation for one order, as its row's Cancel does.
     pub fn open_cancel(&mut self, oid: u64, window: &mut Window, cx: &mut Context<Self>) {
+        // An environment's orders are its Portfolio section's to cancel.
+        if self.actions.through {
+            if let Some(hooks) = self.actions.through_positions.clone()
+                && (hooks.cancellable)(oid, cx)
+            {
+                (hooks.cancel)(oid, window, cx);
+            }
+            return;
+        }
         self.press("cancel-order", oid, window, cx);
+    }
+
+    /// Whether the listed order `oid` can be cancelled from Markets.
+    pub fn order_cancellable(&self, oid: u64, cx: &App) -> bool {
+        match (&self.actions.through_positions, self.actions.through) {
+            (Some(hooks), true) => (hooks.cancellable)(oid, cx),
+            (_, true) => false,
+            (_, false) => self.can_act(),
+        }
+    }
+
+    /// Whether Cancel all can be used from Markets for `market`.
+    pub fn market_cancellable(&self, market: &MarketId, cx: &App) -> bool {
+        match (&self.actions.through_positions, self.actions.through) {
+            (Some(hooks), true) => (hooks.market_cancellable)(market, cx),
+            (_, true) => false,
+            (_, false) => self.can_act() && !self.market_orders(market).is_empty(),
+        }
     }
 
     /// The listed orders in `market` that can be acted on.
@@ -621,6 +657,14 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.actions.through {
+            if let Some(hooks) = self.actions.through_positions.clone()
+                && (hooks.market_cancellable)(market, cx)
+            {
+                (hooks.cancel_market)(market, window, cx);
+            }
+            return;
+        }
         if !self.can_act() {
             return;
         }
