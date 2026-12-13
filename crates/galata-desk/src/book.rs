@@ -178,6 +178,7 @@ impl Book {
                 Col::number("Size (left / original)", 220.),
                 Col::number("Price", 130.),
                 Col::text("Conditions", 300.),
+                Col::text("If exec stops", 130.),
                 Col::text("Placed by", 190.),
                 Col::text("", 84.).pinned(),
             ],

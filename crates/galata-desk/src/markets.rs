@@ -78,7 +78,7 @@ mod option_detail;
 mod option_position;
 mod position;
 mod ticket;
-mod tiles;
+pub(crate) mod tiles;
 mod workspace;
 
 #[cfg(test)]
@@ -738,6 +738,7 @@ impl Markets {
                     m.colour = match value {
                         "volatility" => ColourBy::Volatility,
                         "funding" => ColourBy::Funding,
+                        "pnl" => ColourBy::Pnl,
                         _ => ColourBy::Change,
                     }
                 }
@@ -2972,6 +2973,12 @@ impl Markets {
     }
 
     /// The tile the pointer rests on, which shows its remove button.
+    /// Each class group's heading, as the tiles panel last drew it.
+    #[cfg(test)]
+    pub fn tile_group_headings(&self, cx: &gpui_kit::App) -> Vec<String> {
+        self.tiles.read(cx).group_headings()
+    }
+
     pub fn hovered_market(&self, cx: &gpui_kit::App) -> Option<String> {
         self.tiles.read(cx).hovered_market()
     }

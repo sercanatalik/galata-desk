@@ -624,7 +624,7 @@ impl Portfolio {
         let caption = div()
             .text_size(px(11.5))
             .text_color(Palette::muted())
-            .child(format!("Account on {}", t.venue));
+            .child(format!("Trade from, on {}", t.venue));
         let rows = v_flex().gap(px(6.)).child(caption);
         let (listed, start) = match self.ticket_accounts(t, cx) {
             Some(Ok(read)) => read,
@@ -641,9 +641,12 @@ impl Portfolio {
             match account.reason {
                 None => {
                     let alias = account.alias.clone();
+                    // Every account listed is a real one: paper accounts
+                    // are Algos' (`redesign-desk-markets`).
                     let button = Button::new(("ticket-account", ix))
                         .small()
-                        .label(account.alias.clone());
+                        .label(format!("{} \u{00B7} \u{25B2} REAL", account.alias))
+                        .accessibility_label(format!("{}, real account", account.alias));
                     let button = if start.as_deref() == Some(account.alias.as_str()) {
                         button.primary()
                     } else {
@@ -1503,7 +1506,9 @@ impl Portfolio {
                         div()
                             .id("ticket-strategy-default")
                             .text_color(Palette::muted())
-                            .child(format!("Empty is the venue's name: {venue_name}."))
+                            .child(format!(
+                                "Empty: By hand (desk), filed under the venue's name ({venue_name})."
+                            ))
                             .test_support(),
                     )
                     .children(used.into_iter().enumerate().map(|(i, name)| {
@@ -1624,7 +1629,15 @@ impl Portfolio {
                 )
                 .child(note(
                     "Nothing is sent until you confirm. This order can open or add to a position.",
-                )),
+                ))
+                .child(
+                    div()
+                        .id("ticket-sent-through")
+                        .text_size(px(12.))
+                        .text_color(Palette::muted())
+                        .child("Sent through galata-exec")
+                        .test_support(),
+                ),
         };
 
         let buttons = if t.sent {
@@ -1642,9 +1655,11 @@ impl Portfolio {
                 )
                 .into_any_element()
         } else {
+            // "Review: Buy $10,000 BTC", in US dollars whatever the size's
+            // unit; "Review" alone until the size is valid.
             let label = match &checked {
-                Ok((order, _)) => format!("{verb} {} {ticker}", rules::wire(order.size)),
-                Err(_) => format!("{verb} {ticker}"),
+                Ok((order, _)) => review_label(verb, order.value(), &ticker),
+                Err(_) => "Review".to_string(),
             };
             h_flex()
                 .gap_2()
@@ -1672,6 +1687,19 @@ impl Portfolio {
         let title = format!("Place an order \u{b7} {}", t.label());
         (title, body.into_any_element(), buttons)
     }
+}
+
+/// The confirm button's words: `Review: Buy $10,000 BTC`.
+pub(crate) fn review_label(verb: &str, value: Decimal, ticker: &str) -> String {
+    let digits = value.abs().round().normalize().to_string();
+    let mut whole = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            whole.push(',');
+        }
+        whole.push(c);
+    }
+    format!("Review: {verb} ${whole} {ticker}")
 }
 
 /// What a sent order was, to say what came of it.

@@ -663,3 +663,22 @@ async fn roles_makers_and_options_are_read_through_the_client() {
     let put = &holdings.positions[1];
     assert_eq!(put.usd_equivalent(), Some("-3030".parse().unwrap()));
 }
+
+#[tokio::test]
+async fn an_instruments_class_is_read_and_one_not_stated_is_other() {
+    use galata_desk_core::market::feed::AssetClass;
+    let lab = StandIn::start("lab").await;
+    let listed = lab.client().instruments("hyperliquid").await.unwrap();
+    let class = |ticker: &str| {
+        AssetClass::of(
+            listed
+                .iter()
+                .find(|i| i.ticker == ticker)
+                .unwrap()
+                .reference
+                .as_ref(),
+        )
+    };
+    assert_eq!(class("BTC"), AssetClass::Crypto);
+    assert_eq!(class("ETH"), AssetClass::Other);
+}

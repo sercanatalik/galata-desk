@@ -21,7 +21,7 @@ use gpui_kit::{AnyElement, Context, Entity, SharedString, Task, TestSupportExt, 
 
 mod orders;
 mod positions;
-mod ticket;
+pub(crate) mod ticket;
 pub use orders::ThroughPositions;
 #[cfg(test)]
 pub use ticket::Placer;

@@ -280,6 +280,31 @@ impl Book {
         }
         let mut cells = order_row(o, Cell::buttons(buttons));
         cells.insert(0, account_cell(&o.account));
+        // What becomes of it if the execution service stops
+        // (`redesign-desk-markets` D4).
+        let algo_account = o.account.as_ref().is_some_and(|a| {
+            self.acts
+                .accounts
+                .as_ref()
+                .and_then(|all| {
+                    all.iter()
+                        .find(|x| x.venue == a.venue && x.alias == a.alias)
+                })
+                .is_some_and(|x| x.kind == "algo")
+        });
+        let protective = o.reduce_only && waits(o);
+        let stops = hand::if_exec_stops(&whose, protective, algo_account);
+        cells.insert(
+            cells.len() - 1,
+            Cell::new(
+                stops,
+                if stops == "cancelled" {
+                    Tone::Muted
+                } else {
+                    Tone::Text
+                },
+            ),
+        );
         let placed_by = match &whose {
             Whose::Desk { .. } => Cell::text(whose.words()),
             _ => Cell::new(whose.words(), Tone::Muted),

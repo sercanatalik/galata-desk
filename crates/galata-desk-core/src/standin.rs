@@ -848,7 +848,11 @@ fn instruments(query: &BTreeMap<String, String>) -> Value {
                              "hours": "24/7", "active": true, "price_figures": 5,
                              "min_notional": "10", "max_leverage": 40}})
     };
-    json!([one("BTC", "1"), one("ETH", "0.1")])
+    // BTC is stated as crypto; ETH states no class (`redesign-desk-markets`).
+    let mut btc = one("BTC", "1");
+    btc["reference"]["asset_class"] = "crypto".into();
+    btc["reference"]["asset_class_source"] = "venue".into();
+    json!([btc, one("ETH", "0.1")])
 }
 
 fn watched(ticker: &str, pinned: bool) -> Value {

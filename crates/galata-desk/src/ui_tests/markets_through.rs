@@ -18,7 +18,7 @@ use crate::markets::Markets;
 
 /// What the Markets feed reads off a stand-in galata-markets for `watched`,
 /// and what it asked.
-fn read(watched: &[&str]) -> (MarketSnapshot, Vec<String>) {
+pub(super) fn read(watched: &[&str]) -> (MarketSnapshot, Vec<String>) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -63,7 +63,7 @@ fn read(watched: &[&str]) -> (MarketSnapshot, Vec<String>) {
 }
 
 /// The development environment open on its Markets, watching `watched`.
-fn open_on_markets(
+pub(super) fn open_on_markets(
     cx: &mut TestAppContext,
     watched: &[&str],
 ) -> (
