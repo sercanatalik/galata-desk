@@ -15,7 +15,9 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use galata_desk_core::algos::feed::{Detail, Snapshot};
+use galata_desk_core::algos::state::State;
 use galata_desk_core::markets::{MarketsError, PeriodFigures, Reset, Switch, Switched};
+use galata_desk_core::rust_decimal;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, Task, TestAppContext, WindowHandle, base::Root};
 use serde_json::{Value, json};
@@ -1163,4 +1165,114 @@ fn params_that_cannot_be_shown_or_no_longer_fit_are_said(cx: &mut TestAppContext
     assert_eq!(name, "a3");
     assert_eq!(batch.clear, [("levels".to_string(), None)]);
     assert!(batch.set.is_empty());
+}
+
+// ---- The redesigned top of the section (`redesign-desk-algos`) ----------------
+
+fn line(name: &str, paper: bool, pnl: [Option<i64>; 4]) -> galata_desk_core::algos::lines::Line {
+    galata_desk_core::algos::lines::Line {
+        name: name.into(),
+        state: State::Running,
+        account: if paper {
+            "paper/p1"
+        } else {
+            "hyperliquid/algo-acct"
+        }
+        .into(),
+        paper,
+        epoch: paper.then_some(3),
+        pnl: pnl.map(|p| p.map(rust_decimal::Decimal::from)),
+        trades: Some(10),
+        holding_usd: Some(rust_decimal::Decimal::from(3250)),
+    }
+}
+
+fn give_lines(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    room: &Entity<Desk>,
+    lines: Vec<galata_desk_core::algos::lines::Line>,
+) {
+    let view = algos(cx, window, room);
+    cx.update(|cx| view.update(cx, |view, cx| view.set_lines(Some(lines), cx)));
+}
+
+#[gpui_kit::test]
+fn the_real_algos_are_totalled_with_each_ones_share_and_paper_apart(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(vec![running("a1"), disabled("a2")], None),
+    );
+    give_lines(
+        cx,
+        window,
+        &room,
+        vec![
+            line("algo-1", false, [Some(20), Some(100), Some(-50), Some(300)]),
+            line("algo-2", false, [Some(-5), Some(10), Some(40), Some(40)]),
+            line("paper-1", true, [Some(0), Some(30), Some(80), Some(80)]),
+        ],
+    );
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.real_card[0], "2 algos \u{00B7} holding $6500 now");
+    assert!(
+        d.real_card[1].starts_with("24 hours + 15.00 \u{00B7} 7 days + 110.00"),
+        "{}",
+        d.real_card[1]
+    );
+    assert!(d.real_card[2].ends_with("88%"), "{}", d.real_card[2]);
+    assert!(d.real_card[3].ends_with("12%"), "{}", d.real_card[3]);
+    assert!(d.real_card.last().unwrap().starts_with("Total + 15.00"));
+    // Paper never adds to the real total, and has its own card by epoch.
+    assert_eq!(
+        d.paper_card[1],
+        "paper-1 Running 7 days + 30.00 epoch + 80.00"
+    );
+    assert!(d.paper_card.iter().any(|l| l.starts_with("An epoch runs")));
+    assert!(shown(cx, window, "algos-real-card") && shown(cx, window, "algos-paper-card"));
+}
+
+#[gpui_kit::test]
+fn an_unknown_figure_is_never_added_and_the_total_names_who_it_leaves_out(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    read(cx, window, &room, snapshot(vec![running("a1")], None));
+    give_lines(
+        cx,
+        window,
+        &room,
+        vec![
+            line("algo-1", false, [Some(20), None, Some(-50), Some(300)]),
+            line("algo-2", false, [Some(-5), Some(10), Some(40), Some(40)]),
+        ],
+    );
+    let d = drawn(cx, window, &room);
+    assert!(
+        d.real_card[1].contains("7 days + 10.00 (leaves out algo-1)"),
+        "{}",
+        d.real_card[1]
+    );
+    assert!(d.real_card[2].contains("unknown"), "{}", d.real_card[2]);
+}
+
+#[gpui_kit::test]
+fn the_list_groups_real_then_paper_and_says_how_many_need_attention(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    let real = algo(
+        "a9",
+        "hyperliquid",
+        true,
+        false,
+        status("stale", "yes", "running", json!(false)),
+    );
+    read(cx, window, &room, snapshot(vec![running("a1"), real], None));
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.list_heading, "2 algos \u{00B7} 1 needs attention");
+    // The real algo is listed first, under REAL; the paper one under PAPER.
+    assert!(d.list[0].starts_with("a9"), "{:?}", d.list);
+    assert!(shown(cx, window, "algo-group-real") && shown(cx, window, "algo-group-paper"));
+    // It opens on the one that needs attention.
+    assert_eq!(d.chosen, "a9");
 }

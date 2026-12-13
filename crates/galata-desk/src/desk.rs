@@ -72,6 +72,8 @@ enum Stage {
         _changes: Subscription,
         /// Tells the sections that send whether the environment answers.
         _guards: Subscription,
+        /// Hands Algos the lines Portfolio reads.
+        _algo_lines: Subscription,
     },
 }
 
@@ -421,6 +423,15 @@ impl Desk {
             algos.set_environment(environment_words.clone());
             algos
         });
+        // The Algos section's cards are drawn from the same lines Portfolio
+        // reads for its algo performance: read once.
+        let _algo_lines = cx.observe(&book, {
+            let algos = algos.clone();
+            move |_, book, cx| {
+                let lines = book.read(cx).algo_lines();
+                algos.update(cx, |view, cx| view.set_lines(lines, cx));
+            }
+        });
         let risk = {
             let client = client.clone();
             cx.new(|cx| Risk::of_environment(client, cx))
@@ -460,6 +471,7 @@ impl Desk {
             leaving: false,
             _changes,
             _guards,
+            _algo_lines,
         };
         cx.notify();
     }

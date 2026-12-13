@@ -127,6 +127,11 @@ impl Book {
         self.figures.open_algos = Some(open);
     }
 
+    /// Every algo's line as last read, for the Algos section's cards.
+    pub fn algo_lines(&self) -> Option<Vec<Line>> {
+        self.figures.lines.clone()
+    }
+
     pub fn who_made_it(&self) -> Vec<String> {
         made_lines(&self.figures.made)
     }

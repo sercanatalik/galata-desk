@@ -53,6 +53,7 @@ use crate::dialog;
 use crate::theme::{MONO, Palette};
 use crate::ui;
 
+mod cards;
 mod tabs;
 pub use tabs::Tab;
 
@@ -207,6 +208,12 @@ pub struct Drawn {
     pub epoch: String,
     /// The changes listed, newest first.
     pub changes: Vec<String>,
+    /// The real algos' card, line by line (`redesign-desk-algos`).
+    pub real_card: Vec<String>,
+    /// The paper algos' card, line by line; empty with no paper algo.
+    pub paper_card: Vec<String>,
+    /// The list's heading: how many, and how many need attention.
+    pub list_heading: String,
     /// What the last write did.
     pub report: String,
     pub report_problem: bool,
@@ -266,6 +273,8 @@ pub struct Algos {
     writer: Option<Writer>,
     clock: Rc<dyn Fn() -> u64>,
     drawn: RefCell<Drawn>,
+    /// Every algo's own figures, read with Portfolio's algo performance.
+    lines: Option<Vec<galata_desk_core::algos::lines::Line>>,
     #[cfg(not(test))]
     feed: Option<Feed>,
     _watch: Task<()>,
@@ -406,6 +415,7 @@ impl Algos {
             writer: None,
             clock: Rc::new(now_ms),
             drawn: RefCell::new(Drawn::default()),
+            lines: None,
             #[cfg(not(test))]
             feed: None,
             _watch: Task::ready(()),
@@ -489,6 +499,18 @@ impl Algos {
             });
             cx.background_spawn(async move { rx.await.unwrap_or(Err(MarketsError::Unanswered)) })
         })
+    }
+
+    /// Every algo's own figures, as Portfolio read them.
+    pub fn set_lines(
+        &mut self,
+        lines: Option<Vec<galata_desk_core::algos::lines::Line>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lines != lines {
+            self.lines = lines;
+            cx.notify();
+        }
     }
 
     pub fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
@@ -908,72 +930,103 @@ impl Algos {
     // ---- drawing ---------------------------------------------------------------
 
     fn list(&self, drawn: &mut Drawn, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.snapshot.algos.iter().enumerate().map(|(ix, algo)| {
-            let state = state::state_of(algo);
-            let chosen = self.chosen.as_deref() == Some(algo.name.as_str());
-            drawn.list.push(format!("{}: {}", algo.name, state.label()));
-            let warning = match state {
-                State::NotReporting => Some("Enabled, and its runner is not reporting."),
-                State::Failed => Some("Its runner says it failed."),
-                _ => None,
-            };
-            if let Some(warning) = warning {
-                drawn.warnings.push(format!("{}: {warning}", algo.name));
-            }
-            let name = algo.name.clone();
-            v_flex()
-                .id(("algo-row", ix))
+        // Real algos first, then paper (`redesign-desk-algos`); a row keeps
+        // its place in the record's list as its id.
+        let mut ordered: Vec<(usize, &Algo)> = self.snapshot.algos.iter().enumerate().collect();
+        ordered.sort_by_key(|(_, a)| a.on_paper());
+        let first_paper = ordered.iter().position(|(_, a)| a.on_paper());
+        let states: Vec<State> = self.snapshot.algos.iter().map(state::state_of).collect();
+        drawn.list_heading = cards::attention_line(&states);
+        let group_heading = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
                 .px_3()
-                .py(px(9.))
-                .gap(px(3.))
-                .cursor_pointer()
-                .border_l_2()
-                .border_color(if chosen {
-                    Palette::text()
-                } else {
-                    gpui_kit::transparent_black()
-                })
-                .when(chosen, |d| d.bg(Palette::raise()))
-                .when(!chosen, |d| {
-                    d.hover(|d| d.bg(Palette::raise().opacity(0.5)))
-                })
-                .when(ix > 0, |d| d.border_t_1().border_color(Palette::rule()))
-                .on_click(cx.listener(move |this, _, _, cx| this.choose(&name, cx)))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(ui::state_mark(state))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child(algo.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(ui::state_colour(state))
-                                .child(state.label()),
-                        ),
-                )
-                .child(
-                    div()
-                        .pl(px(20.))
-                        .font_family(MONO)
-                        .text_size(px(11.5))
-                        .text_color(Palette::faint())
-                        .child(algo.account()),
-                )
-                .children(warning.map(|w| {
-                    div()
-                        .pl(px(20.))
-                        .text_size(px(12.))
-                        .text_color(Palette::amber_text())
-                        .child(w)
-                }))
+                .pt_2()
+                .text_size(px(11.))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(Palette::muted())
+                .child(text)
                 .test_support()
-        });
+                .into_any_element()
+        };
+        let mut items: Vec<AnyElement> = Vec::new();
+        if ordered.first().is_some_and(|(_, a)| !a.on_paper()) {
+            items.push(group_heading("algo-group-real", "REAL"));
+        }
+        let rows: Vec<AnyElement> = ordered
+            .iter()
+            .enumerate()
+            .map(|(pos, &(ix, algo))| {
+                let heading =
+                    (Some(pos) == first_paper).then(|| group_heading("algo-group-paper", "PAPER"));
+                let state = state::state_of(algo);
+                let chosen = self.chosen.as_deref() == Some(algo.name.as_str());
+                drawn.list.push(format!("{}: {}", algo.name, state.label()));
+                let warning = match state {
+                    State::NotReporting => Some("Enabled, and its runner is not reporting."),
+                    State::Failed => Some("Its runner says it failed."),
+                    _ => None,
+                };
+                if let Some(warning) = warning {
+                    drawn.warnings.push(format!("{}: {warning}", algo.name));
+                }
+                let name = algo.name.clone();
+                let row = v_flex()
+                    .id(("algo-row", ix))
+                    .px_3()
+                    .py(px(9.))
+                    .gap(px(3.))
+                    .cursor_pointer()
+                    .border_l_2()
+                    .border_color(if chosen {
+                        Palette::text()
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .when(chosen, |d| d.bg(Palette::raise()))
+                    .when(!chosen, |d| {
+                        d.hover(|d| d.bg(Palette::raise().opacity(0.5)))
+                    })
+                    .when(ix > 0, |d| d.border_t_1().border_color(Palette::rule()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose(&name, cx)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(ui::state_mark(state))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .child(algo.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(ui::state_colour(state))
+                                    .child(state.label()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl(px(20.))
+                            .font_family(MONO)
+                            .text_size(px(11.5))
+                            .text_color(Palette::faint())
+                            .child(algo.account()),
+                    )
+                    .children(warning.map(|w| {
+                        div()
+                            .pl(px(20.))
+                            .text_size(px(12.))
+                            .text_color(Palette::amber_text())
+                            .child(w)
+                    }))
+                    .test_support();
+                v_flex().children(heading).child(row).into_any_element()
+            })
+            .collect();
+        items.extend(rows);
         ui::panel()
             .id("algo-list")
             .w(px(290.))
@@ -987,7 +1040,13 @@ impl Algos {
                     .border_color(Palette::line())
                     .child(ui::heading("ALGOS"))
                     .child(div().flex_1())
-                    .child(ui::label(format!("{}", self.snapshot.algos.len()))),
+                    .child(
+                        div()
+                            .id("algo-list-heading")
+                            .aria_label(drawn.list_heading.clone())
+                            .child(ui::label(drawn.list_heading.clone()))
+                            .test_support(),
+                    ),
             )
             .child(
                 v_flex()
@@ -995,7 +1054,7 @@ impl Algos {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(rows),
+                    .children(items),
             )
             .test_support()
             .into_any_element()
@@ -1999,6 +2058,10 @@ impl Render for Algos {
                 .into_any_element();
         }
         drawn.state = "shown";
+        if let Some(lines) = &self.lines {
+            drawn.real_card = cards::real_card(lines);
+            drawn.paper_card = cards::paper_card(lines);
+        }
         let list = self.list(&mut drawn, cx);
         let detail: AnyElement = match self.algo().cloned() {
             None => ui::label("Choose an algo.").into_any_element(),
@@ -2082,6 +2145,7 @@ impl Render for Algos {
                     .p_4()
                     .gap_3()
                     .children(notice.map(|n| ui::notice(n).id("algos-notice").test_support()))
+                    .children(cards::draw(self.lines.as_deref()))
                     .child(
                         h_flex()
                             .flex_1()
