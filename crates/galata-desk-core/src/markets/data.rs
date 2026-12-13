@@ -25,6 +25,10 @@ pub struct Account {
     /// where none is recorded, or from a galata-markets that states none.
     #[serde(default)]
     pub role: Option<String>,
+    /// When the ledger last finished reading the account's events, in
+    /// microseconds (`redesign-desk-history`); `None` where not stated.
+    #[serde(default)]
+    pub events_read_micros: Option<i64>,
     /// A paper account's epoch.
     #[serde(default)]
     pub epoch: Option<u32>,

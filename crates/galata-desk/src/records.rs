@@ -13,7 +13,7 @@ use galata_desk_core::format as f;
 use galata_desk_core::markets::Client;
 use galata_desk_core::records::{self, Period, Records as Read, Tab};
 use galata_desk_core::rust_decimal::Decimal;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::v_flex;
@@ -43,6 +43,10 @@ pub struct Drawn {
     pub totals: Vec<String>,
     /// What the last export did.
     pub exported: Option<String>,
+    /// The funding preview: `Funding, 7 days · earned … · paid … · net …`.
+    pub funding_preview: String,
+    /// "How fresh this is", line by line.
+    pub freshness: Vec<String>,
 }
 
 pub struct Records {
@@ -62,6 +66,10 @@ pub struct Records {
     funding: Option<Entity<crate::book_funding::BookFunding>>,
     /// The Funding tab is shown.
     on_funding: bool,
+    /// What was read, every account.
+    full: Option<Read>,
+    /// The account shown; `None` for every account.
+    account: Option<galata_desk_core::model::AccountRef>,
     _read: Task<()>,
     drawn: RefCell<Drawn>,
 }
@@ -137,8 +145,9 @@ impl Records {
                 Col::number("Fee", 130.),
                 Col::number("Closed PNL", 130.),
                 Col::text("Liquidity", 90.),
+                Col::text("Placed by", 190.),
             ],
-            "No trades in this period",
+            "No fills in this period",
         );
         let orders = Grid::new(
             vec![
@@ -152,6 +161,7 @@ impl Records {
                 Col::number("Price", 120.),
                 Col::number("Trigger", 120.),
                 Col::text("Status", 150.),
+                Col::text("Placed by", 190.),
                 Col::text("Order", 150.),
             ],
             "No order updates in this period",
@@ -196,6 +206,8 @@ impl Records {
             exported: None,
             funding: None,
             on_funding: false,
+            full: None,
+            account: None,
             _read: Task::ready(()),
             drawn: RefCell::default(),
         };
@@ -238,9 +250,32 @@ impl Records {
         let _ = (&self.client, &cx);
     }
 
-    /// What a read returned.
+    /// What a read returned: kept whole, shown for the account chosen.
     pub fn set_read(&mut self, read: Read, cx: &mut Context<Self>) {
         self.failed = None;
+        let shown = match &self.account {
+            Some(account) => read.only(account),
+            None => read.clone(),
+        };
+        self.full = Some(read);
+        self.show_read(shown, cx);
+    }
+
+    /// Show every account, or one (`redesign-desk-history`): every tab,
+    /// count, total and export follows it.
+    pub fn set_account(
+        &mut self,
+        account: Option<galata_desk_core::model::AccountRef>,
+        cx: &mut Context<Self>,
+    ) {
+        self.account = account;
+        if let Some(full) = self.full.clone() {
+            self.set_read(full, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_read(&mut self, read: Read, cx: &mut Context<Self>) {
         let who = |a: &galata_desk_core::model::AccountRef| Cell::muted(a.label());
         let rows: [Vec<Vec<Cell>>; 4] = [
             read.trades
@@ -268,6 +303,7 @@ impl Records {
                             Some(false) => Cell::text("Maker"),
                             None => Cell::muted("\u{2014}"),
                         },
+                        placed(&t.placed_by, t.protective),
                     ]
                 })
                 .collect(),
@@ -293,6 +329,7 @@ impl Records {
                         } else {
                             Cell::text(o.status.clone())
                         },
+                        placed(&o.placed_by, o.protective),
                         Cell::muted(o.order_id.clone()),
                     ]
                 })
@@ -334,6 +371,17 @@ impl Records {
                 })
                 .collect(),
         ];
+        // Fills end with their totals row (design D3).
+        let mut rows = rows;
+        if !read.trades.is_empty() {
+            let totals = records::trade_totals(&read.trades);
+            let mut row = vec![Cell::text(format!("{} fills", read.trades.len()))];
+            row.extend((0..7).map(|_| Cell::default()));
+            row.push(Cell::text(f::usd(totals.fees)));
+            row.push(signed(Some(totals.closed_pnl)));
+            row.extend((0..2).map(|_| Cell::default()));
+            rows[0].push(row);
+        }
         for (state, rows) in self.tables.iter().zip(rows) {
             state.update(cx, |t, cx| {
                 t.delegate_mut().set_rows(rows);
@@ -377,28 +425,33 @@ impl Records {
     /// The tabs: one per list, then Funding. Each list's count is shown
     /// once it is read.
     fn tab_bar(&self, read: Option<&Read>, cx: &mut Context<Self>) -> TabBar {
-        let mut names: Vec<String> = Tab::ALL
-            .iter()
-            .map(|tab| match read {
-                Some(read) => format!("{} ({})", tab.label(), read.rows(*tab)),
-                None => tab.label().to_string(),
-            })
-            .collect();
+        // Fills, Orders, Funding, Transfers: Funding is the Funding view,
+        // which holds the payments too (decided on the owner's delegation).
+        let count = |tab: Tab| match read {
+            Some(read) => format!("{} ({})", tab.label(), read.rows(tab)),
+            None => tab.label().to_string(),
+        };
+        let mut names = vec![count(Tab::Trades), count(Tab::Orders)];
         if self.funding.is_some() {
             names.push("Funding".into());
         }
-        let chosen = if self.showing_funding() {
-            Tab::ALL.len()
-        } else {
-            ix(self.tab)
+        names.push(count(Tab::Transfers));
+        let chosen = match (self.showing_funding(), self.tab) {
+            (true, _) => 2,
+            (_, Tab::Trades) => 0,
+            (_, Tab::Orders) => 1,
+            (_, _) => names.len() - 1,
         };
+        let has_funding = self.funding.is_some();
         TabBar::new("records-tabs")
             .underline()
             .selected_index(chosen)
             .on_click(
-                cx.listener(|this, ix: &usize, _, cx| match Tab::ALL.get(*ix) {
-                    Some(tab) => this.set_tab(*tab, cx),
-                    None => this.show_funding(cx),
+                cx.listener(move |this, ix: &usize, _, cx| match (*ix, has_funding) {
+                    (0, _) => this.set_tab(Tab::Trades, cx),
+                    (1, _) => this.set_tab(Tab::Orders, cx),
+                    (2, true) => this.show_funding(cx),
+                    _ => this.set_tab(Tab::Transfers, cx),
                 }),
             )
             .children(names)
@@ -486,6 +539,37 @@ impl Records {
                 self.tab.label().to_lowercase(),
                 unread.problem
             ));
+        }
+        // The funding preview and how fresh the rows are
+        // (`redesign-desk-history`).
+        let funding = records::funding_totals(&read.payments);
+        drawn.funding_preview = format!(
+            "Funding, {} \u{00B7} earned {} \u{00B7} paid {} \u{00B7} net {}",
+            self.period.label(),
+            f::usd(funding.received),
+            f::usd(funding.paid),
+            f::usd_signed(funding.net)
+        );
+        let read_to: Vec<i64> = read.listed.iter().filter_map(|(_, at)| *at).collect();
+        drawn.freshness = vec![
+            match read_to.iter().min() {
+                Some(at) => format!("Ledger read to {}", when(*at)),
+                None => "Ledger read to: not stated".into(),
+            },
+            match read.trades.iter().map(|t| t.at_micros).max() {
+                Some(at) => format!("Newest fill {}", when(at)),
+                None => "Newest fill: none in this period".into(),
+            },
+            format!(
+                "Accounts covered {} of {}",
+                read.listed.iter().filter(|(_, at)| at.is_some()).count(),
+                read.listed.len().max(read.accounts)
+            ),
+        ];
+        for (account, _) in read.listed.iter().filter(|(_, at)| at.is_none()) {
+            drawn
+                .freshness
+                .push(format!("{} has no read time stated", account.label()));
         }
         drawn.totals = match self.tab {
             Tab::Trades => {
@@ -635,6 +719,59 @@ impl Records {
             .child(period)
             .child(export);
         let tabs = self.tab_bar(Some(read), cx);
+        // The account choice: every account, or one.
+        let listed: Vec<galata_desk_core::model::AccountRef> = self
+            .full
+            .as_ref()
+            .map(|f| f.listed.iter().map(|(a, _)| a.clone()).collect())
+            .unwrap_or_default();
+        let chosen = self.account.clone();
+        let mut accounts = h_flex().gap_1().flex_wrap().child(
+            Button::new("records-account-all")
+                .xsmall()
+                .label("All sub-accounts")
+                .when(chosen.is_none(), |b| b.primary())
+                .when(chosen.is_some(), |b| b.ghost())
+                .on_click(cx.listener(|this, _, _, cx| this.set_account(None, cx))),
+        );
+        for (ix, account) in listed.into_iter().enumerate() {
+            let on = chosen.as_ref() == Some(&account);
+            let pick = account.clone();
+            accounts = accounts.child(
+                Button::new(("records-account", ix))
+                    .xsmall()
+                    .label(account.label())
+                    .when(on, |b| b.primary())
+                    .when(!on, |b| b.ghost())
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_account(Some(pick.clone()), cx)),
+                    ),
+            );
+        }
+        let side = |id: &'static str, lines: Vec<String>| {
+            ui::panel()
+                .id(id)
+                .px_3()
+                .py_2()
+                .gap(px(2.))
+                .aria_label(lines.join(". "))
+                .children(lines.into_iter().map(|l| ui::label(SharedString::from(l))))
+                .test_support()
+        };
+        let preview = div()
+            .id("records-funding-preview")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.show_funding(cx)))
+            .child(side(
+                "records-funding-card",
+                vec![drawn.funding_preview.clone()],
+            ))
+            .test_support();
+        let fresh = side("records-freshness", {
+            let mut l = vec!["How fresh this is".to_string()];
+            l.extend(drawn.freshness.iter().cloned());
+            l
+        });
         let totals = h_flex()
             .id("records-totals")
             .gap_5()
@@ -665,6 +802,14 @@ impl Records {
             .p_3()
             .gap_3()
             .child(heading)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(div().flex_1().child(accounts))
+                    .child(preview)
+                    .child(fresh),
+            )
             .children(drawn.notices.iter().enumerate().map(|(ix, text)| {
                 div()
                     .id(SharedString::from(format!("records-notice-{ix}")))
@@ -677,7 +822,8 @@ impl Records {
                     .flex_1()
                     .min_h_0()
                     .child(h_flex().px_2().pt_1().flex_shrink_0().child(tabs))
-                    .child(totals)
+                    // Fills carry their totals as their last row.
+                    .when(self.tab != Tab::Trades, |d| d.child(totals))
                     .child(
                         div().flex_1().min_h_0().child(
                             DataTable::new(&self.tables[ix(self.tab)])
@@ -831,7 +977,21 @@ impl Records {
             accounts: 2,
             from_micros: now - Period::Month.span_micros(),
             read_micros: now,
+            listed: Vec::new(),
         };
         self.set_read(read, cx);
+    }
+}
+
+/// Who placed a row's order, as History says it.
+fn placed(by: &galata_desk_core::placed::PlacedBy, protective: bool) -> Cell {
+    use galata_desk_core::placed::PlacedBy;
+    let mut words = by.words();
+    if protective {
+        words = format!("{words}, protective");
+    }
+    match by {
+        PlacedBy::Unknown => Cell::muted(words),
+        _ => Cell::text(words),
     }
 }
