@@ -489,3 +489,111 @@ fn a_measurement_without_strategies_shows_no_table(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+// ---- Risk at a glance (`redesign-desk-risk`) ----------------------------------
+
+fn glance(var: f64, limit: f64, books: bool) -> BookRisk {
+    let at = (NOW - 60_000) * 1000;
+    let books = if books {
+        r#", "books": {"groups": [
+            {"name": "Main", "configured": ["hyperliquid/example-main"], "accounts": ["hyperliquid/example-main"],
+             "gross_usd": 30000.0, "net_usd": 8000.0, "var_alone_usd": 400.0, "share_pct": 66.0, "vega": 0.0},
+            {"name": "NonLinear", "configured": ["derive-xyz/*"], "accounts": ["derive-xyz/example-options"],
+             "gross_usd": 10000.0, "net_usd": 3000.0, "var_alone_usd": 250.0, "share_pct": 34.0, "vega": 120.0}
+        ], "unmeasured": []}"#
+    } else {
+        ""
+    };
+    serde_json::from_str(&format!(
+        r#"{{"position": 20, "measurement": {{"schema": 1, "measured_at": {at},
+        "var_99_usd": {var}, "gross_usd": 45000.0, "net_usd": 12000.0, "factors": [], "unmeasured": [],
+        "limits": {{"var_99": {{"state": "within", "figure": {var}, "limit": {limit}}},
+                    "gross": {{"state": "not_set"}}}}{books}}}}}"#
+    ))
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_cards_state_var_against_its_limit_and_the_books_net_delta(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
+    give(cx, window, &risk, answered(glance(600.0, 1000.0, false)));
+    let d = cx.update(|cx| risk.read(cx).drawn());
+    assert_eq!(
+        d.top[0],
+        "VaR 99%, 1 day: $600 of $1,000 \u{00B7} 60% used \u{00B7} within limit"
+    );
+    assert_eq!(d.top[1], "Gross exposure: $45,000 \u{00B7} no limit set");
+    assert_eq!(
+        d.top[2],
+        "Net delta: + $12,000 \u{00B7} long \u{00B7} 27% of gross"
+    );
+    // At 85% or more, close to the limit.
+    give(cx, window, &risk, answered(glance(900.0, 1000.0, false)));
+    let d = cx.update(|cx| risk.read(cx).drawn());
+    assert!(
+        d.top[0].ends_with("90% used \u{00B7} close to limit"),
+        "{}",
+        d.top[0]
+    );
+    // With no sub-book configured, the book is measured whole.
+    assert_eq!(
+        d.sub_books[0],
+        "No sub-book is configured: the book is measured whole."
+    );
+}
+
+#[gpui_kit::test]
+fn the_book_is_shown_by_sub_book_with_its_whole_and_the_note(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
+    give(cx, window, &risk, answered(glance(600.0, 1000.0, true)));
+    let d = cx.update(|cx| risk.read(cx).drawn());
+    assert_eq!(
+        d.sub_books[0],
+        "Main \u{00B7} hyperliquid/example-main \u{00B7} gross $30,000 \u{00B7} net $8,000 \u{00B7} VaR $400 \u{00B7} vega 0"
+    );
+    assert!(d.sub_books[1].starts_with("NonLinear"));
+    assert_eq!(
+        d.sub_books[2],
+        "Whole book \u{00B7} gross $45,000 \u{00B7} net $12,000 \u{00B7} VaR $600"
+    );
+    assert!(
+        d.sub_books
+            .last()
+            .unwrap()
+            .starts_with("Sub-book VaR does not add up")
+    );
+}
+
+#[gpui_kit::test]
+fn the_protection_panel_counts_or_says_unknown(cx: &mut TestAppContext) {
+    let (window, _desk, risk, _dir) = go_to_risk(cx);
+    give(cx, window, &risk, answered(glance(600.0, 1000.0, false)));
+    cx.update(|cx| {
+        risk.update(cx, |view, cx| view.set_protection(None, cx));
+    });
+    redraw(cx, window);
+    let d = cx.update(|cx| risk.read(cx).drawn());
+    assert_eq!(d.protection[0], "Positions with a stop: unknown");
+    cx.update(|cx| {
+        risk.update(cx, |view, cx| {
+            view.set_protection(
+                Some(crate::risk_overview::Protection {
+                    positions: Some((4, 2)),
+                    protective: Some(3),
+                    halted: Some(0),
+                }),
+                cx,
+            )
+        });
+    });
+    redraw(cx, window);
+    let d = cx.update(|cx| risk.read(cx).drawn());
+    assert_eq!(
+        &d.protection[..3],
+        [
+            "Positions with a stop: 2 of 4",
+            "Protective orders resting: 3",
+            "Execution accounts halted: 0"
+        ]
+    );
+}

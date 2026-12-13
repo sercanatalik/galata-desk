@@ -19,6 +19,7 @@ mod player;
 mod portfolio;
 mod records;
 mod risk;
+mod risk_overview;
 mod settings;
 #[cfg(feature = "shot")]
 mod shot;

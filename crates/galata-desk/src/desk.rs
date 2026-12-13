@@ -425,17 +425,22 @@ impl Desk {
         });
         // The Algos section's cards are drawn from the same lines Portfolio
         // reads for its algo performance: read once.
-        let _algo_lines = cx.observe(&book, {
-            let algos = algos.clone();
-            move |_, book, cx| {
-                let lines = book.read(cx).algo_lines();
-                algos.update(cx, |view, cx| view.set_lines(lines, cx));
-            }
-        });
         let risk = {
             let client = client.clone();
             cx.new(|cx| Risk::of_environment(client, cx))
         };
+        // Risk's Protection panel counts what the book reads.
+        let _algo_lines = cx.observe(&book, {
+            let (algos, risk) = (algos.clone(), risk.clone());
+            move |_, book, cx| {
+                let (lines, protection) = {
+                    let book = book.read(cx);
+                    (book.algo_lines(), book.protection())
+                };
+                algos.update(cx, |view, cx| view.set_lines(lines, cx));
+                risk.update(cx, |view, cx| view.set_protection(Some(protection), cx));
+            }
+        });
         // The watcher answers through galata-markets' forwarding: nothing of
         // it is kept on this Mac.
         let watcher_link = WatcherLink::start_with(

@@ -127,6 +127,46 @@ impl Book {
         self.figures.open_algos = Some(open);
     }
 
+    /// What protects the book, for the Risk section: positions with a
+    /// stop resting, protective orders, execution accounts halted. Each is
+    /// `None` until what it is counted from has been read.
+    pub fn protection(&self) -> crate::risk_overview::Protection {
+        let positions = self.snapshot.holdings.data.as_ref().map(|h| {
+            h.positions
+                .iter()
+                .filter(|p| !p.size.is_zero())
+                .collect::<Vec<_>>()
+        });
+        let orders = self.snapshot.orders.data.as_ref();
+        let protective: Option<Vec<_>> = orders.map(|all| {
+            all.iter()
+                .filter(|o| o.reduce_only && (o.trigger.is_some() || o.trigger_px.is_some()))
+                .collect()
+        });
+        let with_stop = |p: &galata_desk_core::model::PositionRow| {
+            protective.as_ref().is_some_and(|all| {
+                all.iter().any(|o| {
+                    o.account == p.account
+                        && o.market == p.market
+                        && o.dex == p.dex
+                        && !o.kind.to_ascii_lowercase().contains("take profit")
+                })
+            })
+        };
+        crate::risk_overview::Protection {
+            positions: positions
+                .as_ref()
+                .filter(|_| protective.is_some())
+                .map(|all| (all.len(), all.iter().filter(|p| with_stop(p)).count())),
+            protective: protective.as_ref().map(Vec::len),
+            halted: self
+                .acts
+                .accounts
+                .as_ref()
+                .map(|all| all.iter().filter(|a| a.halted == Some(true)).count()),
+        }
+    }
+
     /// Every algo's line as last read, for the Algos section's cards.
     pub fn algo_lines(&self) -> Option<Vec<Line>> {
         self.figures.lines.clone()

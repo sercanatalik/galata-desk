@@ -273,6 +273,45 @@ pub struct Measurement {
     /// `paper/<alias>` for a paper account's measurement; `None` for the book.
     #[serde(default)]
     pub account: Option<String>,
+    /// The book's net exposure: its factors netted, then summed
+    /// (`redesign-desk-risk`); `None` from a galata-risk that states none.
+    #[serde(default)]
+    pub net_usd: Option<f64>,
+    /// The book by the owner's sub-books; `None` where none is configured.
+    #[serde(default)]
+    pub books: Option<Books>,
+}
+
+/// The book by sub-book, as galata-risk publishes it (`risk-by-book`).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Books {
+    #[serde(default)]
+    pub groups: Vec<SubBook>,
+    #[serde(default)]
+    pub unmeasured: Vec<Unmeasured>,
+}
+
+/// One sub-book.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SubBook {
+    pub name: String,
+    /// The accounts the configuration names for it.
+    #[serde(default)]
+    pub configured: Vec<String>,
+    /// The accounts in it that hold anything.
+    #[serde(default)]
+    pub accounts: Vec<String>,
+    #[serde(default)]
+    pub gross_usd: f64,
+    #[serde(default)]
+    pub net_usd: f64,
+    #[serde(default)]
+    pub var_alone_usd: Option<f64>,
+    #[serde(default)]
+    pub share_pct: Option<f64>,
+    /// USD per volatility point; `None` where not measured.
+    #[serde(default, alias = "vega_usd")]
+    pub vega: Option<f64>,
 }
 
 fn schema_1() -> u32 {

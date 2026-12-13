@@ -417,7 +417,15 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
         ("GET", ["v1", "risk"]) => said(
             200,
             json!({"position": 42, "measurement": {"schema": 1, "measured_at": 1,
-                                                    "var_99_usd": 10.0}}),
+                "var_99_usd": 10.0, "gross_usd": 450.0, "net_usd": 120.0,
+                "limits": {"max_var_99_usd": {"state": "within", "figure": 10.0, "limit": 20.0}},
+                "books": {"groups": [
+                    {"name": "Main", "configured": ["hyperliquid/acct"], "accounts": ["hyperliquid/acct"],
+                     "gross_usd": 300.0, "net_usd": 80.0, "var_alone_usd": 6.0, "share_pct": 60.0,
+                     "vega": 0.0},
+                    {"name": "Options", "configured": ["derive-xyz/*"], "accounts": [],
+                     "gross_usd": 150.0, "net_usd": 40.0, "var_alone_usd": null, "share_pct": null}
+                ], "unmeasured": []}}}),
         ),
         ("GET", ["v1", "risk", "paper", alias]) => match *alias {
             "p1" => said(

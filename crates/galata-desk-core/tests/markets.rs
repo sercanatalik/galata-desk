@@ -682,3 +682,16 @@ async fn an_instruments_class_is_read_and_one_not_stated_is_other() {
     assert_eq!(class("BTC"), AssetClass::Crypto);
     assert_eq!(class("ETH"), AssetClass::Other);
 }
+
+#[tokio::test]
+async fn the_books_net_and_its_sub_books_are_read_through_the_client() {
+    let lab = StandIn::start("lab").await;
+    let m = lab.client().risk().await.unwrap().measurement;
+    assert_eq!(m.net_usd, Some(120.0));
+    let books = m.books.expect("sub-books");
+    assert_eq!(books.groups[0].name, "Main");
+    assert_eq!(books.groups[0].vega, Some(0.0));
+    // A sub-book whose vega is not stated reads as not measured.
+    assert_eq!(books.groups[1].vega, None);
+    assert_eq!(m.limits["max_var_99_usd"].limit, Some(20.0));
+}
