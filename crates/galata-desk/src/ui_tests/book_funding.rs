@@ -89,10 +89,11 @@ fn open_with(
         .map(|h| h.positions.clone())
         .unwrap_or_default();
     let accounts = snapshot.book.as_ref().map_or(0, |b| b.accounts.len());
-    cx.update_window(window.into(), |_, window, cx| {
-        // The tabs: the book, Markets, then Funding.
-        desk.update(cx, |desk, cx| desk.show_tab(2, window, cx));
-        assert_eq!(desk.read(cx).room(), Some(Room::Funding));
+    cx.update_window(window.into(), |_, _window, cx| {
+        // Funding is a tab of History.
+        desk.update(cx, |desk, cx| desk.show_funding(cx));
+        assert_eq!(desk.read(cx).room(), Some(Room::History));
+        assert!(desk.read(cx).records_view().read(cx).showing_funding());
         let view = desk.read(cx).book_funding_view();
         view.update(cx, |view, cx| view.set_positions(positions, accounts, cx));
     })
@@ -281,8 +282,8 @@ fn before_the_book_is_read_it_says_so_and_with_no_real_account_it_says_that(
     cx: &mut TestAppContext,
 ) {
     let (window, desk, _dir) = super::environment::open_in_development(cx, 900.);
-    cx.update_window(window.into(), |_, window, cx| {
-        desk.update(cx, |desk, cx| desk.show_tab(2, window, cx));
+    cx.update_window(window.into(), |_, _window, cx| {
+        desk.update(cx, |desk, cx| desk.show_funding(cx));
     })
     .unwrap();
     render(cx, window);
@@ -446,8 +447,8 @@ fn a_market_with_no_tape_or_an_unread_one_says_so_and_draws_no_chart(cx: &mut Te
 #[gpui_kit::test]
 fn with_no_market_held_or_watched_there_is_no_chart_panel(cx: &mut TestAppContext) {
     let (window, desk, _dir) = super::environment::open_in_development(cx, 900.);
-    cx.update_window(window.into(), |_, window, cx| {
-        desk.update(cx, |desk, cx| desk.show_tab(2, window, cx));
+    cx.update_window(window.into(), |_, _window, cx| {
+        desk.update(cx, |desk, cx| desk.show_funding(cx));
         let view = desk.read(cx).book_funding_view();
         // A real account that holds nothing, and no market watched.
         view.update(cx, |view, cx| view.set_positions(Vec::new(), 1, cx));

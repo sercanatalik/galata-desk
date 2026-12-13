@@ -16,7 +16,7 @@ use galata_desk_core::book_history::{History, PERIODS};
 use galata_desk_core::feed::Snapshot;
 use galata_desk_core::format as f;
 use galata_desk_core::markets::Client;
-use galata_desk_core::model::{AccountRef, Period, PositionRow, Scope, Series};
+use galata_desk_core::model::{AccountRef, Period, Scope, Series};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::v_flex;
@@ -26,8 +26,8 @@ use gpui_kit::{AnyElement, Context, Entity, SharedString, Task, TestSupportExt, 
 
 #[cfg(not(test))]
 use crate::Core;
-use crate::grid::{Cell, Col, Grid, Key};
-use crate::portfolio::{balance_row, history_chart, position_keys, position_row};
+use crate::grid::{Cell, Col, Grid};
+use crate::portfolio::{balance_row, history_chart};
 use crate::theme::{MONO, Palette};
 use crate::ui;
 
@@ -35,6 +35,8 @@ mod actions;
 mod cancel_many;
 mod close;
 mod from_markets;
+mod grouped;
+mod made;
 mod tpsl;
 #[cfg(test)]
 pub use actions::{Actor, Confirming};
@@ -46,6 +48,10 @@ pub enum Tab {
     Positions,
     Orders,
     Balances,
+    /// Who made the last 24 hours' PnL.
+    WhoMadeIt,
+    /// Every real algo's figures.
+    Algos,
 }
 
 /// What the section draws, in words: for the headless tests, which cannot
@@ -69,6 +75,8 @@ pub struct Drawn {
     pub chart_points: Vec<(i64, String)>,
     /// What the chart says of itself, each on its own line.
     pub chart_notes: Vec<String>,
+    /// The four cards, each as `figure · what it means`.
+    pub cards: Vec<String>,
 }
 
 pub struct Book {
@@ -97,6 +105,12 @@ pub struct Book {
     /// Cancel and amend, on the desk's own orders.
     acts: actions::Acts,
     drawn: RefCell<Drawn>,
+    /// The positions by account, as drawn, line by line (for the tests).
+    groups: RefCell<Vec<String>>,
+    /// Who made the PnL, and the algos' figures.
+    figures: made::Figures,
+    #[cfg_attr(test, allow(dead_code))]
+    figures_task: Task<()>,
 }
 
 /// How often the history is read again: the ledger writes a point per read
@@ -128,43 +142,19 @@ fn account_cell(account: &Option<AccountRef>) -> Cell {
     Cell::muted(account.as_ref().map(AccountRef::label).unwrap_or_default())
 }
 
-fn position_cells(p: &PositionRow) -> Vec<Cell> {
-    // The portfolio's own cells, without its two columns of controls.
-    let mut cells = position_row(p, Cell::default(), Cell::default());
-    cells.truncate(cells.len() - 2);
-    cells.insert(0, account_cell(&p.account));
-    cells
-}
-
-fn position_sort_keys(p: &PositionRow) -> Vec<Key> {
-    let mut keys = position_keys(p);
-    keys.truncate(keys.len() - 2);
-    keys.insert(
-        0,
-        Key::Text(
-            p.account
-                .as_ref()
-                .map(AccountRef::label)
-                .unwrap_or_default(),
-        ),
-    );
-    keys
-}
-
 impl Book {
     pub fn new(client: Option<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Grouped by account (`redesign-desk-portfolio`): the rows keep the
+        // groups' order, so no column sorts them.
         let positions = Grid::new(
             vec![
-                Col::text("Account", 190.).sortable(),
-                Col::text("Market", 170.).sortable(),
-                Col::number("Size", 170.).sortable(),
-                Col::number("Position value", 140.).sortable(),
-                Col::number("Entry price", 110.).sortable(),
-                Col::number("Mark price", 110.).sortable(),
-                Col::number("PNL (ROE)", 200.).sortable(),
-                Col::number("Liq. price", 110.).sortable(),
-                Col::number("Margin", 170.).sortable(),
-                Col::number("Funding", 110.).sortable(),
+                Col::text("Account", 420.),
+                Col::text("Market", 150.),
+                Col::number("Size", 130.),
+                Col::number("Mark", 110.),
+                Col::number("Delta", 80.),
+                Col::number("USD equivalent", 150.),
+                Col::number("PnL", 120.),
                 // The levels resting, and the control that changes them.
                 Col::number("TP / SL", 170.),
                 // Close at a limit, close at market.
@@ -188,6 +178,7 @@ impl Book {
                 Col::number("Size (left / original)", 220.),
                 Col::number("Price", 130.),
                 Col::text("Conditions", 300.),
+                Col::text("If exec stops", 130.),
                 Col::text("Placed by", 190.),
                 Col::text("", 84.).pinned(),
             ],
@@ -221,8 +212,9 @@ impl Book {
             orders: table(orders, window, cx),
             balances: table(balances, window, cx),
             history: None,
-            period: Period::Week,
-            series: Series::Pnl,
+            // The section opens on the book's value over 30 days.
+            period: Period::Month,
+            series: Series::AccountValue,
             #[cfg(not(test))]
             history_asked: None,
             _history: Task::ready(()),
@@ -230,6 +222,9 @@ impl Book {
             now_micros: 100,
             acts: Default::default(),
             drawn: RefCell::default(),
+            groups: RefCell::default(),
+            figures: Default::default(),
+            figures_task: Task::ready(()),
         };
         this.start(cx);
         this
@@ -258,6 +253,7 @@ impl Book {
             });
             self.feed = Some(feed);
             self.read_own_orders(cx);
+            self.read_figures(cx);
         }
         #[cfg(test)]
         let _ = (&self.client, &cx);
@@ -269,28 +265,69 @@ impl Book {
         let Some(holdings) = &self.snapshot.holdings.data else {
             return;
         };
-        let rows = holdings
-            .positions
-            .iter()
-            .map(|p| {
-                let mut cells = position_cells(p);
-                cells.push(self.tpsl_cell(p));
-                cells.push(self.close_buttons(p));
-                cells
-            })
-            .collect();
-        let keys = holdings
-            .positions
-            .iter()
-            .map(|p| {
-                let mut keys = position_sort_keys(p);
-                keys.push(Key::Missing);
-                keys.push(Key::Missing);
-                keys
-            })
-            .collect();
+        let groups = grouped::groups(&holdings.positions, self.accounts());
+        let blank = Cell::default;
+        let mut rows = Vec::new();
+        let mut lines = Vec::new();
+        for g in &groups {
+            let header = g.header();
+            lines.push(header.clone());
+            let mut cells = vec![Cell::text(header)];
+            cells.extend((0..8).map(|_| blank()));
+            rows.push(cells);
+            for p in &g.rows {
+                let delta = p
+                    .delta()
+                    .map_or("unknown".to_string(), |d| format!("{d:.2}"));
+                let usd = p
+                    .usd_equivalent()
+                    .map_or("unknown".to_string(), grouped::usd_signed);
+                lines.push(format!(
+                    "{} {} {delta} {usd}",
+                    close::label(p),
+                    f::amount(p.size)
+                ));
+                let sign = p.pnl.cmp(&galata_desk_core::rust_decimal::Decimal::ZERO) as i32;
+                rows.push(vec![
+                    blank(),
+                    Cell::text(close::label(p)),
+                    Cell::text(f::amount(p.size)),
+                    Cell::text(p.mark.map_or("unknown".to_string(), f::price)),
+                    Cell::text(delta),
+                    Cell::text(usd),
+                    Cell::new(grouped::pnl(p.pnl), crate::grid::Tone::signed(sign)),
+                    self.tpsl_cell(p),
+                    self.close_buttons(p),
+                ]);
+            }
+            lines.push(format!(
+                "Net {} {}",
+                grouped::usd_signed(g.net),
+                grouped::pnl(g.pnl)
+            ));
+            let mut net = vec![Cell::muted("Net")];
+            net.extend((0..4).map(|_| blank()));
+            net.push(Cell::text(grouped::usd_signed(g.net)));
+            net.push(Cell::text(grouped::pnl(g.pnl)));
+            net.extend((0..2).map(|_| blank()));
+            rows.push(net);
+        }
+        if !groups.is_empty() {
+            let (net, gross, pnl) = grouped::whole_book(&groups);
+            let line = format!(
+                "Whole book \u{00B7} net {} \u{00B7} gross {} \u{00B7} PnL {}",
+                grouped::usd_signed(net),
+                grouped::usd_whole(gross),
+                grouped::pnl(pnl)
+            );
+            lines.push(line.clone());
+            let mut cells = vec![Cell::text(line)];
+            cells.extend((0..8).map(|_| blank()));
+            rows.push(cells);
+        }
+        *self.groups.borrow_mut() = lines;
         self.positions.update(cx, |t, cx| {
-            t.delegate_mut().set_keyed_rows(rows, keys);
+            t.delegate_mut().set_rows(rows);
             t.refresh(cx);
         });
     }
@@ -666,6 +703,11 @@ impl Book {
             ));
         }
         drawn.total = book.equity().map_or("unknown".into(), f::usd);
+        let cards = self.cards(book);
+        drawn.cards = [&cards.value, &cards.pnl, &cards.margin, &cards.protective]
+            .iter()
+            .map(|(figure, means)| format!("{figure} \u{00B7} {means}"))
+            .collect();
         drawn.margin = book.margin_used().map_or("unknown".into(), f::usd);
         let unread = book.unread();
         if !unread.is_empty() {
@@ -713,22 +755,19 @@ impl Book {
             .into_any_element()
     }
 
-    fn summary(&self, drawn: &Drawn, book: &Accounts) -> AnyElement {
-        let figure = |label: &'static str, id: &'static str, value: &str| {
-            v_flex().gap_1().child(ui::heading(label)).child(
-                div()
-                    .id(id)
-                    .font_family(MONO)
-                    .text_size(px(26.))
-                    .text_color(if value == "unknown" {
-                        Palette::muted()
-                    } else {
-                        Palette::text()
-                    })
-                    .child(SharedString::from(value.to_string()))
-                    .test_support(),
-            )
-        };
+    /// The four cards, worked out from what is read.
+    fn cards(&self, book: &Accounts) -> grouped::Cards {
+        let positions = self
+            .snapshot
+            .holdings
+            .data
+            .as_ref()
+            .map_or(&[][..], |h| h.positions.as_slice());
+        let orders = self.snapshot.orders.data.as_deref().unwrap_or(&[]);
+        grouped::cards(book, self.history.as_ref(), positions, orders)
+    }
+
+    fn summary(&self, book: &Accounts) -> AnyElement {
         let now = self.now_micros();
         let accounts = book.accounts.iter().enumerate().map(|(ix, state)| {
             let value = match state.equity {
@@ -778,17 +817,66 @@ impl Book {
                 )
                 .test_support()
         });
+        let cards = self.cards(book);
+        let card =
+            |label: &'static str, id: &'static str, (value, means): &(String, String), tone| {
+                v_flex()
+                    .flex_1()
+                    .gap_1()
+                    .child(ui::heading(label))
+                    .child(
+                        div()
+                            .id(id)
+                            .font_family(MONO)
+                            .text_size(px(20.))
+                            .text_color(if value == "unknown" {
+                                Palette::muted()
+                            } else {
+                                tone
+                            })
+                            .aria_label(format!("{value} \u{00B7} {means}"))
+                            .child(SharedString::from(value.clone()))
+                            .test_support(),
+                    )
+                    .child(ui::label(SharedString::from(means.clone())))
+            };
+        let pnl_tone = match cards.gain {
+            Some(true) => Palette::gain(),
+            Some(false) => Palette::loss(),
+            None => Palette::text(),
+        };
         ui::panel()
-            .w(px(520.))
+            .w(px(620.))
             .flex_shrink_0()
             .px_5()
             .py_4()
             .gap_3()
             .child(
                 h_flex()
-                    .gap(px(48.))
-                    .child(figure("BOOK VALUE", "book-total", &drawn.total))
-                    .child(figure("MARGIN USED", "book-margin", &drawn.margin)),
+                    .gap_4()
+                    .child(card(
+                        "ACCOUNT VALUE",
+                        "book-total",
+                        &cards.value,
+                        Palette::text(),
+                    ))
+                    .child(card("PNL, 24 HOURS", "book-pnl-24h", &cards.pnl, pnl_tone)),
+            )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(card(
+                        "MARGIN USED",
+                        "book-margin",
+                        &cards.margin,
+                        Palette::text(),
+                    ))
+                    .child(card(
+                        "PROTECTIVE ORDERS",
+                        "book-protective",
+                        &cards.protective,
+                        Palette::text(),
+                    )),
             )
             .child(v_flex().children(accounts))
             .children((book.paper > 0).then(|| {
@@ -813,6 +901,8 @@ impl Book {
                 "Open orders",
             ),
             count(holdings.map(|h| h.balances.len()), "Balances"),
+            "Who made it, 24 hours".to_string(),
+            "Algo performance".to_string(),
         ];
         let tabs = TabBar::new("book-tabs")
             .underline()
@@ -820,18 +910,30 @@ impl Book {
                 Tab::Positions => 0,
                 Tab::Orders => 1,
                 Tab::Balances => 2,
+                Tab::WhoMadeIt => 3,
+                Tab::Algos => 4,
             })
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.tab = [Tab::Positions, Tab::Orders, Tab::Balances][*ix];
+                this.tab = [
+                    Tab::Positions,
+                    Tab::Orders,
+                    Tab::Balances,
+                    Tab::WhoMadeIt,
+                    Tab::Algos,
+                ][*ix];
                 cx.notify();
             }))
             .children(labels);
         let (state, loaded) = match self.tab {
             Tab::Positions => (&self.positions, holdings.is_some()),
             Tab::Orders => (&self.orders, self.snapshot.orders.data.is_some()),
-            Tab::Balances => (&self.balances, holdings.is_some()),
+            Tab::Balances | Tab::WhoMadeIt | Tab::Algos => (&self.balances, holdings.is_some()),
         };
-        let body: AnyElement = if loaded {
+        let body: AnyElement = if self.tab == Tab::WhoMadeIt {
+            self.made_panel()
+        } else if self.tab == Tab::Algos {
+            self.algos_panel(cx)
+        } else if loaded {
             DataTable::new(state)
                 .stripe(false)
                 .bordered(false)
@@ -898,7 +1000,7 @@ impl Render for Book {
                         .flex_shrink_0()
                         .gap_3()
                         .items_stretch()
-                        .child(self.summary(&drawn, book))
+                        .child(self.summary(book))
                         .child(self.chart(&drawn, cx)),
                 )
                 .child(self.tables(cx))
@@ -924,8 +1026,36 @@ impl Render for Book {
     }
 }
 
+impl Book {
+    /// The open orders as the Orders tab draws them, for Markets' grid.
+    /// Every held position, as last read.
+    pub fn held_positions(&self) -> Vec<galata_desk_core::model::PositionRow> {
+        self.snapshot
+            .holdings
+            .data
+            .as_ref()
+            .map(|h| h.positions.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn orders_grid<'a>(&self, cx: &'a gpui_kit::App) -> &'a Grid {
+        self.orders.read(cx).delegate()
+    }
+}
+
 #[cfg(test)]
 impl Book {
+    /// The positions by account as drawn: each group's header, its rows,
+    /// its Net row, then the Whole book line.
+    pub fn positions_by_account(&self) -> Vec<String> {
+        self.groups.borrow().clone()
+    }
+
+    /// The chart's series and period.
+    pub fn chart_choice(&self) -> (Series, Period) {
+        (self.series, self.period)
+    }
+
     pub fn drawn(&self) -> Drawn {
         self.drawn.borrow().clone()
     }
@@ -941,7 +1071,7 @@ impl Book {
         let state = match tab {
             Tab::Positions => &self.positions,
             Tab::Orders => &self.orders,
-            Tab::Balances => &self.balances,
+            Tab::Balances | Tab::WhoMadeIt | Tab::Algos => &self.balances,
         };
         state.read(cx).delegate().column_texts(col)
     }
@@ -993,6 +1123,14 @@ impl Book {
             accounts.push(AccountState {
                 account,
                 name: None,
+                role: Some(
+                    if accounts.is_empty() {
+                        "master"
+                    } else {
+                        "sub_account"
+                    }
+                    .into(),
+                ),
                 equity: margin.equity,
                 margin_used: margin.used,
                 withdrawable: margin.withdrawable,

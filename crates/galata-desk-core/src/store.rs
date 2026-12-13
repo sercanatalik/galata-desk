@@ -167,6 +167,9 @@ pub struct Settings {
     /// environment states. Each voice service numbers its own entries, so
     /// one environment's number says nothing of another's.
     pub squawk_last: std::collections::BTreeMap<String, u64>,
+    /// The topics switched off in each environment (`redesign-desk-watcher`
+    /// D4); an environment not listed starts from [`Settings::squawk`]'s.
+    pub squawk_off: std::collections::BTreeMap<String, Vec<Topic>>,
     /// What the desk kept before it read everything through an environment
     /// has been removed, and said so once ([`crate::leftovers`]).
     pub leftovers_cleaned: bool,
@@ -326,6 +329,16 @@ struct SquawkRecord {
     /// The last entry handled, by environment.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     last: std::collections::BTreeMap<String, u64>,
+    /// The topics switched off, by environment, by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    off_by: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+fn topics_named(names: &[String]) -> Vec<Topic> {
+    Topic::ALL
+        .into_iter()
+        .filter(|t| names.iter().any(|name| name == t.name()))
+        .collect()
 }
 
 fn full_volume() -> u8 {
@@ -483,6 +496,16 @@ impl Store {
                     .as_ref()
                     .map(|kept| kept.last.clone())
                     .unwrap_or_default(),
+                squawk_off: record
+                    .squawk
+                    .as_ref()
+                    .map(|kept| {
+                        kept.off_by
+                            .iter()
+                            .map(|(env, names)| (env.clone(), topics_named(names)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 squawk: record.squawk.map_or_else(Kept::default, |kept| Kept {
                     off: Topic::ALL
                         .into_iter()
@@ -500,19 +523,30 @@ impl Store {
         let record = SettingsRecord {
             v: 1,
             quick_sizes: Some(settings.quick_sizes.amounts().to_vec()),
-            squawk: (settings.squawk != Kept::default() || !settings.squawk_last.is_empty()).then(
-                || SquawkRecord {
-                    last: settings.squawk_last.clone(),
-                    off: settings
-                        .squawk
-                        .off
-                        .iter()
-                        .map(|t| t.name().to_string())
-                        .collect(),
-                    volume: settings.squawk.volume,
-                    last_entry: settings.squawk.last_entry,
-                },
-            ),
+            squawk: (settings.squawk != Kept::default()
+                || !settings.squawk_last.is_empty()
+                || !settings.squawk_off.is_empty())
+            .then(|| SquawkRecord {
+                off_by: settings
+                    .squawk_off
+                    .iter()
+                    .map(|(env, off)| {
+                        (
+                            env.clone(),
+                            off.iter().map(|t| t.name().to_string()).collect(),
+                        )
+                    })
+                    .collect(),
+                last: settings.squawk_last.clone(),
+                off: settings
+                    .squawk
+                    .off
+                    .iter()
+                    .map(|t| t.name().to_string())
+                    .collect(),
+                volume: settings.squawk.volume,
+                last_entry: settings.squawk.last_entry,
+            }),
             leftovers_cleaned: settings.leftovers_cleaned,
         };
         let text = serde_json::to_string_pretty(&record).expect("the record serialises");
@@ -936,6 +970,7 @@ mod tests {
         assert_eq!(
             store.settings(),
             Settings {
+                squawk_off: Default::default(),
                 quick_sizes: QuickSizes::default(),
                 squawk: Kept::default(),
                 squawk_last: Default::default(),
@@ -976,6 +1011,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path());
         let settings = Settings {
+            squawk_off: Default::default(),
             quick_sizes: QuickSizes::check(&["20000", "2000"]).unwrap(),
             squawk: Kept::default(),
             squawk_last: Default::default(),
@@ -1047,5 +1083,26 @@ mod tests {
             !text.contains("http") && !text.contains(".ts.net"),
             "{text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod squawk_switches_by_environment {
+    use super::*;
+
+    #[test]
+    fn the_switches_survive_a_restart_for_each_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
+        let mut settings = store.settings();
+        settings
+            .squawk_off
+            .insert("development".into(), vec![Topic::Algos]);
+        settings.squawk_off.insert("production".into(), Vec::new());
+        store.save_settings(&settings).unwrap();
+        // Opened again: each environment keeps its own.
+        let again = Store::at(dir.path()).settings();
+        assert_eq!(again.squawk_off["development"], [Topic::Algos]);
+        assert!(again.squawk_off["production"].is_empty());
     }
 }

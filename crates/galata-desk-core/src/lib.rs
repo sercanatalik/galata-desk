@@ -17,9 +17,11 @@ pub mod market;
 pub mod markets;
 pub mod model;
 pub mod paper;
+pub mod placed;
 pub mod records;
 pub mod risk;
 pub mod secrets;
+pub mod services;
 pub mod squawk;
 #[cfg(feature = "stand-in")]
 pub mod standin;

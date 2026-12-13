@@ -62,6 +62,7 @@ pub fn answered(config: ConfigState, now_ms: u64) -> WatcherSnapshot {
             last_error: None,
             last_error_ms: None,
             config_version: config.config().map(|c| c.version),
+            limits: None,
         }),
         config,
         alerts: Vec::new(),
@@ -336,7 +337,9 @@ pub fn go_to_watcher(
 ) -> Entity<crate::watcher::WatcherSection> {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.within("sections").click(5usize, cx);
+        desk.update(cx, |desk, cx| {
+            desk.show_room(crate::desk::Room::Watcher, cx)
+        });
     })
     .unwrap();
     cx.run_until_parked();
@@ -465,6 +468,11 @@ fn a_new_level_takes_its_direction_from_the_last_price(cx: &mut TestAppContext) 
     });
     let form = cx.update(|cx| section.read(cx).add_form());
     let add = |cx: &mut TestAppContext, market: &str, price: &str| {
+        // "Add a level…" opens the form (`redesign-desk-watcher`); a refused
+        // save leaves it open.
+        if super::algos::shown(cx, window, "add-level-open") {
+            click(cx, window, "add-level-open");
+        }
         cx.update_window(window.into(), |_, window, cx| {
             form.update(cx, |f, cx| f.type_level(market, price, "", window, cx));
         })
@@ -560,6 +568,7 @@ fn an_older_watcher_gets_no_pnl_summary_switch_and_no_setting(cx: &mut TestAppCo
         })
     });
     let form = cx.update(|cx| section.read(cx).add_form());
+    click(cx, window, "add-level-open");
     cx.update_window(window.into(), |_, window, cx| {
         form.update(cx, |f, cx| f.type_level("BTC", "65000", "", window, cx));
     })
@@ -1499,6 +1508,185 @@ fn the_every_market_settings_save_through_the_watcher_and_a_conflict_overwrites_
             "{:?}",
             message.label()
         );
+    })
+    .unwrap();
+}
+
+// ---- Whole-book limit rows (`redesign-desk-watcher`) ---------------------------
+
+#[gpui_kit::test]
+fn each_risk_limit_has_a_whole_book_row_and_says_whether_the_watcher_reads_them(
+    cx: &mut TestAppContext,
+) {
+    let (window, desk, link, _dir) = configured(cx);
+    let section = go_to_watcher(cx, window, &desk);
+    let limits = |rows: &[(&str, &str, Option<f64>, Option<f64>)]| {
+        Some(
+            rows.iter()
+                .map(|(n, s, f, l)| (n.to_string(), s.to_string(), *f, *l))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let rows = |cx: &mut TestAppContext| cx.update(|cx| section.read(cx).limit_rows(now(), cx));
+    // A watcher that states nothing of the limits: unknown.
+    cx.update(|cx| {
+        section.update(cx, |s, cx| {
+            s.set_limits(
+                limits(&[
+                    ("var_99", "within", Some(600.0), Some(1000.0)),
+                    ("gross", "within", Some(900.0), Some(1000.0)),
+                    ("factor_share", "breached", Some(80.0), Some(50.0)),
+                ]),
+                cx,
+            )
+        })
+    });
+    let r = rows(cx);
+    assert!(
+        r[0].contains("var_99 \u{00B7} alert when the limit is crossed \u{00B7} within"),
+        "{}",
+        r[0]
+    );
+    assert!(r[1].contains("close, 90% of the limit"), "{}", r[1]);
+    assert!(r[2].contains("breached"), "{}", r[2]);
+    assert!(
+        r[0].ends_with("whether the watcher reads the limits is unknown"),
+        "{}",
+        r[0]
+    );
+    // The watcher read them a minute ago, then not for an hour.
+    for (ago, word) in [
+        (60_000, "the watcher reads the limits"),
+        (60 * 60_000, "the watcher is not reading the limits"),
+    ] {
+        cx.update(|cx| {
+            link.update(cx, |link, cx| {
+                let mut s = link.snapshot().clone();
+                s.health.as_mut().unwrap().limits = Some(galata_desk_core::watcher::LimitsRead {
+                    read: true,
+                    last_read_ms: Some(now() - ago),
+                    last_error: None,
+                    last_error_ms: None,
+                });
+                link.set_snapshot(s, cx);
+            })
+        });
+        assert!(rows(cx)[0].ends_with(word), "{}", rows(cx)[0]);
+    }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("watcher-limits").is_some());
+    })
+    .unwrap();
+}
+
+// ---- marks, distances and near liquidation (`redesign-desk-watcher`) ------------
+
+fn held(market: &str, mark: i64, liquidation: Option<i64>) -> galata_desk_core::model::PositionRow {
+    let mut p = super::book_positions::position("acct", market, "1", &mark.to_string());
+    p.account = None;
+    p.liquidation = liquidation.map(Decimal::from);
+    p
+}
+
+#[gpui_kit::test]
+fn each_level_shows_the_markets_mark_and_its_distance(cx: &mut TestAppContext) {
+    let (window, desk, _link, _dir) = configured(cx);
+    let section = go_to_watcher(cx, window, &desk);
+    cx.update(|cx| {
+        section.update(cx, |s, _| {
+            s.set_mark_source(std::rc::Rc::new(|market, _| {
+                (market == "xyz:NVDA").then(|| Decimal::from(200))
+            }))
+        })
+    });
+    let rows = cx.update(|cx| section.read(cx).level_rows(cx));
+    // The armed level at 210 with the mark at 200: 5.0% away.
+    assert!(
+        rows.iter().any(|r| r.starts_with("xyz:NVDA") && r.ends_with("mark 200 \u{b7} waiting, 5.0% away")),
+        "{rows:?}"
+    );
+    // The fired level says when, not a distance.
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("BTC") && r.contains("fired")),
+        "{rows:?}"
+    );
+    // No mark: said, with no distance.
+    cx.update(|cx| section.update(cx, |s, _| s.set_mark_source(std::rc::Rc::new(|_, _| None))));
+    let rows = cx.update(|cx| section.read(cx).level_rows(cx));
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("xyz:NVDA") && r.ends_with("mark unknown")),
+        "{rows:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn add_a_level_opens_the_form_and_nothing_is_saved_until_it_is(cx: &mut TestAppContext) {
+    let (window, desk, link, _dir) = configured(cx);
+    let _section = go_to_watcher(cx, window, &desk);
+    let saved = cx.update(|cx| link.read(cx).saved.len());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("add-level-save").is_none(),
+            "closed until asked"
+        );
+    })
+    .unwrap();
+    click(cx, window, "add-level-open");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("add-level-save").is_some());
+    })
+    .unwrap();
+    assert_eq!(cx.update(|cx| link.read(cx).saved.len()), saved);
+}
+
+#[gpui_kit::test]
+fn each_held_position_has_a_near_liquidation_row(cx: &mut TestAppContext) {
+    let (window, desk, _link, _dir) = configured(cx);
+    let section = go_to_watcher(cx, window, &desk);
+    // The watcher's distance is 15%; SOL is 30% from its liquidation price,
+    // ETH 8%, and BTC states none.
+    cx.update(|cx| {
+        section.update(cx, |s, cx| {
+            s.set_held(
+                vec![
+                    held("SOL", 100, Some(70)),
+                    held("ETH", 1000, Some(920)),
+                    held("BTC", 100_000, None),
+                ],
+                cx,
+            )
+        })
+    });
+    let rows = cx.update(|cx| section.read(cx).liquidation_rows(cx));
+    assert_eq!(
+        rows,
+        [
+            (
+                "SOL \u{b7} near liquidation, within 15% \u{b7} mark 100 \u{b7} clear".to_string(),
+                false
+            ),
+            (
+                "ETH \u{b7} near liquidation, within 15% \u{b7} mark 1,000 \u{b7} near, 8.0% away"
+                    .to_string(),
+                true
+            ),
+            (
+                "BTC \u{b7} near liquidation, within 15% \u{b7} mark 100,000 \u{b7} clear, no liquidation price"
+                    .to_string(),
+                false
+            ),
+        ]
+    );
+    // Drawn, the near one in the attention colour with a word; no edit.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("liq-row", 1usize)).is_some());
+        assert!(window.try_find("liq-edit").is_none());
     })
     .unwrap();
 }

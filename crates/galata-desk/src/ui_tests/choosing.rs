@@ -298,3 +298,202 @@ fn without_an_environment_the_screen_says_why_each_in_its_own_words(cx: &mut Tes
     let (_window, view, _) = open(cx, None);
     cx.update(|cx| assert_eq!(view.read(cx).cause(), None));
 }
+
+// ---- The redesigned screen (`redesign-desk-connect`) --------------------------
+
+fn label_of(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    id: &'static str,
+) -> Option<String> {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .and_then(|e| e.label().map(str::to_string))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn signed_in_says_tailscale_is_connected_the_login_and_how_many_answered(cx: &mut TestAppContext) {
+    let (window, view, _) = open(cx, None);
+    let refused = environment(Some("other"), "mac-three", Some(true), Standing::Refused);
+    read(
+        cx,
+        &view,
+        running(),
+        vec![development(), production(), refused],
+    );
+    assert_eq!(
+        label_of(cx, window, "signed-in").as_deref(),
+        Some(
+            "Tailscale is connected \u{00B7} signed in as user@example.com \u{00B7} 3 devices answered"
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn each_row_has_one_tag_a_detail_line_and_its_device(cx: &mut TestAppContext) {
+    let (window, view, _) = open(cx, None);
+    let silent = environment(
+        Some("staging"),
+        "mac-three",
+        Some(false),
+        Standing::NotAnswering,
+    );
+    let unnamed = environment(None, "mac-four", None, well());
+    read(
+        cx,
+        &view,
+        running(),
+        vec![production(), development(), silent, unnamed],
+    );
+    let tags: Vec<_> = (0..4)
+        .map(|i| cx.update(|cx| Choosing::tag(&view.read(cx).list()[i])))
+        .collect();
+    assert_eq!(tags[0].0, "REAL ACCOUNTS");
+    assert!(tags[0].1.starts_with("Trades real accounts"));
+    assert_eq!(tags[1].0, "PAPER ONLY");
+    assert!(tags[1].1.starts_with("Paper accounts only"));
+    assert_eq!(tags[2].0, "NOT ANSWERING");
+    assert!(tags[2].1.contains("health check did not answer"));
+    // A service that does not say is tagged as one that trades real accounts.
+    assert_eq!(tags[3].0, "REAL ACCOUNTS");
+    assert!(tags[3].1.starts_with("Does not say"));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for (i, tag) in [
+            "REAL ACCOUNTS",
+            "PAPER ONLY",
+            "NOT ANSWERING",
+            "REAL ACCOUNTS",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id: &'static str = [
+                "environment-tag-0",
+                "environment-tag-1",
+                "environment-tag-2",
+                "environment-tag-3",
+            ][i];
+            assert_eq!(window.find(id).label(), Some(*tag));
+        }
+        let row = window
+            .find("environment-row-3")
+            .label()
+            .unwrap()
+            .to_string();
+        assert!(row.starts_with("unnamed (mac-four) REAL ACCOUNTS"), "{row}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_button_names_the_choice_with_the_switch_note_beside_it(cx: &mut TestAppContext) {
+    let (window, view, chosen) = open(cx, None);
+    read(cx, &view, running(), vec![development(), production()]);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("switch-note").is_some());
+        // The open button names the environment it opens.
+        window.click("environment-1", cx);
+    })
+    .unwrap();
+    assert_eq!(chosen.borrow()[0].name.as_deref(), Some("production"));
+}
+
+#[gpui_kit::test]
+fn every_cause_is_listed_and_the_one_that_applies_says_what_to_do(cx: &mut TestAppContext) {
+    let (window, view, _) = open(cx, None);
+    read(cx, &view, Tailscale::Stopped, vec![]);
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).applying(),
+            Some(galata_desk_core::discovery::Cause::Stopped)
+        )
+    });
+    let marked = label_of(cx, window, "no-environment").unwrap();
+    assert_eq!(marked, "Tailscale is stopped on this Mac. Start Tailscale.");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for ix in 0..5 {
+            assert!(
+                window
+                    .try_find(gpui_kit::SharedString::from(format!("cause-{ix}")))
+                    .is_some(),
+                "cause {ix} is listed"
+            );
+        }
+        assert!(window.try_find("environment-row-0").is_none());
+    })
+    .unwrap();
+    // Refused: the environment is named, with what to do.
+    let refused = environment(Some("production"), "mac-two", Some(true), Standing::Refused);
+    read(cx, &view, running(), vec![refused]);
+    let marked = label_of(cx, window, "no-environment").unwrap();
+    assert_eq!(
+        marked,
+        "production does not admit this Mac's Tailscale login. Ask the owner of that environment to admit this login."
+    );
+}
+
+fn grants(real: &[(&str, &str)]) -> galata_desk_core::markets::Grants {
+    serde_json::from_value(serde_json::json!({
+        "client": "desk",
+        "reads": {"markets": true, "accounts": true, "risk": true, "paper": true},
+        "algos": {"switch": true},
+        "execution": {"halt": true, "resume": false},
+        "real_orders": real.iter().map(|(v, a)| serde_json::json!({"venue": v, "alias": a})).collect::<Vec<_>>(),
+    }))
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_panel_says_what_the_picked_environment_grants_this_login(cx: &mut TestAppContext) {
+    let (window, view, _) = open(cx, None);
+    read(cx, &view, running(), vec![development(), production()]);
+    // Production states real orders on two shared accounts.
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.pick(1, cx);
+            view.set_grants(Some(grants(&[("venue-a", "main"), ("venue-a", "sub")])), cx);
+        })
+    });
+    let lines = cx.update(|cx| view.read(cx).allows());
+    assert_eq!(
+        lines,
+        [
+            "What this sign-in allows in production",
+            "Read markets, accounts, risk, paper accounts",
+            "Enable, disable, pause and resume algos",
+            "Halt an execution account. Resuming one is the operator's.",
+            "Place real orders on venue-a/main, venue-a/sub, within their limits",
+        ]
+    );
+    assert!(
+        label_of(cx, window, "sign-in-allows")
+            .unwrap()
+            .contains("Remove a device")
+    );
+    // Development places no real order.
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.pick(0, cx);
+            view.set_grants(Some(grants(&[])), cx);
+        })
+    });
+    assert!(
+        cx.update(|cx| view.read(cx).allows())
+            .contains(&"No real order can be placed here".to_string())
+    );
+    // An environment that does not state its grants: the desk's own words.
+    cx.update(|cx| view.update(cx, |view, cx| view.set_grants(None, cx)));
+    let lines = cx.update(|cx| view.read(cx).allows());
+    assert_eq!(
+        lines[0],
+        "development has not stated its grants. The desk is built to:"
+    );
+    assert_eq!(lines.len(), 5);
+}

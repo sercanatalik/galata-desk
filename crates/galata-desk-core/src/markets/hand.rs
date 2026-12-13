@@ -285,6 +285,19 @@ pub fn whose(client_id: Option<&str>, own: &[OpenOrder], algos: &[(u16, String)]
     }
 }
 
+/// What becomes of an open order if the execution service stops
+/// (`redesign-desk-markets` D4): a Galata client's take-profit or stop-loss on
+/// a shared account keeps resting, as does an order placed outside Galata;
+/// every other Galata order is cancelled, on an algo account all of them.
+pub fn if_exec_stops(whose: &Whose, protective: bool, algo_account: bool) -> &'static str {
+    match whose {
+        Whose::Outside => "keeps resting",
+        _ if algo_account => "cancelled",
+        Whose::Desk { .. } if protective => "keeps resting",
+        _ => "cancelled",
+    }
+}
+
 /// A cancel or an amendment to send, for one order of the desk's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
@@ -639,6 +652,23 @@ mod tests {
         assert_eq!(whose(None, &own, &algos), Whose::Outside);
         assert_eq!(Whose::Outside.words(), "placed outside galata");
         assert_eq!(algo_number("0x6761000000000001000000000000002"), None);
+    }
+
+    #[test]
+    fn what_becomes_of_an_order_if_exec_stops_follows_the_table() {
+        let desk = Whose::Desk { id: "d-1".into() };
+        assert_eq!(if_exec_stops(&desk, true, false), "keeps resting");
+        assert_eq!(if_exec_stops(&desk, false, false), "cancelled");
+        assert_eq!(
+            if_exec_stops(&Whose::Algo("a".into()), false, true),
+            "cancelled"
+        );
+        assert_eq!(if_exec_stops(&desk, true, true), "cancelled");
+        assert_eq!(
+            if_exec_stops(&Whose::Outside, false, false),
+            "keeps resting"
+        );
+        assert_eq!(if_exec_stops(&Whose::Outside, true, true), "keeps resting");
     }
 
     #[test]

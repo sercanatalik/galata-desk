@@ -41,6 +41,13 @@ pub const STALE_MS: u64 = 15 * 60 * 1000;
 /// What the section last drew, for tests.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drawn {
+    /// The three cards at the top: VaR and gross against their limits, net
+    /// delta (`redesign-desk-risk`).
+    pub top: Vec<String>,
+    /// The sub-book table, line by line.
+    pub sub_books: Vec<String>,
+    /// The Protection panel, line by line.
+    pub protection: Vec<String>,
     /// `loading`, `unreachable`, `not-measured`,
     /// `measured` or `unmeasured`.
     pub state: &'static str,
@@ -93,6 +100,8 @@ pub struct Drawn {
 
 pub struct Risk {
     snapshot: RiskSnapshot,
+    /// What protects the book, as the Portfolio section read it.
+    protection: Option<crate::risk_overview::Protection>,
     clock: Clock,
     drawn: RefCell<Drawn>,
     #[cfg(not(test))]
@@ -109,6 +118,7 @@ impl Risk {
     ) -> Self {
         #[cfg_attr(test, allow(unused_mut))]
         let mut this = Self {
+            protection: None,
             snapshot: RiskSnapshot::default(),
             clock: system_clock(),
             drawn: RefCell::new(Drawn::default()),
@@ -146,6 +156,31 @@ impl Risk {
                 }
             }
         });
+    }
+
+    /// The book's risk limits, by name: state, figure and limit; `None`
+    /// until the book has been read.
+    pub fn limits(&self) -> Option<Vec<crate::risk_overview::LimitRow>> {
+        let book = self.snapshot.book.as_ref()?;
+        Some(
+            book.measurement
+                .limits
+                .iter()
+                .map(|(name, l)| (name.clone(), l.state.clone(), l.figure, l.limit))
+                .collect(),
+        )
+    }
+
+    /// What protects the book, as the Portfolio section read it.
+    pub fn set_protection(
+        &mut self,
+        protection: Option<crate::risk_overview::Protection>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.protection != protection {
+            self.protection = protection;
+            cx.notify();
+        }
     }
 
     pub fn set_snapshot(&mut self, snapshot: RiskSnapshot, cx: &mut Context<Self>) {
@@ -262,6 +297,32 @@ impl Risk {
                 drawn,
             ));
         }
+        // At a glance (`redesign-desk-risk`): the cards against limits, the
+        // sub-books and the Protection panel, above the detail.
+        drawn.top = crate::risk_overview::cards(m);
+        drawn.sub_books = crate::risk_overview::sub_books(m);
+        drawn.protection = crate::risk_overview::protection(self.protection.as_ref());
+        let block = |id: &'static str, title: &'static str, lines: &[String]| {
+            ui::panel()
+                .id(id)
+                .flex_1()
+                .px_5()
+                .py_4()
+                .gap(px(3.))
+                .aria_label(lines.join(". "))
+                .child(heading(title))
+                .children(lines.iter().map(|l| ui::label(l.clone())))
+                .test_support()
+        };
+        page = page
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(block("risk-top", "Against limits", &drawn.top))
+                    .child(block("risk-protection", "Protection", &drawn.protection)),
+            )
+            .child(block("risk-sub-books", "By sub-book", &drawn.sub_books));
         page = page.child(cards).child(
             ui::label(drawn.measured.clone())
                 .id("risk-measured")

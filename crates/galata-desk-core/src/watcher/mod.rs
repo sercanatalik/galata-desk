@@ -12,6 +12,6 @@ pub use self::client::{Client, WatcherError};
 pub use self::feed::{ALERTS_KEPT, ConfigState, EVERY, Problem, WatcherFeed, WatcherSnapshot};
 
 pub use self::types::{
-    Accounts, AlertRow, Direction, Health, Level, LevelState, ListedAccount, Network,
+    Accounts, AlertRow, Direction, Health, Level, LevelState, LimitsRead, ListedAccount, Network,
     WatchedAccount, WatcherConfig,
 };

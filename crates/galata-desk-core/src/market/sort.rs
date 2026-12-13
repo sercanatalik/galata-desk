@@ -119,6 +119,8 @@ mod tests {
 
     fn tile(coin: &str, change: Option<f64>, vol: Option<f64>, funding: Option<&str>) -> Tile {
         Tile {
+            class: Default::default(),
+            age_secs: None,
             stale_secs: None,
             market: MarketId::new(coin),
             live: funding.map(|f| Live {

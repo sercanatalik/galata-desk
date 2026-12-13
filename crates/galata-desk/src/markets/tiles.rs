@@ -9,6 +9,7 @@ use galata_desk_core::market::feed::Tile;
 use galata_desk_core::market::pnl::{MarketPnl, WindowPnl};
 use galata_desk_core::market::sort::SortBy;
 use galata_desk_core::rust_decimal::Decimal;
+use galata_desk_core::rust_decimal::prelude::ToPrimitive;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{Sizable, h_flex, v_flex};
@@ -62,6 +63,11 @@ pub struct TilesPanel {
     on_event: TilesHandler,
     /// How wide the panel was last drawn, which decides how many columns fit.
     width: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
+    /// The largest absolute 24-hour PnL among the tiles shown: where the
+    /// PnL colour is strongest.
+    largest_pnl: std::cell::Cell<f64>,
+    /// Each class group's heading, as last drawn (for the tests).
+    headings: std::cell::RefCell<Vec<String>>,
     /// Its key and links in the workspace.
     dock: DockMeta,
     _subscriptions: Vec<Subscription>,
@@ -89,6 +95,8 @@ impl TilesPanel {
             tile_bounds: TileBounds::default(),
             on_event,
             width: Default::default(),
+            largest_pnl: Default::default(),
+            headings: Default::default(),
             dock: DockMeta::fresh(cx),
             _subscriptions: subscriptions,
         }
@@ -303,6 +311,16 @@ impl TilesPanel {
             .when(held, |d| {
                 d.child(div().size(px(7.)).rounded_full().bg(Palette::amber()))
             })
+            // The venue it trades on (`redesign-desk-markets`).
+            .child(
+                div()
+                    .id(("tile-venue", ix))
+                    .text_size(px(10.))
+                    .text_color(gpui_kit::rgb(SOFT))
+                    .aria_label(market_venue(&market))
+                    .child(market_venue(&market))
+                    .test_support(),
+            )
             .child(
                 div()
                     .flex_1()
@@ -495,9 +513,10 @@ impl TilesPanel {
                     None => DASH.to_string(),
                 })
             };
-            let d30 = window_text(|p| p.d30);
-            let ytd = window_text(|p| p.ytd);
-            let all = window_text(|p| p.all);
+            // The book's PnL in the market over 24 hours
+            // (`redesign-desk-markets`); the position panel keeps the
+            // 30-day, year-to-date and all-time windows.
+            let d1 = window_text(|p| p.d1);
 
             // What a screen reader says for the tile.
             if let Some(live) = &tile.live {
@@ -524,11 +543,10 @@ impl TilesPanel {
                 None => "loading".to_string(),
             };
             name.push_str(&format!(
-                ", position {}, 30-day PNL {}, year-to-date PNL {}, all-time PNL {}",
+                ", {}, position {}, 24-hour PNL {}",
+                market_venue(&market),
                 spoken(&position_text),
-                spoken(&d30),
-                spoken(&ytd),
-                spoken(&all),
+                spoken(&d1),
             ));
 
             let cell = |id: &'static str, label: &'static str, value: Option<String>| {
@@ -636,9 +654,7 @@ impl TilesPanel {
                         .border_t_1()
                         .border_color(Palette::text().opacity(0.13))
                         .child(cell("tile-pos", "Position", position_text.clone()))
-                        .child(cell("tile-30d", "30D PNL", d30.clone()))
-                        .child(cell("tile-ytd", "YTD PNL", ytd.clone()))
-                        .child(cell("tile-all", "All-time", all.clone())),
+                        .child(cell("tile-24h", "24H PNL", d1.clone())),
                 )
                 .into_any_element()
         };
@@ -700,7 +716,14 @@ impl TilesPanel {
                     } else {
                         Palette::text().opacity(0.08)
                     })
-                    .bg(market_tile::background(colour_now, period_now, tile))
+                    .bg(if colour_now == market_tile::ColourBy::Pnl {
+                        market_tile::background_pnl(
+                            pnl_24h(account, &market).and_then(|(usd, _)| usd.to_f64()),
+                            self.largest_pnl.get(),
+                        )
+                    } else {
+                        market_tile::background(colour_now, period_now, tile)
+                    })
                     .child(body),
             )
             // The "Alert for <market>…" form, over what lies below the tile.
@@ -827,18 +850,46 @@ impl Render for TilesPanel {
             // reported yet is all placeholders.
             Some(tiles) => {
                 let account = self.model.read(cx).account(cx);
-                let mut grid = div().grid().grid_cols(columns).gap(px(GAP));
                 // Drawn in the sorted order; a tile's id stays its place in the
                 // watchlist, so focus and Remove follow the market.
                 let order = self.model.update(cx, |m, _| m.settled_order(&tiles));
-                for ix in order {
-                    grid = grid.child(self.tile(ix, &tiles[ix], &account, window, cx));
+                self.largest_pnl.set(
+                    tiles
+                        .iter()
+                        .filter_map(|t| pnl_24h(&account, &t.market)?.0.to_f64())
+                        .fold(0.0, |a: f64, v| a.max(v.abs())),
+                );
+                // One group per asset class (`redesign-desk-markets`), in the
+                // classes' order, each keeping the user's order within.
+                let groups = class_groups(&tiles, &order, |m| pnl_24h(&account, m));
+                let mut column = v_flex().gap_3();
+                let mut headings = Vec::new();
+                for (gx, group) in groups.into_iter().enumerate() {
+                    let heading = group.heading();
+                    headings.push(heading.clone());
+                    let mut grid = div().grid().grid_cols(columns).gap(px(GAP));
+                    for ix in &group.tiles {
+                        grid = grid.child(self.tile(*ix, &tiles[*ix], &account, window, cx));
+                    }
+                    column = column
+                        .child(
+                            div()
+                                .id(("tile-group", gx))
+                                .text_size(px(12.))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(Palette::muted())
+                                .aria_label(heading.clone())
+                                .child(gpui_kit::SharedString::from(heading))
+                                .test_support(),
+                        )
+                        .child(grid);
                 }
+                *self.headings.borrow_mut() = headings;
                 div()
                     .id("tiles")
                     .size_full()
                     .overflow_y_scroll()
-                    .child(grid)
+                    .child(column)
                     .test_support()
                     .into_any_element()
             }
@@ -886,4 +937,94 @@ fn remove_button(ix: usize, market: &MarketId, cx: &mut Context<TilesPanel>) -> 
 /// written as a zero.
 pub(super) fn unknown_or<T>(value: Option<T>, write: impl Fn(T) -> String) -> String {
     value.map_or_else(|| "Unknown".to_string(), write)
+}
+
+/// A market's 24-hour PnL in the book, and whether it is partial; `None`
+/// where the book has none in it.
+fn pnl_24h(
+    account: &Account,
+    market: &MarketId,
+) -> Option<(galata_desk_core::rust_decimal::Decimal, bool)> {
+    account.pnl(market)?.d1.map(|w| (w.usd, w.partial))
+}
+
+/// One asset class's tiles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassGroup {
+    pub class: galata_desk_core::market::feed::AssetClass,
+    /// Indexes into the watched tiles, in the user's order.
+    pub tiles: Vec<usize>,
+    /// The sum of the markets' 24-hour PnL; `None` where none has any.
+    pub pnl: Option<galata_desk_core::rust_decimal::Decimal>,
+    /// Some market's PnL is partial.
+    pub partial: bool,
+}
+
+impl ClassGroup {
+    /// `Crypto, 4 markets, class PnL +$70`, or `… flat`.
+    pub fn heading(&self) -> String {
+        let n = self.tiles.len();
+        let markets = if n == 1 {
+            "1 market".to_string()
+        } else {
+            format!("{n} markets")
+        };
+        let pnl = match self.pnl {
+            None => "flat".to_string(),
+            Some(sum) => format!(
+                "class PnL {}{}",
+                f::pnl_rounded(sum),
+                if self.partial { " (partial)" } else { "" }
+            ),
+        };
+        format!("{}, {markets}, {pnl}", self.class.label())
+    }
+}
+
+/// The tiles in `order`, grouped by class, the classes in their order.
+pub fn class_groups(
+    tiles: &[Tile],
+    order: &[usize],
+    pnl: impl Fn(&MarketId) -> Option<(galata_desk_core::rust_decimal::Decimal, bool)>,
+) -> Vec<ClassGroup> {
+    let mut groups: Vec<ClassGroup> = Vec::new();
+    for &ix in order {
+        let class = tiles[ix].class;
+        let at = match groups.iter().position(|g| g.class == class) {
+            Some(at) => at,
+            None => {
+                groups.push(ClassGroup {
+                    class,
+                    tiles: Vec::new(),
+                    pnl: None,
+                    partial: false,
+                });
+                groups.len() - 1
+            }
+        };
+        let g = &mut groups[at];
+        g.tiles.push(ix);
+        if let Some((usd, partial)) = pnl(&tiles[ix].market) {
+            g.pnl = Some(g.pnl.unwrap_or_default() + usd);
+            g.partial |= partial;
+        }
+    }
+    groups.sort_by_key(|g| g.class);
+    groups
+}
+
+#[cfg(test)]
+impl TilesPanel {
+    /// Each class group's heading, as last drawn.
+    pub fn group_headings(&self) -> Vec<String> {
+        self.headings.borrow().clone()
+    }
+}
+
+/// The venue a tile's market trades on, as the tile names it.
+pub fn market_venue(market: &MarketId) -> &'static str {
+    // The perpetuals the tiles show are captured on one venue; a builder
+    // dex is that venue's too.
+    let _ = market;
+    "Hyperliquid"
 }

@@ -66,6 +66,16 @@ struct World {
     /// The paths of the streams open now.
     open: Vec<String>,
     closed: usize,
+    /// The services its health judgement lists (`desk-shell`).
+    services: Vec<Value>,
+    /// The watcher's health answer through the forwarding route: `None`
+    /// answers that the watcher does not answer.
+    watcher_health: Option<Value>,
+    /// Whether it serves `/v1/grants`, as a galata-markets from before the
+    /// read does not.
+    serves_grants: bool,
+    /// Whether it lists a Derive account holding options.
+    options: bool,
 }
 
 struct Shared {
@@ -119,6 +129,10 @@ impl StandIn {
                 state: "well".into(),
                 open: Vec::new(),
                 closed: 0,
+                services: Vec::new(),
+                watcher_health: Some(json!({"last_ok_ms": now_ms()})),
+                serves_grants: true,
+                options: false,
             }),
             events,
         });
@@ -154,6 +168,32 @@ impl StandIn {
     /// routes answers that it is not admitted.
     pub fn refuses_the_login(&self) {
         self.world().admits = false;
+    }
+
+    /// List a Derive account holding a long call (delta 0.45) and a long
+    /// put (delta −0.30), each with its underlying's mark.
+    pub fn holds_options(&self) {
+        self.world().options = true;
+    }
+
+    /// Answer as a galata-markets from before the grants read.
+    pub fn serves_no_grants(&self) {
+        self.world().serves_grants = false;
+    }
+
+    /// The services the health judgement lists: each `(service, state)`,
+    /// such as `("exec:hyperliquid", "down")`.
+    pub fn judges(&self, services: &[(&str, &str)]) {
+        self.world().services = services
+            .iter()
+            .map(|(service, state)| json!({"service": service, "state": state}))
+            .collect();
+    }
+
+    /// The watcher's health answer, or `None` for a watcher that does not
+    /// answer.
+    pub fn watcher_says(&self, health: Option<Value>) {
+        self.world().watcher_health = health;
     }
 
     /// Say the deployment is `well`, `warning` or `down`.
@@ -300,10 +340,38 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
         },
         ("GET", ["v1", "health"]) => said(
             200,
-            json!({"at_micros": 1, "state": world.state, "services": []}),
+            json!({"at_micros": 1, "state": world.state, "services": world.services}),
         ),
+        ("GET", ["v1", "watcher", "health"]) if world.admits => match &world.watcher_health {
+            Some(health) => said(200, health.clone()),
+            None => refuse(502, "watcher not answering"),
+        },
         _ if !world.admits => refuse(401, "this login is not admitted"),
-        ("GET", ["v1", "accounts"]) => said(200, accounts()),
+        ("GET", ["v1", "grants"]) if world.serves_grants => said(
+            200,
+            json!({
+                "client": "desk",
+                "reads": {"markets": true, "accounts": true, "risk": true, "paper": true},
+                "writes": {"watchlist": true, "strategies": true, "paper": true},
+                "algos": {"switch": true},
+                "execution": {"halt": true, "resume": false},
+                "real_orders": if world.trades_real_accounts {
+                    json!([{"venue": "hyperliquid", "alias": "acct"}])
+                } else {
+                    json!([])
+                },
+            }),
+        ),
+        ("GET", ["v1", "accounts"]) => {
+            let mut listed = accounts();
+            if world.options {
+                listed["accounts"].as_array_mut().unwrap().push(json!({
+                    "venue": "derive-xyz", "alias": "opts", "name": null, "paper": false,
+                    "role": "sub_account", "kinds": {"margin": 100, "positions": 100}}));
+            }
+            said(200, listed)
+        }
+        ("GET", ["v1", "accounts", "derive-xyz", "opts", "now"]) => said(200, options_now()),
         ("GET", ["v1", "accounts", venue, alias, "now"]) => said(200, now(venue, alias)),
         ("GET", ["v1", "accounts", venue, alias, kind]) => {
             said(200, history(venue, alias, kind, &query))
@@ -349,7 +417,15 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
         ("GET", ["v1", "risk"]) => said(
             200,
             json!({"position": 42, "measurement": {"schema": 1, "measured_at": 1,
-                                                    "var_99_usd": 10.0}}),
+                "var_99_usd": 10.0, "gross_usd": 450.0, "net_usd": 120.0,
+                "limits": {"max_var_99_usd": {"state": "within", "figure": 10.0, "limit": 20.0}},
+                "books": {"groups": [
+                    {"name": "Main", "configured": ["hyperliquid/acct"], "accounts": ["hyperliquid/acct"],
+                     "gross_usd": 300.0, "net_usd": 80.0, "var_alone_usd": 6.0, "share_pct": 60.0,
+                     "vega": 0.0},
+                    {"name": "Options", "configured": ["derive-xyz/*"], "accounts": [],
+                     "gross_usd": 150.0, "net_usd": 40.0, "var_alone_usd": null, "share_pct": null}
+                ], "unmeasured": []}}}),
         ),
         ("GET", ["v1", "risk", "paper", alias]) => match *alias {
             "p1" => said(
@@ -389,7 +465,8 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
         },
         ("GET", ["v1", "algos", _, "changes"]) => said(
             200,
-            json!({"changes": [{"action": "enable", "by": "desk", "at": 2},
+            json!({"changes": [{"action": "enable", "by": "desk", "at": 2,
+                                "login": "owner@example.com"},
                                {"action": "create", "by": "operator", "at": 1}]}),
         ),
         ("POST", ["v1", "algos", name, verb]) => match (*name, *verb) {
@@ -405,6 +482,10 @@ async fn answer(State(shared): State<Arc<Shared>>, request: Request) -> Response
             _ => refuse(404, "no paper account by that name"),
         },
         ("GET", ["v1", "exec", "accounts"]) => said(200, exec_accounts(world.halted)),
+        ("POST", ["v1", "exec", "hyperliquid", "acct", "halt"]) => {
+            world.halted = true;
+            said(200, json!({"halted": true, "by": "desk", "at": 1}))
+        }
         (_, ["v1", "exec", venue, alias, "orders", rest @ ..]) => {
             orders(&mut world, &method, venue, alias, rest, &query, body)
         }
@@ -455,11 +536,32 @@ fn live(shared: Arc<Shared>, path: &str, full: String) -> Response {
 fn accounts() -> Value {
     json!({"stream_reached": true, "accounts": [
         {"venue": "hyperliquid", "alias": "acct", "name": null, "paper": false,
+         "role": "master",
          "kinds": {"margin": 100, "positions": 100, "orders": 100, "fills": 90}},
         {"venue": "hyperliquid", "alias": "acct_s2", "name": null, "paper": false,
+         "role": "sub_account",
          "kinds": {"margin": 100, "positions": 100, "orders": null, "fills": null}},
         {"venue": "paper", "alias": "p1", "name": null, "paper": true, "epoch": 3,
          "kinds": {"positions": 100}}]})
+}
+
+/// A Derive account's state: two option positions.
+fn options_now() -> Value {
+    let set = |rows: Vec<Value>| json!({"read_micros": 100, "source": "rest", "rows": rows});
+    json!({"venue": "derive-xyz", "alias": "opts", "kinds": {
+        "margin": set(vec![row("derive-xyz", "opts", None, 100, json!({
+            "account_value": "5000", "margin_used": "100"}))]),
+        "positions": set(vec![
+            row("derive-xyz", "opts", Some("ETH-C"), 100, json!({
+                "instrument_type": "option", "size": "2", "entry_price": "150",
+                "mark": "160", "position_value": "320", "unrealised_pnl": "20",
+                "delta": "0.45", "underlying_mark": "4050"})),
+            row("derive-xyz", "opts", Some("BTC-P"), 100, json!({
+                "instrument_type": "option", "size": "0.1", "entry_price": "950",
+                "mark": "900", "position_value": "90", "unrealised_pnl": "-5",
+                "delta": "-0.30", "underlying_mark": "101000"})),
+        ]),
+    }})
 }
 
 fn row(venue: &str, alias: &str, ticker: Option<&str>, at: i64, own: Value) -> Value {
@@ -521,7 +623,8 @@ fn history(venue: &str, alias: &str, kind: &str, query: &BTreeMap<String, String
             80,
             json!({
                 "side": "bid", "size": "0.05", "price": "99000", "fee": "0.4",
-                "closed_pnl": "0", "order_id": "501", "trade_id": "t1"}),
+                "closed_pnl": "0", "order_id": "501", "trade_id": "t1",
+                "placed_by": {"by": "client", "name": "desk", "number": 1}, "protective": false}),
         )],
         "funding_payments" => vec![row(
             venue,
@@ -758,7 +861,11 @@ fn instruments(query: &BTreeMap<String, String>) -> Value {
                              "hours": "24/7", "active": true, "price_figures": 5,
                              "min_notional": "10", "max_leverage": 40}})
     };
-    json!([one("BTC", "1"), one("ETH", "0.1")])
+    // BTC is stated as crypto; ETH states no class (`redesign-desk-markets`).
+    let mut btc = one("BTC", "1");
+    btc["reference"]["asset_class"] = "crypto".into();
+    btc["reference"]["asset_class_source"] = "venue".into();
+    json!([btc, one("ETH", "0.1")])
 }
 
 fn watched(ticker: &str, pinned: bool) -> Value {
@@ -782,7 +889,9 @@ fn algos() -> Value {
          "paused": false, "changed_by": "desk", "changed_at": 5, "scope": [], "limits": null,
          "status": {"freshness": "fresh", "follows": "yes", "written_at_micros": 9,
                     "run": "r1", "phase": "running", "enabled": true, "paused": false,
-                    "starts": [{"at_micros": 1, "outcome": "started"}]}},
+                    "starts": [{"at_micros": 1, "outcome": "started"}],
+                    "checks": [{"client_order_id": "a1-r1-4", "cloid": "0x0001",
+                                "check": "cancel_unconfirmed", "since_micros": 7}]}},
         {"name": "a2", "strategy": "s2", "venue": "hyperliquid", "alias": "acct_s2",
          "enabled": false, "changed_by": "operator", "changed_at": 4,
          "status": {"freshness": "never", "follows": "unknown", "starts": []}}]})
@@ -792,6 +901,7 @@ fn exec_accounts(halted: bool) -> Value {
     json!({"client": "desk", "accounts": [
         {"venue": "hyperliquid", "alias": "acct", "kind": "shared", "named": true,
          "halted": halted,
+         "guard": {"checked_ms": 9_000, "last_cancelled": {"at_ms": 8_000, "orders": 2}},
          "limits": {"order_usd": "1000", "instrument_usd": "5000", "price_band_pct": "5",
                     "orders_per_minute": 60, "missing": []}},
         {"venue": "hyperliquid", "alias": "acct_s2", "kind": "algo", "named": false,
@@ -949,4 +1059,12 @@ fn orders(
         }
         _ => refuse(404, "the stand-in serves no such route"),
     }
+}
+
+/// This machine's clock, in milliseconds.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }

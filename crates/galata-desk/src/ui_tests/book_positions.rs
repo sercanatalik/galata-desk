@@ -40,6 +40,7 @@ pub(super) fn position(alias: &str, market: &str, size: &str, mark: &str) -> Pos
         margin: d("100"),
         funding: d("0"),
         asset: None,
+        option: None,
     }
 }
 

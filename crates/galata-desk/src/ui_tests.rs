@@ -234,7 +234,9 @@ fn go_to_markets(
 ) -> Entity<Markets> {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.within("sections").click(1usize, cx);
+        desk.update(cx, |desk, cx| {
+            desk.show_room(crate::desk::Room::Markets, cx)
+        });
     })
     .unwrap();
     cx.run_until_parked();
@@ -262,6 +264,7 @@ fn position(market: &str, dex: &str, value: i64) -> PositionRow {
         liquidation: None,
         margin: Decimal::ZERO,
         funding: Decimal::ZERO,
+        option: None,
     }
 }
 
@@ -272,6 +275,8 @@ fn snapshot(watched: &[&str], listed: &[&str]) -> MarketSnapshot {
         tiles: watched
             .iter()
             .map(|coin| Tile {
+                age_secs: None,
+                class: Default::default(),
                 stale_secs: None,
                 market: MarketId::new(*coin),
                 live: None,
@@ -516,7 +521,7 @@ fn at_the_smallest_window_the_three_columns_and_the_axes_all_show(cx: &mut TestA
     .unwrap();
 }
 
-// ---- The account footer --------------------------------------------------
+// ---- Tiles coloured by their move ------------------------------------------
 
 /// A snapshot whose tiles have a change over the period, in watchlist order.
 fn moving(changes: &[(&str, f64)]) -> MarketSnapshot {
@@ -824,6 +829,8 @@ fn priced(coin: &str, last: &str, funding: &str) -> Tile {
     use galata_desk_core::market::feed::Live;
     let px: Decimal = last.parse().unwrap();
     Tile {
+        age_secs: None,
+        class: Default::default(),
         stale_secs: None,
         market: MarketId::new(coin),
         live: Some(Live {
@@ -937,30 +944,30 @@ fn a_tile_shows_the_position_and_pnl_for_long_short_closed_and_untraded_markets(
             Some("+$412k")
         );
         assert_eq!(
-            text_at(window, ("tile-30d", 0usize)).as_deref(),
-            Some("-$1,538")
+            text_at(window, ("tile-24h", 0usize)).as_deref(),
+            Some("-$2,698")
         );
         // Short NVDA: the value with a minus; no trades, no unrealised PNL.
         assert_eq!(
             text_at(window, ("tile-pos", 1usize)).as_deref(),
             Some("-$19k")
         );
-        assert_eq!(text_at(window, ("tile-30d", 1usize)).as_deref(), Some("$0"));
+        assert_eq!(text_at(window, ("tile-24h", 1usize)).as_deref(), Some("$0"));
         // DOGE: no position and nothing in 30 days, but the year still counts.
         assert_eq!(
             text_at(window, ("tile-pos", 2usize)).as_deref(),
             Some("\u{2014}")
         );
         assert_eq!(
-            text_at(window, ("tile-30d", 2usize)).as_deref(),
+            text_at(window, ("tile-24h", 2usize)).as_deref(),
             Some("\u{2014}")
         );
         assert_eq!(
-            text_at(window, ("tile-all", 2usize)).as_deref(),
-            Some("-$2,190")
+            text_at(window, ("tile-24h", 2usize)).as_deref(),
+            Some("\u{2014}")
         );
         // GOLD was never traded: dashes throughout.
-        for id in ["tile-pos", "tile-30d", "tile-ytd", "tile-all"] {
+        for id in ["tile-pos", "tile-24h"] {
             assert_eq!(
                 text_at(window, (id, 3usize)).as_deref(),
                 Some("\u{2014}"),
@@ -1052,7 +1059,7 @@ fn position_and_pnl_wait_for_the_account_and_never_show_zeros(cx: &mut TestAppCo
         window.render_frame(cx);
         assert!(window.try_find(("tile-bar", 0usize)).is_some());
         // Nothing from the account yet: placeholders, not zeros or dashes.
-        for id in ["tile-pos", "tile-30d", "tile-ytd", "tile-all"] {
+        for id in ["tile-pos", "tile-24h"] {
             assert_eq!(text_at(window, (id, 0usize)), None, "{id}");
         }
 
@@ -1062,7 +1069,7 @@ fn position_and_pnl_wait_for_the_account_and_never_show_zeros(cx: &mut TestAppCo
             Some(vec![position("BTC", "", 5_000)]),
             Some(Fills {
                 walked: false,
-                ..walked(vec![pnl_fill("BTC", 1, "10", "0", 1)])
+                ..walked(vec![pnl_fill("BTC", 0, "10", "0", 1)])
             }),
             cx,
         );
@@ -1072,19 +1079,19 @@ fn position_and_pnl_wait_for_the_account_and_never_show_zeros(cx: &mut TestAppCo
             text_at(window, ("tile-pos", 0usize)).as_deref(),
             Some("+$5.0k")
         );
-        assert_eq!(text_at(window, ("tile-30d", 0usize)), None);
+        assert_eq!(text_at(window, ("tile-24h", 0usize)), None);
 
         // The walk is done: the PNL shows.
         give_account(
             &desk,
             None,
-            Some(walked(vec![pnl_fill("BTC", 1, "10", "0", 1)])),
+            Some(walked(vec![pnl_fill("BTC", 0, "10", "0", 1)])),
             cx,
         );
         markets.update(cx, |_, cx| cx.notify());
         window.render_frame(cx);
         assert_eq!(
-            text_at(window, ("tile-30d", 0usize)).as_deref(),
+            text_at(window, ("tile-24h", 0usize)).as_deref(),
             Some("+$10")
         );
     })
@@ -1112,8 +1119,8 @@ fn the_legend_says_when_pnl_is_partial(cx: &mut TestAppContext) {
         assert!(window.try_find("legend-strip").is_none());
         assert!(window.try_find("pnl-since").is_none());
         assert_eq!(
-            text_at(window, ("tile-all", 0usize)).as_deref(),
-            Some("+$100")
+            text_at(window, ("tile-24h", 0usize)).as_deref(),
+            Some("\u{2014}")
         );
 
         // The venue held older fills back: all-time is marked, and the
@@ -1131,12 +1138,12 @@ fn the_legend_says_when_pnl_is_partial(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("pnl-since").is_some());
         assert_eq!(
-            text_at(window, ("tile-all", 0usize)).as_deref(),
-            Some("+$100*")
+            text_at(window, ("tile-24h", 0usize)).as_deref(),
+            Some("\u{2014}")
         );
         // 30 days lies within the fills held: not marked.
         assert_eq!(
-            text_at(window, ("tile-30d", 0usize)).as_deref(),
+            text_at(window, ("tile-24h", 0usize)).as_deref(),
             Some("\u{2014}")
         );
     })
@@ -1167,7 +1174,7 @@ fn a_screen_reader_hears_the_tiles_figures(cx: &mut TestAppContext) {
             window.find(("tile", 0usize)).label(),
             Some(
                 "HYPE, Crypto, last 100, -2.70%, -2.5 standard deviations from the period average, \
-                 position +$57k, 30-day PNL -$1,538, year-to-date PNL -$1,538, all-time PNL -$1,538"
+                 Hyperliquid, position +$57k, 24-hour PNL -$1,538"
             )
         );
     })
@@ -1450,17 +1457,20 @@ mod book;
 mod book_funding;
 mod book_orders;
 mod book_positions;
+mod book_redesign;
 mod book_tpsl;
 mod choosing;
 mod environment;
 mod guards;
 mod leftovers;
 mod markets_orders;
+mod markets_redesign;
 mod markets_through;
 mod option_workspace;
 mod records;
 mod risk;
 mod shared_watchlist;
+mod shell;
 mod squawk;
 mod ticket_accounts;
 mod ticket_limits;
@@ -1495,6 +1505,7 @@ fn eth_long_row() -> PositionRow {
         liquidation: Some(dec("1412.6")),
         margin: dec("4743.08"),
         funding: dec("-18.42"),
+        option: None,
     }
 }
 

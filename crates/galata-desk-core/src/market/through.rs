@@ -134,6 +134,8 @@ struct State {
     listing: Listing,
     /// The captured tickers and each one's maximum leverage, once read.
     captured: Option<HashMap<String, Option<u32>>>,
+    /// Each captured ticker's asset class.
+    classes: HashMap<String, super::feed::AssetClass>,
     listing_at: Option<Instant>,
     read: HashMap<String, Read>,
     said: HashMap<String, Said>,
@@ -239,6 +241,10 @@ impl State {
                         .and_then(|r| r["max_leverage"].as_u64())
                         .and_then(|l| u32::try_from(l).ok());
                     captured.insert(instrument.ticker.clone(), leverage);
+                    self.classes.insert(
+                        instrument.ticker.clone(),
+                        super::feed::AssetClass::of(reference),
+                    );
                     listed.push(Listed {
                         market: MarketId::new(instrument.ticker),
                         // Zero where the reference states none: unknown.
@@ -481,6 +487,19 @@ impl State {
                         .as_ref()
                         .and_then(|c| c.get(market.ticker()).copied().flatten()),
                     unavailable: self.captures(market) == Some(false),
+                    class: self
+                        .classes
+                        .get(market.ticker())
+                        .copied()
+                        .unwrap_or_default(),
+                    age_secs: self
+                        .read
+                        .get(market.ticker())
+                        .and_then(|read| read.at_micros)
+                        .map(|at| {
+                            let at_ms = u64::try_from(at / 1_000).unwrap_or(0);
+                            (self.clock)().saturating_sub(at_ms) / 1000
+                        }),
                     stale_secs: self
                         .read
                         .get(market.ticker())
@@ -628,6 +647,7 @@ impl MarketFeed {
             charts: HashSet::new(),
             listing: Listing::Loading,
             captured: None,
+            classes: HashMap::new(),
             listing_at: None,
             read: HashMap::new(),
             said: HashMap::new(),

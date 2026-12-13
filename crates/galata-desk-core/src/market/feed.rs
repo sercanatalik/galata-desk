@@ -52,6 +52,50 @@ pub struct Tile {
     /// allowance: it is shown as stale with this age. `None` while it is
     /// fresh, and where the source states no time for it.
     pub stale_secs: Option<u64>,
+    /// Its asset class, as galata-markets' reference states it.
+    pub class: AssetClass,
+    /// How old its newest price is, in seconds, where the source states
+    /// its time (`redesign-desk-markets`, the chart's source line).
+    pub age_secs: Option<u64>,
+}
+
+/// A market's asset class, in the order the section groups them
+/// (`redesign-desk-markets`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum AssetClass {
+    Crypto,
+    Equities,
+    Commodities,
+    Indices,
+    Fx,
+    /// Not stated, or none of the others.
+    #[default]
+    Other,
+}
+
+impl AssetClass {
+    /// From a reference row's `asset_class`.
+    pub fn of(reference: Option<&serde_json::Value>) -> AssetClass {
+        match reference.and_then(|r| r["asset_class"].as_str()) {
+            Some("crypto") => AssetClass::Crypto,
+            Some("equity") => AssetClass::Equities,
+            Some("commodity") => AssetClass::Commodities,
+            Some("index") => AssetClass::Indices,
+            Some("fx") => AssetClass::Fx,
+            _ => AssetClass::Other,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AssetClass::Crypto => "Crypto",
+            AssetClass::Equities => "Equities",
+            AssetClass::Commodities => "Commodities",
+            AssetClass::Indices => "Indices",
+            AssetClass::Fx => "FX",
+            AssetClass::Other => "Other",
+        }
+    }
 }
 
 /// An age as a stale figure states it: `45s`, `3m`, `2h`, `4d`.

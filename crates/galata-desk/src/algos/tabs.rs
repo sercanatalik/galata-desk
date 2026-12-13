@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use galata_desk_core::algos::format as f;
 use galata_desk_core::markets::Algo;
+use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::tuning::{
     self, Effect, LimitField, LimitsDraft, ParamField, ParamSpec, ParamsDraft, ParamsStatus,
 };
@@ -40,16 +41,21 @@ use crate::ui;
 /// The detail's tabs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
+    /// Holdings and resting orders (`redesign-desk-algos`).
     #[default]
-    Overview,
+    Now,
+    Trades,
     Limits,
     Params,
+    Changes,
 }
 
 impl Tab {
     fn name(self) -> &'static str {
         match self {
-            Tab::Overview => "Overview",
+            Tab::Now => "Now",
+            Tab::Trades => "Past trades",
+            Tab::Changes => "Changes",
             Tab::Limits => "Limits",
             Tab::Params => "Params",
         }
@@ -180,9 +186,11 @@ impl Algos {
             .pb_1()
             .border_b_1()
             .border_color(Palette::rule())
-            .child(tab(Tab::Overview, "tab-overview"))
+            .child(tab(Tab::Now, "tab-now"))
+            .child(tab(Tab::Trades, "tab-trades"))
             .child(tab(Tab::Limits, "tab-limits"))
             .child(tab(Tab::Params, "tab-params"))
+            .child(tab(Tab::Changes, "tab-changes"))
             .test_support()
             .into_any_element()
     }
@@ -541,9 +549,42 @@ impl Algos {
                 .map(|h| f::usd(&h.round_dp(2).to_string(), false))
                 .unwrap_or_else(|| "unknown".into())
         )];
+        // The table of design D6: Scope, Per order, Per instrument, Holding,
+        // Used, Set by. Gross first, holding the defaults and the gross cap,
+        // then each class, then its instruments, indented.
+        let used = |held: Option<Decimal>, cap: Option<Decimal>| -> String {
+            match (held, cap) {
+                (Some(h), Some(c)) if !c.is_zero() => {
+                    format!(
+                        "{}%",
+                        (h / c * Decimal::from(100)).round_dp_with_strategy(
+                            0,
+                            galata_desk_core::rust_decimal::RoundingStrategy::MidpointAwayFromZero
+                        )
+                    )
+                }
+                _ => "\u{2014}".into(),
+            }
+        };
+        let held_text = |held: Option<Decimal>| {
+            held.map(|h| f::usd(&h.round_dp(2).to_string(), false))
+                .unwrap_or_else(|| "unknown".into())
+        };
+        let gross_cap = l
+            .gross_usd
+            .as_deref()
+            .and_then(|g| g.parse::<Decimal>().ok());
+        let mut table = vec![format!(
+            "Gross | {} | {} | {} of {} | {} | the defaults",
+            usd(l.order_usd.as_deref()),
+            usd(l.instrument_usd.as_deref()),
+            held_text(view.gross_held),
+            usd(l.gross_usd.as_deref()),
+            used(view.gross_held, gross_cap),
+        )];
         let defaults = h_flex()
             .py(px(6.))
-            .child(cell("Defaults", 170.).text_color(Palette::text()))
+            .child(cell("Gross", 150.).text_color(Palette::text()))
             .child(figure_cell(
                 (None, "order_usd"),
                 usd(l.order_usd.as_deref()),
@@ -556,24 +597,21 @@ impl Algos {
                 true,
                 drawn,
             ))
-            .child(figure_cell(
-                (None, "gross_usd"),
-                usd(l.gross_usd.as_deref()),
-                true,
-                drawn,
-            ))
             .child(
-                cell(
-                    format!(
-                        "{} held",
-                        view.gross_held
-                            .map(|h| f::usd(&h.round_dp(2).to_string(), false))
-                            .unwrap_or_else(|| "unknown".into())
-                    ),
-                    160.,
-                )
-                .text_color(Palette::muted()),
-            );
+                h_flex()
+                    .w(px(220.))
+                    .flex_shrink_0()
+                    .gap_1()
+                    .child(cell(format!("{} of", held_text(view.gross_held)), 90.))
+                    .child(figure_cell(
+                        (None, "gross_usd"),
+                        usd(l.gross_usd.as_deref()),
+                        true,
+                        drawn,
+                    )),
+            )
+            .child(cell(used(view.gross_held, gross_cap), 70.))
+            .child(cell("the defaults", 130.).text_color(Palette::muted()));
         let mut rows: Vec<AnyElement> = Vec::new();
         for row in &view.classes {
             let label = row.class.clone().unwrap_or_else(|| "No class".into());
@@ -585,33 +623,42 @@ impl Algos {
                 usd(row.instrument_usd.0.as_deref()),
                 mark(row.instrument_usd.1),
             ));
+            let set_by = match (row.order_usd.1, row.instrument_usd.1) {
+                (true, true) => "its own".to_string(),
+                (false, false) => "the default".to_string(),
+                (order, instrument) => format!(
+                    "order: {} \u{b7} instrument: {}",
+                    if order { "own" } else { "default" },
+                    if instrument { "own" } else { "default" }
+                ),
+            };
+            table.push(format!(
+                "{label} | {} | {} |  |  | {set_by}",
+                usd(row.order_usd.0.as_deref()),
+                usd(row.instrument_usd.0.as_deref()),
+            ));
             let class_row = if let Some(class) = &row.class {
                 h_flex()
                     .py(px(6.))
                     .border_t_1()
                     .border_color(Palette::rule())
                     .bg(Palette::raise())
-                    .child(cell(class.clone(), 170.).text_color(Palette::text()))
+                    .child(cell(class.clone(), 150.).text_color(Palette::text()))
                     .child(figure_cell(
                         (Some(class.clone()), "order_usd"),
-                        format!(
-                            "{} {}",
-                            usd(row.order_usd.0.as_deref()),
-                            if row.order_usd.1 { "" } else { "default" }
-                        ),
+                        usd(row.order_usd.0.as_deref()),
                         row.order_usd.1,
                         drawn,
                     ))
                     .child(figure_cell(
                         (Some(class.clone()), "instrument_usd"),
-                        format!(
-                            "{} {}",
-                            usd(row.instrument_usd.0.as_deref()),
-                            if row.instrument_usd.1 { "" } else { "default" }
-                        ),
+                        usd(row.instrument_usd.0.as_deref()),
                         row.instrument_usd.1,
                         drawn,
                     ))
+                    .child(cell(String::new(), 220.))
+                    .child(cell(String::new(), 70.))
+                    .child(cell(set_by.clone(), 130.).text_color(Palette::muted()))
                     .into_any_element()
             } else {
                 h_flex()
@@ -619,16 +666,18 @@ impl Algos {
                     .border_t_1()
                     .border_color(Palette::rule())
                     .bg(Palette::raise())
-                    .child(cell("No class", 170.).text_color(Palette::muted()))
+                    .child(cell("No class", 150.).text_color(Palette::muted()))
                     .child(cell("defaults", 170.).text_color(Palette::muted()))
                     .into_any_element()
             };
             rows.push(class_row);
+            let cap_set_by = if row.instrument_usd.1 {
+                "its class"
+            } else {
+                "the default"
+            };
             for i in &row.instruments {
-                let held = i
-                    .held
-                    .map(|h| f::usd(&h.round_dp(2).to_string(), false))
-                    .unwrap_or_else(|| "unknown".into());
+                let held = held_text(i.held);
                 let cap = i
                     .cap
                     .map(|c| f::usd(&c.to_string(), false))
@@ -638,39 +687,53 @@ impl Algos {
                     i.ticker,
                     if i.attention { " · near its cap" } else { "" }
                 ));
+                let share = used(i.held, i.cap);
+                table.push(format!(
+                    "  {} |  | {cap} | {held} | {}{share} | {cap_set_by}",
+                    i.ticker,
+                    if i.attention { "\u{25B2} " } else { "" }
+                ));
+                let tone = if i.attention {
+                    Palette::amber_text()
+                } else {
+                    Palette::text()
+                };
                 rows.push(
                     h_flex()
+                        .id(id(format!("limit-row-{}", i.ticker)))
                         .py(px(5.))
-                        .pl_4()
                         .border_t_1()
                         .border_color(Palette::rule())
                         .when(i.attention, |d| d.bg(Palette::amber_ground()))
-                        .child(cell(i.ticker.clone(), 154.))
+                        .child(cell(format!("    {}", i.ticker), 150.))
+                        .child(cell(String::new(), 170.))
+                        .child(cell(cap, 170.).text_color(Palette::muted()))
+                        .child(cell(held, 220.).text_color(tone))
                         .child(
-                            cell(format!("{held} of {cap}"), 200.).text_color(if i.attention {
-                                Palette::amber_text()
-                            } else {
-                                Palette::text()
-                            }),
-                        )
-                        .when(i.attention, |d| {
-                            d.child(
-                                h_flex()
-                                    .gap_1()
-                                    .text_size(px(11.5))
-                                    .text_color(Palette::amber_text())
-                                    .child(
+                            h_flex()
+                                .w(px(70.))
+                                .flex_shrink_0()
+                                .gap_1()
+                                .text_color(tone)
+                                .when(i.attention, |d| {
+                                    d.child(
                                         ui::attention_icon()
                                             .size(px(12.))
                                             .text_color(Palette::amber()),
                                     )
-                                    .child("near its cap"),
-                            )
+                                })
+                                .child(cell(share, 50.).text_color(tone)),
+                        )
+                        .child(cell(cap_set_by, 130.).text_color(Palette::muted()))
+                        .when(i.attention, |d| {
+                            d.aria_label(format!("{} near its cap", i.ticker))
                         })
+                        .test_support()
                         .into_any_element(),
                 );
             }
         }
+        drawn.limit_table = table;
         drawn.limits = lines;
         let blocked = plan.as_ref().is_some_and(|p| p.blocked());
         drawn.review_blocked = blocked;
@@ -694,10 +757,12 @@ impl Algos {
             .child(
                 h_flex()
                     .pb(px(5.))
-                    .child(head("", 170.))
+                    .child(head("SCOPE", 150.))
                     .child(head("PER ORDER", 170.))
                     .child(head("PER INSTRUMENT", 170.))
-                    .child(head("GROSS", 170.)),
+                    .child(head("HOLDING", 220.))
+                    .child(head("USED", 70.))
+                    .child(head("SET BY", 130.)),
             )
             .child(defaults)
             .children(rows)
@@ -887,12 +952,11 @@ impl Algos {
             h_flex()
                 .pb(px(5.))
                 .child(head("PARAM", 260.))
-                .child(head("VALUE", 190.))
+                .child(head("IN USE", 190.))
                 .child(head("DEFAULT", 90.))
                 .child(head("ALLOWED", 110.))
-                .child(head("SET PER", 90.))
-                .child(head("APPLIES", 80.))
-                .child(head("RISKIER WHEN", 90.))
+                .child(head("SET BY", 120.))
+                .child(head("A CHANGE APPLIES", 200.))
                 .into_any_element(),
         ];
         for group in groups {
@@ -916,10 +980,14 @@ impl Algos {
                     "lower" => "lower",
                     _ => "either way",
                 };
-                let applies = if spec.applies == "at_start" {
-                    "at start"
-                } else {
-                    "live"
+                // When a change takes effect, and what a riskier one needs
+                // (design D6).
+                let applies = match (spec.applies == "at_start", spec.riskier.as_str()) {
+                    (true, _) => "at the next start".to_string(),
+                    (false, "higher" | "lower") if algo.enabled => {
+                        format!("now; {riskier} needs it disabled")
+                    }
+                    (false, _) => "now, while it runs".to_string(),
                 };
                 out.push(
                     h_flex()
@@ -941,6 +1009,14 @@ impl Algos {
                                         .text_size(px(11.5))
                                         .text_color(Palette::muted())
                                         .child(spec.help.clone()),
+                                )
+                                .child(
+                                    div().text_size(px(11.)).text_color(Palette::faint()).child(
+                                        format!(
+                                            "set per {} \u{b7} riskier when {riskier}",
+                                            spec.per
+                                        ),
+                                    ),
                                 ),
                         )
                         .child(
@@ -956,9 +1032,8 @@ impl Algos {
                         )
                         .child(cell(spec.show(&spec.default), 90.).text_color(Palette::muted()))
                         .child(cell(spec.allowed(), 110.).text_color(Palette::muted()))
-                        .child(cell(spec.per.clone(), 90.).text_color(Palette::muted()))
-                        .child(cell(applies, 80.).text_color(Palette::muted()))
-                        .child(cell(riskier, 90.).text_color(Palette::muted()))
+                        .child(cell(String::new(), 120.))
+                        .child(cell(applies.clone(), 200.).text_color(Palette::muted()))
                         .into_any_element(),
                 );
                 for key in keys_of(spec, algo) {
@@ -984,6 +1059,12 @@ impl Algos {
                         }
                     );
                     drawn.params.push(label);
+                    let set_by = if set { "its record" } else { "the default" };
+                    drawn.params_columns.push(format!(
+                        "{}{}: {set_by} | {applies}",
+                        spec.name,
+                        key.as_ref().map(|k| format!(" [{k}]")).unwrap_or_default(),
+                    ));
                     let value: AnyElement = match editing.and_then(|e| e.params.get(&field)) {
                         Some(edit) => {
                             self.param_field(spec, &field, edit, plan.as_ref(), drawn, cx)
@@ -1016,7 +1097,13 @@ impl Algos {
                                 )
                                 .text_color(Palette::muted()),
                             )
-                            .child(div().flex_1().child(value))
+                            .child(div().w(px(190.)).flex_shrink_0().child(value))
+                            .child(cell(String::new(), 200.))
+                            .child(cell(set_by, 120.).text_color(if set {
+                                Palette::text()
+                            } else {
+                                Palette::muted()
+                            }))
                             .into_any_element(),
                     );
                 }

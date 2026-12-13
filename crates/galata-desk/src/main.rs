@@ -7,6 +7,7 @@ mod choosing;
 mod desk;
 mod dialog;
 mod environment;
+mod footer;
 mod funding_plot;
 mod grid;
 mod level_form;
@@ -18,6 +19,7 @@ mod player;
 mod portfolio;
 mod records;
 mod risk;
+mod risk_overview;
 mod settings;
 #[cfg(feature = "shot")]
 mod shot;

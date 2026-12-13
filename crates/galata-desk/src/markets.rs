@@ -68,8 +68,8 @@ const COMPACT_CHART_WIDTH: f32 = PRICE_AXIS_WIDTH + 8. + 2. * TIME_LABEL_WIDTH;
 /// The component kit draws a chart's highest value this far below its top.
 const PLOT_TOP_INSET: f32 = 10.;
 
-mod blotter;
-mod chart;
+pub(crate) mod blotter;
+pub(crate) mod chart;
 mod detail;
 pub mod dock;
 pub mod links;
@@ -78,7 +78,7 @@ mod option_detail;
 mod option_position;
 mod position;
 mod ticket;
-mod tiles;
+pub(crate) mod tiles;
 mod workspace;
 
 #[cfg(test)]
@@ -110,6 +110,9 @@ pub struct Markets {
     detail: Entity<DetailPanel>,
     chart: Entity<ChartPanel>,
     position: Entity<PositionPanel>,
+    /// Live orders and trade history, under the chart
+    /// (`redesign-desk-markets`).
+    grid: Entity<blotter::BlotterPanel>,
     picker_open: bool,
     /// The links view is open.
     links_open: bool,
@@ -164,6 +167,11 @@ impl Markets {
         let chart = cx.new(|cx| ChartPanel::new(model.clone(), MarketSource::Watchlist, cx));
         let position =
             cx.new(|cx| PositionPanel::new(model.clone(), MarketSource::Watchlist, window, cx));
+        let grid = cx.new(|cx| {
+            let meta = dock::DockMeta::fresh(cx);
+            blotter::BlotterPanel::new(model.clone(), blotter::BlotterTab::Orders, meta, window, cx)
+                .under_chart()
+        });
         let subscriptions = vec![
             // Typing in the search field redraws the list.
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -189,6 +197,7 @@ impl Markets {
             detail,
             chart,
             position,
+            grid,
             picker_open: false,
             links_open: false,
             search,
@@ -738,6 +747,7 @@ impl Markets {
                     m.colour = match value {
                         "volatility" => ColourBy::Volatility,
                         "funding" => ColourBy::Funding,
+                        "pnl" => ColourBy::Pnl,
                         _ => ColourBy::Change,
                     }
                 }
@@ -1536,7 +1546,25 @@ impl Render for Markets {
                 .id("markets-fixed")
                 // The selected market, above the tiles and always in view.
                 .children(self.panel(cx))
-                .child(div().flex_1().min_h_0().child(self.tiles.clone()))
+                // Live orders and trade history, under the chart.
+                // It gives way first: a whole row of tiles stays in view in
+                // the smallest window.
+                .child(
+                    div()
+                        .id("markets-grid")
+                        .h(px(220.))
+                        .min_h_0()
+                        .flex_shrink(1.)
+                        .overflow_hidden()
+                        .child(self.grid.clone())
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(TILE_HEIGHT + 56.))
+                        .child(self.tiles.clone()),
+                )
                 .test_support(),
         }
     }
@@ -1650,7 +1678,7 @@ const ORDER_TAG_HEIGHT: f32 = 18.;
 
 /// An open order's price on the chart.
 #[derive(Clone, Debug, PartialEq)]
-struct OrderLevel {
+pub(crate) struct OrderLevel {
     price: Decimal,
     buy: bool,
     /// Named on its line: a take-profit or stop-loss.
@@ -1660,6 +1688,12 @@ struct OrderLevel {
 }
 
 impl OrderLevel {
+    /// Named on its line: `TP`, `SL`, or `None`.
+    #[cfg(test)]
+    pub(crate) fn mark(&self) -> Option<&'static str> {
+        self.mark
+    }
+
     fn colour(&self) -> gpui_kit::Hsla {
         if self.buy {
             Palette::gain()
@@ -1704,7 +1738,7 @@ fn spread(tops: &mut [f32], pitch: f32, max: f32) {
 
 /// The account's open orders in `market`, as levels on its chart. A trigger
 /// order sits at its trigger price.
-fn order_levels(orders: &[OrderRow], market: &MarketId) -> Vec<OrderLevel> {
+pub(crate) fn order_levels(orders: &[OrderRow], market: &MarketId) -> Vec<OrderLevel> {
     orders
         .iter()
         .filter(|o| o.market == market.ticker() && o.dex == market.dex())
@@ -1713,10 +1747,22 @@ fn order_levels(orders: &[OrderRow], market: &MarketId) -> Vec<OrderLevel> {
             let side = if buy { "Buy" } else { "Sell" };
             let price = o.trigger_px.unwrap_or(o.price);
             let sized = !o.remaining.is_zero();
-            let mark = o.tpsl.map(|t| match t {
-                Tpsl::Tp => "TP",
-                Tpsl::Sl => "SL",
-            });
+            // A take-profit or stop-loss: as the order states it, or by
+            // its kind where it is a reduce-only trigger (an environment's
+            // open orders state the venue's kind).
+            let kind = o.kind.to_ascii_lowercase();
+            let trigger = o.reduce_only && (o.trigger.is_some() || o.trigger_px.is_some());
+            let mark = o
+                .tpsl
+                .map(|t| match t {
+                    Tpsl::Tp => "TP",
+                    Tpsl::Sl => "SL",
+                })
+                .or_else(|| match trigger {
+                    true if kind.contains("take profit") => Some("TP"),
+                    true if kind.contains("stop") => Some("SL"),
+                    _ => None,
+                });
             let size = if sized {
                 f::size(o.remaining, &o.market)
             } else {
@@ -2394,34 +2440,64 @@ fn candle_chart(
     // A line fades in from the left and is strongest at the axis, so the
     // candles stay clear and the level reads where its price is. Only a
     // take-profit or stop-loss is named on it: the colour says buy or sell.
+    // A take-profit is dashed and a stop-loss dotted
+    // (`redesign-desk-markets`): each differs in shape from the last price,
+    // the entry and the alerts, not only in colour, and is named with its
+    // kind and price. A level outside the candles' range widens nothing.
     let order_lines: Vec<AnyElement> = inside
         .iter()
         .map(|(i, level, y)| {
             let colour = level.colour();
-            div()
+            let line = div()
                 .id(("order-line", *i))
                 .absolute()
                 .left_0()
                 .right_0()
                 .top(px(*y))
-                .h(px(1.))
-                .bg(gpui_kit::linear_gradient(
-                    90.,
-                    gpui_kit::linear_color_stop(colour.opacity(0.), 0.),
-                    gpui_kit::linear_color_stop(colour.opacity(ORDER_LINE_STRENGTH), 1.),
-                ))
-                .children(level.mark.map(|mark| {
-                    div()
-                        .absolute()
-                        .right(px(6.))
-                        .bottom(px(2.))
-                        .text_size(px(10.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(colour.opacity(0.8))
-                        .child(mark)
-                }))
-                .test_support()
-                .into_any_element()
+                .h(px(1.));
+            let (line, name) = match level.mark {
+                Some(mark) => {
+                    let (piece, gap, word) = if mark == "TP" {
+                        (7., 4., "take-profit")
+                    } else {
+                        (2., 3., "stop-loss")
+                    };
+                    let name = format!("{word} {}", f::price(level.price));
+                    (
+                        line.flex()
+                            .gap(px(gap))
+                            .aria_label(name.clone())
+                            .children((0..300).map(move |_| {
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(piece))
+                                    .h(px(1.))
+                                    .bg(colour.opacity(ORDER_LINE_STRENGTH))
+                            })),
+                        Some(name),
+                    )
+                }
+                None => (
+                    line.bg(gpui_kit::linear_gradient(
+                        90.,
+                        gpui_kit::linear_color_stop(colour.opacity(0.), 0.),
+                        gpui_kit::linear_color_stop(colour.opacity(ORDER_LINE_STRENGTH), 1.),
+                    )),
+                    None,
+                ),
+            };
+            line.children(name.map(|name| {
+                div()
+                    .absolute()
+                    .right(px(6.))
+                    .bottom(px(2.))
+                    .text_size(px(10.5))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(colour.opacity(0.8))
+                    .child(name)
+            }))
+            .test_support()
+            .into_any_element()
         })
         .collect();
 
@@ -2972,6 +3048,12 @@ impl Markets {
     }
 
     /// The tile the pointer rests on, which shows its remove button.
+    /// Each class group's heading, as the tiles panel last drew it.
+    #[cfg(test)]
+    pub fn tile_group_headings(&self, cx: &gpui_kit::App) -> Vec<String> {
+        self.tiles.read(cx).group_headings()
+    }
+
     pub fn hovered_market(&self, cx: &gpui_kit::App) -> Option<String> {
         self.tiles.read(cx).hovered_market()
     }
@@ -3109,5 +3191,57 @@ impl Markets {
                 ))
             })
             .collect()
+    }
+}
+
+impl Markets {
+    /// The environment's book: its open orders are the grid's Live orders.
+    pub fn set_book(&mut self, book: Entity<crate::book::Book>, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            m.book = Some(book);
+            cx.notify();
+        });
+    }
+
+    /// The book's fills, as History read them: the grid's Trade history.
+    pub fn set_trades(
+        &mut self,
+        trades: Vec<galata_desk_core::records::Trade>,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.update(cx, |m, cx| {
+            if m.trades != trades {
+                m.trades = trades;
+                cx.notify();
+            }
+        });
+    }
+
+    /// What "Open full history" does.
+    pub fn set_open_history(
+        &mut self,
+        open: std::rc::Rc<dyn Fn(&mut gpui_kit::App)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.update(cx, |m, _| m.open_history = Some(open));
+    }
+
+    /// A market's mark, where galata-markets states one now.
+    pub fn mark_of(
+        &self,
+        market: &str,
+        cx: &gpui_kit::App,
+    ) -> Option<galata_desk_core::rust_decimal::Decimal> {
+        self.model
+            .read(cx)
+            .tile_of(&MarketId::new(market))
+            .live
+            .map(|live| live.mark)
+    }
+
+    /// The grid under the chart.
+    #[cfg(test)]
+    pub fn grid(&self) -> Entity<blotter::BlotterPanel> {
+        self.grid.clone()
     }
 }

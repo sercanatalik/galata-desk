@@ -97,6 +97,79 @@ impl NoneBecause {
     }
 }
 
+/// One cause the choosing screen lists when nothing can be opened, in the
+/// order it lists them (`desk-connection`, design D2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// Tailscale is not installed, or could not be read.
+    NotInstalled,
+    Stopped,
+    SignedOut,
+    /// No device answered as galata-markets.
+    NothingAnswered,
+    /// A galata-markets answered and refused this login.
+    Refused,
+}
+
+impl Cause {
+    pub const ALL: [Cause; 5] = [
+        Cause::NotInstalled,
+        Cause::Stopped,
+        Cause::SignedOut,
+        Cause::NothingAnswered,
+        Cause::Refused,
+    ];
+
+    /// The cause in its own words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Cause::NotInstalled => "Tailscale is not installed on this Mac, or cannot be read.",
+            Cause::Stopped => "Tailscale is stopped on this Mac.",
+            Cause::SignedOut => "Tailscale is signed out on this Mac.",
+            Cause::NothingAnswered => "No device of yours answered as galata-markets.",
+            Cause::Refused => "A galata-markets answered and does not admit this login.",
+        }
+    }
+
+    /// What the user can do about it.
+    pub fn remedy(self) -> &'static str {
+        match self {
+            Cause::NotInstalled => "Install Tailscale, or open it once.",
+            Cause::Stopped => "Start Tailscale.",
+            Cause::SignedOut => "Sign in to Tailscale.",
+            Cause::NothingAnswered => {
+                "Check that galata-markets runs on one of your devices, and that the device is online."
+            }
+            Cause::Refused => "Ask the owner of that environment to admit this login.",
+        }
+    }
+}
+
+/// The cause that applies, where none of the list can be opened; `None`
+/// where one can.
+pub fn applying(tailscale: &crate::tailscale::Tailscale, list: &[Environment]) -> Option<Cause> {
+    use crate::tailscale::Tailscale;
+    match tailscale {
+        Tailscale::Missing | Tailscale::Unreadable => Some(Cause::NotInstalled),
+        Tailscale::Stopped => Some(Cause::Stopped),
+        Tailscale::SignedOut => Some(Cause::SignedOut),
+        Tailscale::Running(_) => match none_because(list)? {
+            NoneBecause::Refused(_) => Some(Cause::Refused),
+            NoneBecause::NothingAnswered | NoneBecause::NotAnswering => {
+                Some(Cause::NothingAnswered)
+            }
+        },
+    }
+}
+
+/// How many devices answered as galata-markets at the last read: those
+/// open and those that refused this login.
+pub fn answered(list: &[Environment]) -> usize {
+    list.iter()
+        .filter(|e| !matches!(e.standing, Standing::NotAnswering))
+        .count()
+}
+
 /// Where a device's galata-markets would answer, if anywhere.
 type AddressOf = Box<dyn Fn(&Device) -> Option<Address> + Send + Sync>;
 
@@ -213,4 +286,60 @@ async fn ask(device: &str, address: &Address, wait: Duration) -> Option<Environm
         trades_real_accounts: health.trades_real_accounts,
         standing,
     })
+}
+
+#[cfg(test)]
+mod causes {
+    use super::*;
+    use crate::markets::Address;
+    use crate::tailscale::{Tailnet, Tailscale};
+
+    fn env(standing: Standing) -> Environment {
+        Environment {
+            device: "mac-one".into(),
+            address: Address::on_this_mac(1),
+            name: Some("lab".into()),
+            trades_real_accounts: Some(false),
+            standing,
+        }
+    }
+
+    fn running() -> Tailscale {
+        let device = crate::tailscale::Device {
+            name: "mac-one.example.ts.net".into(),
+            short: "mac-one".into(),
+            online: true,
+        };
+        Tailscale::Running(Tailnet {
+            login: "someone@example.com".into(),
+            this_mac: device,
+            mine: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn three_answered_and_each_cause_applies_where_it_should() {
+        let open = env(Standing::Open { state: None });
+        let three = vec![open.clone(), open.clone(), env(Standing::Refused)];
+        assert_eq!(answered(&three), 3);
+        assert_eq!(applying(&running(), &three), None);
+        assert_eq!(applying(&Tailscale::Stopped, &[]), Some(Cause::Stopped));
+        assert_eq!(applying(&Tailscale::SignedOut, &[]), Some(Cause::SignedOut));
+        assert_eq!(
+            applying(&Tailscale::Missing, &[]),
+            Some(Cause::NotInstalled)
+        );
+        assert_eq!(
+            applying(&running(), &[env(Standing::Refused)]),
+            Some(Cause::Refused)
+        );
+        assert_eq!(applying(&running(), &[]), Some(Cause::NothingAnswered));
+        assert_eq!(answered(&[env(Standing::NotAnswering)]), 0);
+        // Every cause has its words and a remedy.
+        assert!(
+            Cause::ALL
+                .iter()
+                .all(|c| !c.words().is_empty() && !c.remedy().is_empty())
+        );
+    }
 }

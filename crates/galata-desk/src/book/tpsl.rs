@@ -858,6 +858,7 @@ mod tests {
             margin: d("100"),
             funding: d("0"),
             asset: None,
+            option: None,
         }
     }
 

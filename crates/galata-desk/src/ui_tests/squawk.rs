@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use galata_desk_core::squawk::{State, Topic};
 use galata_desk_core::voice::{Clip, Entry, Health, Model, Reading, Today, VoiceError};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, Task, TestAppContext, WindowHandle, base::Root};
 
 use super::algos::{click, open, shown};
@@ -97,7 +98,7 @@ fn stage(cx: &mut TestAppContext) -> Stage {
                     Rc::new(|| NOW),
                 );
             });
-            room.update(cx, |room, cx| room.show_room(Room::Squawk, cx));
+            room.update(cx, |room, cx| room.toggle_squawk(cx));
             view
         })
         .unwrap();
@@ -240,27 +241,54 @@ fn a_clip_is_handed_to_the_player_while_algos_is_showing(cx: &mut TestAppContext
     s.end(cx);
     assert_eq!(s.state(cx, 3), State::Spoken);
     // The footer states the voice service's connection apart from galata-markets'.
-    assert!(s.shown(cx, "voice-status") && s.shown(cx, "markets-status"));
+    assert!(s.shown(cx, "footer-voice") && s.shown(cx, "footer-markets"));
     assert_eq!(s.update(cx, |view, _| view.status()), "voice live");
 }
 
 #[gpui_kit::test]
-fn squawk_is_a_section_beside_algos(cx: &mut TestAppContext) {
+fn squawk_is_no_section_its_panel_opens_from_the_footer_and_it_plays_on_risk(
+    cx: &mut TestAppContext,
+) {
+    // `desk-shell` "Squawk with no tab".
     let s = stage(cx);
-    assert!(s.shown(cx, "squawk") && s.shown(cx, "sq-speaking") && s.shown(cx, "voice-service"));
-    assert_eq!(
-        (Room::Algos.name(), Room::Squawk.name()),
-        ("Algos", "Squawk")
+    assert!(s.shown(cx, "squawk-panel") && s.shown(cx, "squawk") && s.shown(cx, "voice-service"));
+    assert!(!Room::ALL.iter().any(|room| room.name() == "Squawk"));
+    // The footer's Squawk item closes the panel; Risk is shown.
+    cx.update_window(s.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("footer-squawk", cx);
+        s.room.update(cx, |room, cx| room.show_room(Room::Risk, cx));
+    })
+    .unwrap();
+    assert!(!s.shown(cx, "squawk-panel"));
+    // A clip arriving while Risk is shown is played.
+    s.read(cx, vec![entry(7, Topic::Markets)]);
+    assert!(
+        cx.update(|cx| s.view.read(cx).rules().speaking().map(|i| i.entry.seq)) == Some(7),
+        "the clip plays with Risk shown"
     );
 }
 
 #[gpui_kit::test]
 fn each_topic_has_a_switch_and_mute_all_restores_them(cx: &mut TestAppContext) {
     let s = stage(cx);
-    s.click(cx, "topic-book");
+    // Four switches (`redesign-desk-watcher` D4): book and risk share one.
+    s.click(cx, "topic-book-risk");
     assert!(!s.update(cx, |view, _| view.rules().is_on(Topic::Book)));
-    // Remembered: the settings file holds the switch.
-    assert_eq!(s.file()["squawk"]["off"], serde_json::json!(["book"]));
+    assert!(!s.update(cx, |view, _| view.rules().is_on(Topic::Risk)));
+    // Remembered: the settings file holds the switch, for this environment.
+    assert_eq!(
+        s.file()["squawk"]["off"],
+        serde_json::json!(["risk", "book"])
+    );
+    let by_environment = s.file()["squawk"]["off_by"].clone();
+    assert_eq!(
+        by_environment
+            .as_object()
+            .map(|m| m.values().cloned().collect::<Vec<_>>()),
+        Some(vec![serde_json::json!(["risk", "book"])])
+    );
+
     s.read(cx, vec![entry(1, Topic::Book)]);
     assert_eq!((s.state(cx, 1), s.calls().len()), (State::TopicOff, 0));
 
@@ -276,10 +304,13 @@ fn each_topic_has_a_switch_and_mute_all_restores_them(cx: &mut TestAppContext) {
     );
     s.click(cx, "mute-all");
     let on = s.update(cx, |view, _| Topic::ALL.map(|t| view.rules().is_on(t)));
-    assert_eq!(on, [true, true, false, true, true], "book stays off");
+    assert_eq!(
+        on,
+        [false, true, false, true, true],
+        "book and risk stay off"
+    );
 
     for (id, topic) in [
-        ("topic-risk", Topic::Risk),
         ("topic-markets", Topic::Markets),
         ("topic-ops", Topic::Ops),
         ("topic-algos", Topic::Algos),
@@ -287,8 +318,10 @@ fn each_topic_has_a_switch_and_mute_all_restores_them(cx: &mut TestAppContext) {
         s.click(cx, id);
         assert!(!s.update(cx, |view, _| view.rules().is_on(topic)), "{id}");
     }
-    s.click(cx, "topic-book");
+    // The shared switch turns both on again.
+    s.click(cx, "topic-book-risk");
     assert!(s.update(cx, |view, _| view.rules().is_on(Topic::Book)));
+    assert!(s.update(cx, |view, _| view.rules().is_on(Topic::Risk)));
 }
 
 #[gpui_kit::test]
@@ -624,4 +657,25 @@ fn a_switch_stops_the_clip_drops_the_queue_and_the_next_heard_is_the_other_envir
             .unwrap();
     assert_eq!(file["squawk"]["last"]["production"], 3, "{file}");
     assert_eq!(file["squawk"]["last"]["development"], 1, "{file}");
+}
+
+// ---- Squawk in Watcher (`redesign-desk-watcher`) --------------------------------
+
+#[gpui_kit::test]
+fn squawk_is_controlled_from_watcher_with_replay_last_and_the_note_on_switching(
+    cx: &mut TestAppContext,
+) {
+    let s = stage(cx);
+    // The footer's Squawk item shows Watcher, where the panel lives.
+    assert_eq!(cx.update(|cx| s.room.read(cx).room()), Some(Room::Watcher));
+    assert!(s.shown(cx, "squawk-panel") && s.shown(cx, "squawk-follows"));
+    assert!(!Room::ALL.iter().any(|r| r.name() == "Squawk"));
+    // A clip spoken can be replayed from the panel.
+    s.read(cx, vec![entry(5, Topic::Markets)]);
+    s.end(cx);
+    assert!(s.shown(cx, "sq-replay-last"));
+    s.click(cx, "sq-replay-last");
+    assert!(s.update(cx, |view, _| view.rules().replaying()));
+    // The note names the environment Squawk follows.
+    assert!(crate::desk::squawk_note("development").contains("development's clips"));
 }

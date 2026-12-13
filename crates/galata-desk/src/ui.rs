@@ -181,14 +181,3 @@ pub fn state_mark(state: State) -> AnyElement {
             .into_any_element(),
     }
 }
-
-/// A state's mark and its name together.
-pub fn state_badge(state: State) -> Div {
-    h_flex().gap(px(6.)).child(state_mark(state)).child(
-        div()
-            .text_size(px(12.5))
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(state_colour(state))
-            .child(state.label()),
-    )
-}

@@ -8,7 +8,8 @@
 
 use std::sync::Arc;
 
-use galata_desk_core::discovery::{self, Discovery, Environment, Standing};
+use galata_desk_core::discovery::{self, Cause, Discovery, Environment, Standing};
+use galata_desk_core::markets::Grants;
 use galata_desk_core::tailscale::{self, Tailscale};
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -18,7 +19,6 @@ use gpui_kit::{Context, EventEmitter, SharedString, Task, TestSupportExt, div, p
 
 use crate::Core;
 use crate::theme::Palette;
-use crate::ui;
 
 /// What the screen asks of the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,9 +37,28 @@ pub struct Choosing {
     /// Whether the first read has been applied: only then may the last
     /// choice open by itself.
     read_once: bool,
+    /// The row picked: what the grants panel speaks of.
+    picked: usize,
+    /// What the picked environment states this login is granted: `None`
+    /// until read, `Some(None)` where it does not state its grants.
+    grants: Option<Option<Grants>>,
+    /// Reads the picked environment's grants.
+    _grants: Task<()>,
     /// Reads Tailscale and the tailnet again while the screen is shown.
     _reading: Task<()>,
 }
+
+/// What every sign-in panel says of the tailnet's devices.
+const TAILNET_NOTE: &str = "Any device signed in to the tailnet as you has the same rights. Remove a device from the tailnet to take them away.";
+
+/// The rights the desk is built to use, said where an environment does not
+/// state its own (design D4).
+const DESK_RIGHTS: [&str; 4] = [
+    "Read markets, accounts, risk and signals",
+    "Enable, disable, pause and resume algos",
+    "Halt an execution account. Resuming one is the operator's.",
+    "Place real orders on shared accounts, within their limits",
+];
 
 impl EventEmitter<ChoosingEvent> for Choosing {}
 
@@ -51,6 +70,9 @@ impl Choosing {
             list: Vec::new(),
             last,
             read_once: false,
+            picked: 0,
+            grants: None,
+            _grants: Task::ready(()),
             _reading: Self::keep_reading(cx),
         }
     }
@@ -114,7 +136,16 @@ impl Choosing {
         }
         let first_read = !self.read_once && matches!(tailscale, Tailscale::Running(_));
         self.tailscale = Some(tailscale);
+        // The pick follows its environment, by address, through a new read.
+        let picked_address = self.list.get(self.picked).map(|e| e.address.clone());
         self.list = list;
+        let picked = picked_address
+            .and_then(|a| self.list.iter().position(|e| e.address == a))
+            .or_else(|| self.list.iter().position(Environment::can_open))
+            .unwrap_or(0);
+        if picked != self.picked || self.grants.is_none() {
+            self.pick(picked, cx);
+        }
         if first_read {
             self.read_once = true;
             // The last choice opens by itself only where it says it trades
@@ -131,6 +162,133 @@ impl Choosing {
             }
         }
         cx.notify();
+    }
+
+    /// The user picked the row at `index`: the grants panel speaks of it.
+    pub fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.picked = index;
+        self.grants = None;
+        self._grants = Task::ready(());
+        #[cfg(not(test))]
+        if let Some(environment) = self.list.get(index).filter(|e| e.can_open()) {
+            let client = galata_desk_core::markets::Client::new(environment.address.clone());
+            let runtime = Core::get(cx).runtime.clone();
+            self._grants = cx.spawn(async move |this, cx| {
+                let read = runtime.spawn(async move { client.grants().await });
+                // A read that fails says nothing: the desk's own words stand.
+                let grants = match read.await {
+                    Ok(Ok(grants)) => grants,
+                    _ => None,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.grants = Some(grants);
+                    cx.notify();
+                });
+            });
+        }
+        cx.notify();
+    }
+
+    /// What the picked environment states (tests).
+    #[cfg(test)]
+    pub fn set_grants(&mut self, grants: Option<Grants>, cx: &mut Context<Self>) {
+        self.grants = Some(grants);
+        cx.notify();
+    }
+
+    /// What the grants panel says, line by line: its heading first.
+    pub fn allows(&self) -> Vec<String> {
+        let name = self
+            .list
+            .get(self.picked)
+            .map(Environment::label)
+            .unwrap_or_default();
+        match &self.grants {
+            Some(Some(grants)) => {
+                let mut lines = vec![format!("What this sign-in allows in {name}")];
+                let r = &grants.reads;
+                let mut reads = Vec::new();
+                if r.markets {
+                    reads.push("markets");
+                }
+                if r.accounts {
+                    reads.push("accounts");
+                }
+                if r.risk {
+                    reads.push("risk");
+                }
+                if r.paper {
+                    reads.push("paper accounts");
+                }
+                if !reads.is_empty() {
+                    lines.push(format!("Read {}", reads.join(", ")));
+                }
+                if grants.algos.switch {
+                    lines.push("Enable, disable, pause and resume algos".into());
+                }
+                match (grants.execution.halt, grants.execution.resume) {
+                    (true, true) => lines.push("Halt and resume an execution account".into()),
+                    (true, false) => lines
+                        .push("Halt an execution account. Resuming one is the operator's.".into()),
+                    _ => {}
+                }
+                if grants.real_orders.is_empty() {
+                    lines.push("No real order can be placed here".into());
+                } else {
+                    let accounts: Vec<String> = grants
+                        .real_orders
+                        .iter()
+                        .map(|a| format!("{}/{}", a.venue, a.alias))
+                        .collect();
+                    lines.push(format!(
+                        "Place real orders on {}, within their limits",
+                        accounts.join(", ")
+                    ));
+                }
+                lines
+            }
+            Some(None) => {
+                let mut lines = vec![format!(
+                    "{name} has not stated its grants. The desk is built to:"
+                )];
+                lines.extend(DESK_RIGHTS.map(str::to_string));
+                lines
+            }
+            None => vec![format!("Reading what {name} grants this login\u{2026}")],
+        }
+    }
+
+    /// How many devices answered as galata-markets at the last read.
+    pub fn answered(&self) -> usize {
+        discovery::answered(&self.list)
+    }
+
+    /// The cause that applies, where nothing can be opened.
+    pub fn applying(&self) -> Option<Cause> {
+        discovery::applying(self.tailscale.as_ref()?, &self.list)
+    }
+
+    /// The tag and detail line of a row: one word the user reads first,
+    /// and what it means, as the service states it (design D5).
+    pub fn tag(environment: &Environment) -> (&'static str, String) {
+        let health = match &environment.standing {
+            Standing::Open { state: Some(state) } => format!("services report {state}"),
+            Standing::Open { state: None } => "services not read".to_string(),
+            Standing::Refused => "does not admit this login".to_string(),
+            Standing::NotAnswering => String::new(),
+        };
+        match (&environment.standing, environment.trades_real_accounts) {
+            (Standing::NotAnswering, _) => (
+                "NOT ANSWERING",
+                "Listed on the tailnet, but its health check did not answer.".into(),
+            ),
+            (_, Some(true)) => ("REAL ACCOUNTS", format!("Trades real accounts; {health}.")),
+            (_, Some(false)) => ("PAPER ONLY", format!("Paper accounts only; {health}.")),
+            (_, None) => (
+                "REAL ACCOUNTS",
+                format!("Does not say whether it trades real accounts; {health}."),
+            ),
+        }
     }
 
     /// The user chose the environment at `index` of the list.
@@ -189,22 +347,17 @@ impl Choosing {
         environment: &Environment,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let real = environment.needs_the_users_choice();
         let muted = !environment.can_open();
-        let stands: SharedString = match &environment.standing {
-            Standing::Open { state: Some(state) } if state != "well" => {
-                format!("Services report {state}").into()
-            }
-            Standing::Open { .. } => "Answering".into(),
-            Standing::Refused => "Does not admit this login".into(),
-            Standing::NotAnswering => "Not answering".into(),
-        };
+        let (tag, detail) = Self::tag(environment);
+        let real = tag == "REAL ACCOUNTS";
         // A shape and a word as well as a colour.
-        let trades: SharedString = match environment.trades_real_accounts {
-            Some(true) => "\u{25B2} Trades real accounts".into(),
-            Some(false) => "Trades no real account".into(),
-            None => "\u{25B2} Does not say whether it trades real accounts".into(),
+        let shape = match tag {
+            "REAL ACCOUNTS" => "\u{25B2}",
+            "NOT ANSWERING" => "\u{25CB}",
+            _ => "\u{25A1}",
         };
+        let picked = index == self.picked;
+        let label = environment.label();
         h_flex()
             .id(SharedString::from(format!("environment-row-{index}")))
             .px_4()
@@ -214,55 +367,153 @@ impl Choosing {
             .bg(Palette::raise())
             .rounded(px(8.))
             .border_1()
-            .border_color(if real && !muted {
+            .border_color(if picked {
+                Palette::text()
+            } else if real && !muted {
                 Palette::amber_line()
             } else {
                 Palette::raise()
             })
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
+            .aria_label(format!("{label} {tag} {detail}"))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
                     .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(if muted {
-                                Palette::muted()
-                            } else {
-                                Palette::text()
-                            })
-                            .child(SharedString::from(environment.label())),
-                    )
-                    .child(
                         h_flex()
-                            .gap_3()
-                            .text_size(px(12.))
+                            .gap_2()
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("environment-tag-{index}")))
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                     .text_color(if real {
                                         Palette::amber_text()
                                     } else {
                                         Palette::muted()
                                     })
-                                    .child(trades),
+                                    .aria_label(tag)
+                                    .child(SharedString::from(format!("{shape} {tag}")))
+                                    .test_support(),
                             )
-                            .child(div().text_color(Palette::muted()).child(stands))
                             .child(
-                                div().text_color(Palette::muted()).child(SharedString::from(
-                                    format!("on {}", environment.device),
-                                )),
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(if muted {
+                                        Palette::muted()
+                                    } else {
+                                        Palette::text()
+                                    })
+                                    .child(SharedString::from(label.clone())),
                             ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(Palette::muted())
+                            .child(SharedString::from(detail)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(Palette::muted())
+                            .child(SharedString::from(format!("on {}", environment.device))),
                     ),
             )
             .child(
                 Button::new(SharedString::from(format!("environment-{index}")))
                     .primary()
                     .small()
-                    .label("Open")
+                    .label(SharedString::from(format!("Open {label}")))
                     .disabled(muted)
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx))),
+            )
+            .test_support()
+    }
+
+    /// Every cause the desk checks, the one that applies marked with what
+    /// to do (design D2).
+    fn causes(&self, applying: Cause) -> impl IntoElement {
+        let specific = self.cause();
+        v_flex()
+            .id("causes")
+            .gap_1()
+            .children(Cause::ALL.iter().enumerate().map(|(ix, cause)| {
+                let marked = *cause == applying;
+                let words = if marked {
+                    specific
+                        .clone()
+                        .unwrap_or_else(|| cause.words().to_string())
+                } else {
+                    cause.words().to_string()
+                };
+                let line = h_flex()
+                    .id(SharedString::from(format!("cause-{ix}")))
+                    .gap_2()
+                    .text_size(px(13.))
+                    .text_color(if marked {
+                        Palette::amber_text()
+                    } else {
+                        Palette::muted()
+                    })
+                    .child(if marked { "\u{25B6}" } else { "\u{00B7}" })
+                    .child(SharedString::from(words.clone()));
+                if marked {
+                    v_flex()
+                        .id("no-environment")
+                        .gap_1()
+                        .aria_label(format!("{words} {}", cause.remedy()))
+                        .child(line.test_support())
+                        .child(
+                            div()
+                                .pl_5()
+                                .text_size(px(12.5))
+                                .child(SharedString::from(cause.remedy())),
+                        )
+                        .test_support()
+                        .into_any_element()
+                } else {
+                    line.test_support().into_any_element()
+                }
+            }))
+            .test_support()
+    }
+
+    /// What opening the picked environment lets this login do.
+    fn allows_panel(&self) -> impl IntoElement {
+        let lines = self.allows();
+        v_flex()
+            .id("sign-in-allows")
+            .gap_1()
+            .p_4()
+            .rounded(px(8.))
+            .bg(Palette::raise())
+            .aria_label(format!("{}. {TAILNET_NOTE}", lines.join(". ")))
+            .children(lines.iter().enumerate().map(|(ix, line)| {
+                let first = ix == 0;
+                div()
+                    .text_size(px(if first { 13.5 } else { 12.5 }))
+                    .font_weight(if first {
+                        gpui_kit::FontWeight::SEMIBOLD
+                    } else {
+                        gpui_kit::FontWeight::NORMAL
+                    })
+                    .text_color(if first {
+                        Palette::text()
+                    } else {
+                        Palette::muted()
+                    })
+                    .child(SharedString::from(line.clone()))
+            }))
+            .child(
+                div()
+                    .pt_2()
+                    .text_size(px(12.))
+                    .text_color(Palette::muted())
+                    .child(TAILNET_NOTE),
             )
             .test_support()
     }
@@ -272,7 +523,14 @@ impl Render for Choosing {
     fn render(&mut self, _: &mut gpui_kit::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let signed_in: SharedString = match (&self.tailscale, self.login()) {
             (None, _) => "Reading Tailscale on this Mac\u{2026}".into(),
-            (_, Some(login)) => format!("Signed in with Tailscale as {login}.").into(),
+            (_, Some(login)) => {
+                let devices = match self.answered() {
+                    1 => "1 device answered".to_string(),
+                    n => format!("{n} devices answered"),
+                };
+                format!("Tailscale is connected \u{00B7} signed in as {login} \u{00B7} {devices}")
+                    .into()
+            }
             _ => "Not signed in.".into(),
         };
         let list = self.list.clone();
@@ -281,11 +539,12 @@ impl Render for Choosing {
             .enumerate()
             .map(|(index, environment)| self.row(index, environment, cx).into_any_element())
             .collect();
+        let openable = list.iter().any(Environment::can_open);
         h_flex().size_full().justify_center().items_center().child(
             v_flex()
                 .id("choosing")
-                .w(px(560.))
-                .gap_6()
+                .w(px(620.))
+                .gap_5()
                 .pb(px(60.))
                 .child(
                     v_flex()
@@ -296,18 +555,31 @@ impl Render for Choosing {
                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                 .child("Choose an environment"),
                         )
-                        .child(div().text_color(Palette::muted()).child(signed_in))
+                        .child(
+                            div()
+                                .id("signed-in")
+                                .text_color(Palette::muted())
+                                .aria_label(signed_in.clone())
+                                .child(signed_in)
+                                .test_support(),
+                        )
                         .child(
                             div().text_size(px(13.)).text_color(Palette::muted()).child(
-                                "Each is a galata-markets on one of your devices, under the name it gives itself. The desk asks for no token, key or address.",
+                                "The desk found these galata-markets services on your tailnet. Everything you see and every order you send goes through the one you choose. It asks for no token, key or address.",
                             ),
                         ),
                 )
-                .children(
-                    self.cause()
-                        .map(|why| ui::notice(why).id("no-environment").test_support()),
-                )
+                .children(self.applying().map(|cause| self.causes(cause)))
                 .child(v_flex().gap_2().children(rows))
+                .children(openable.then(|| {
+                    div()
+                        .id("switch-note")
+                        .text_size(px(12.5))
+                        .text_color(Palette::muted())
+                        .child("You can switch later from the top bar. Switching closes every stream and rebuilds each section.")
+                        .test_support()
+                }))
+                .children(openable.then(|| self.allows_panel()))
                 .test_support(),
         )
     }

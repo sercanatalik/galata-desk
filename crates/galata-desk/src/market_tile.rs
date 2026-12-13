@@ -18,16 +18,25 @@ pub enum ColourBy {
     Change,
     Volatility,
     Funding,
+    /// The book's PnL in the market over 24 hours, relative to the largest
+    /// among the tiles shown (`redesign-desk-markets` D3).
+    Pnl,
 }
 
 impl ColourBy {
-    pub const ALL: [ColourBy; 3] = [ColourBy::Change, ColourBy::Volatility, ColourBy::Funding];
+    pub const ALL: [ColourBy; 4] = [
+        ColourBy::Change,
+        ColourBy::Volatility,
+        ColourBy::Funding,
+        ColourBy::Pnl,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ColourBy::Change => "Change",
             ColourBy::Volatility => "Volatility",
             ColourBy::Funding => "Funding",
+            ColourBy::Pnl => "PnL",
         }
     }
 
@@ -58,6 +67,8 @@ impl ColourBy {
             (ColourBy::Volatility, MarketPeriod::Year) => 1.25,
             // Funding is hourly whatever the period: 0.008% an hour.
             (ColourBy::Funding, _) => 0.00008,
+            // PnL's bound is the largest shown, given with each tile.
+            (ColourBy::Pnl, _) => 1.0,
         }
     }
 }
@@ -109,6 +120,16 @@ fn measure(colour: ColourBy, tile: &Tile) -> Option<f64> {
         ColourBy::Change => tile.stats.as_ref().map(|s| s.change),
         ColourBy::Volatility => tile.stats.as_ref().and_then(|s| s.volatility),
         ColourBy::Funding => tile.live.as_ref().and_then(|l| l.funding?.to_f64()),
+        ColourBy::Pnl => None,
+    }
+}
+
+/// A tile coloured by its 24-hour PnL, against the largest absolute PnL of
+/// the tiles shown. A tile with no PnL is the plain panel.
+pub fn background_pnl(pnl: Option<f64>, largest: f64) -> Hsla {
+    match pnl {
+        Some(value) if largest > 0.0 => hsla(shade(ColourBy::Pnl, value, largest)),
+        _ => hsla(PANEL),
     }
 }
 
@@ -141,6 +162,7 @@ pub fn legend(colour: ColourBy, period: MarketPeriod) -> (String, Vec<Hsla>, Str
         }
         ColourBy::Volatility => ("calm".into(), "volatile".into()),
         ColourBy::Funding => ("shorts pay".into(), "longs pay".into()),
+        ColourBy::Pnl => ("largest loss".into(), "largest gain".into()),
     };
     (low, steps, high)
 }

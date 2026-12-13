@@ -86,7 +86,7 @@ pub(super) fn list(cx: &mut TestAppContext, desk: &Entity<Desk>) {
     cx.run_until_parked();
 }
 
-fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+pub(super) fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(id, cx);
@@ -303,16 +303,7 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
     list(cx, &desk);
     click(cx, window, "environment-1");
     cx.update(|cx| assert_eq!(desk.read(cx).room(), Some(Room::Portfolio)));
-    for room in [
-        Room::Portfolio,
-        Room::Markets,
-        Room::Funding,
-        Room::History,
-        Room::Risk,
-        Room::Watcher,
-        Room::Algos,
-        Room::Squawk,
-    ] {
+    for room in Room::ALL {
         cx.update(|cx| desk.update(cx, |desk, cx| desk.show_room(room, cx)));
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
@@ -326,9 +317,9 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
         })
         .unwrap();
     }
-    // Algos is the seventh tab, and the book the first.
+    // Algos is the third tab, and the book the first.
     cx.update_window(window.into(), |_, window, cx| {
-        desk.update(cx, |desk, cx| desk.show_tab(6, window, cx));
+        desk.update(cx, |desk, cx| desk.show_tab(2, window, cx));
         assert_eq!(desk.read(cx).room(), Some(Room::Algos));
         desk.update(cx, |desk, cx| desk.show_tab(0, window, cx));
         assert_eq!(desk.read(cx).room(), Some(Room::Portfolio));
@@ -409,8 +400,8 @@ fn risk_and_the_watcher_are_the_environments_with_nothing_saved_and_go_with_it(
     let (risk, watcher, link) = cx
         .update(|cx| desk.read(cx).environment_risk_and_watcher())
         .expect("the environment holds both");
-    // Both are tabs of the environment, after History.
-    for (tab, room) in [(4, Room::Risk), (5, Room::Watcher)] {
+    // Both are tabs of the environment: Risk after Algos, Watcher last.
+    for (tab, room) in [(3, Room::Risk), (5, Room::Watcher)] {
         cx.update_window(window.into(), |_, window, cx| {
             desk.update(cx, |desk, cx| desk.show_tab(tab, window, cx));
             window.render_frame(cx);

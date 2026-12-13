@@ -655,6 +655,7 @@ impl Render for ChartPanel {
             self.drawn_chart.set(("none", 0, 0, None));
             return div().flex_1().into_any_element();
         };
+        let source_tile = self.model.read(cx).tile_of(&market);
         let (tile, portfolio) = {
             let m = self.model.read(cx);
             (m.tile_of(&market), m.portfolio.clone())
@@ -756,7 +757,12 @@ impl Render for ChartPanel {
                     this.price_clicked(e.position, cx)
                 }),
             )
-            .child(chart)
+            .child(
+                gpui_kit::component::v_flex()
+                    .size_full()
+                    .child(div().flex_1().min_h_0().child(chart))
+                    .child(source_line(&market, Some(&source_tile))),
+            )
             .into_any_element()
     }
 }
@@ -768,4 +774,47 @@ pub fn period_item(period: MarketPeriod) -> String {
         period.label(),
         interval_words(period.interval())
     )
+}
+
+/// Under the chart: the market's venue, that its figures come through
+/// galata-markets, and how old its newest price is; a stale price is said
+/// in the attention colour, with the word (`redesign-desk-markets`).
+pub fn source_words(market: &MarketId, tile: Option<&Tile>) -> (String, bool) {
+    let venue = super::tiles::market_venue(market);
+    let stale = tile.and_then(|t| t.stale_secs);
+    match (stale, tile.and_then(|t| t.age_secs)) {
+        (Some(secs), _) => (
+            format!(
+                "{venue} \u{00B7} through galata-markets, stale: {}",
+                galata_desk_core::services::age(secs)
+            ),
+            true,
+        ),
+        (None, Some(secs)) => (
+            format!(
+                "{venue} \u{00B7} through galata-markets, {}",
+                galata_desk_core::services::age(secs)
+            ),
+            false,
+        ),
+        (None, None) => (format!("{venue} \u{00B7} through galata-markets"), false),
+    }
+}
+
+fn source_line(market: &MarketId, tile: Option<&Tile>) -> AnyElement {
+    let (words, stale) = source_words(market, tile);
+    div()
+        .id("chart-source")
+        .px_3()
+        .py_1()
+        .text_size(px(11.5))
+        .text_color(if stale {
+            Palette::amber_text()
+        } else {
+            Palette::muted()
+        })
+        .aria_label(words.clone())
+        .child(SharedString::from(words))
+        .test_support()
+        .into_any_element()
 }

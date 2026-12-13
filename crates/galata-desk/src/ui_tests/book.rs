@@ -50,7 +50,7 @@ fn read(arrange: impl FnOnce(&StandIn)) -> (Snapshot, Vec<String>) {
 
 /// What the history's reader reads off a stand-in galata-markets for its
 /// two real accounts, after `arrange`.
-fn read_history(arrange: impl FnOnce(&StandIn)) -> History {
+pub(super) fn read_history(arrange: impl FnOnce(&StandIn)) -> History {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -107,7 +107,7 @@ fn every_cell(cx: &mut TestAppContext, desk: &Entity<Desk>) -> Vec<String> {
         let book = desk.read(cx).book_view();
         let book = book.read(cx);
         let mut cells = Vec::new();
-        for (tab, cols) in [(Tab::Positions, 10), (Tab::Orders, 8), (Tab::Balances, 6)] {
+        for (tab, cols) in [(Tab::Positions, 9), (Tab::Orders, 8), (Tab::Balances, 6)] {
             for col in 0..cols {
                 cells.extend(book.column(tab, col, cx));
             }
@@ -163,7 +163,18 @@ fn the_book_shows_both_real_accounts_with_their_total(cx: &mut TestAppContext) {
             book.column(Tab::Orders, 7, cx),
         )
     });
-    assert_eq!(positions, vec!["hyperliquid/acct", "hyperliquid/acct_s2"]);
+    // Grouped by account (`redesign-desk-portfolio`): each group's header
+    // names its account first; the position rows name the market.
+    let headers: Vec<&String> = positions.iter().filter(|c| c.contains("REAL")).collect();
+    assert!(
+        headers[0].starts_with("hyperliquid/acct \u{00B7} REAL"),
+        "{headers:?}"
+    );
+    assert!(
+        headers[1].starts_with("hyperliquid/acct_s2 \u{00B7} REAL"),
+        "{headers:?}"
+    );
+    let markets: Vec<&String> = markets.iter().filter(|m| !m.is_empty()).collect();
     assert!(markets.iter().all(|m| m.starts_with("BTC")), "{markets:?}");
     assert_eq!(orders, vec!["hyperliquid/acct", "hyperliquid/acct"]);
     assert_eq!(kinds, vec!["Limit", "Stop Market"]);
@@ -287,7 +298,13 @@ fn the_chart_is_drawn_from_the_accounts_history_as_pnl_or_value(cx: &mut TestApp
     let history = read_history(|_| {});
     cx.update(|cx| {
         let book = desk.read(cx).book_view();
-        book.update(cx, |view, cx| view.set_history(history, cx));
+        // The section opens on value over 30 days (`redesign-desk-portfolio`);
+        // PnL is chosen here.
+        book.update(cx, |view, cx| {
+            view.set_history(history, cx);
+            view.set_series(galata_desk_core::model::Series::Pnl, cx);
+            view.set_period(galata_desk_core::model::Period::Week, cx);
+        });
     });
     render(cx, window);
     assert!(found(cx, window, "book-chart"));

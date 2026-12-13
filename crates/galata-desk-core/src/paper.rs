@@ -141,6 +141,7 @@ pub fn holdings_of(now: &Value, ids: &PaperIds) -> (Holdings, Vec<OrderRow>) {
                 // galata-markets states funding as paid; the row, received.
                 funding: -dec(row, "funding_since_open").unwrap_or_default(),
                 asset: None,
+                option: None,
             }
         })
         .collect();

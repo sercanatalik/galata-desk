@@ -25,8 +25,9 @@ pub const WINDOW: i64 = 31 * DAY;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Period {
     Day,
-    Week,
+    /// History opens on the last 7 days (`redesign-desk-history`).
     #[default]
+    Week,
     Month,
     Quarter,
 }
@@ -68,9 +69,9 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Trades => "Trades",
+            Tab::Trades => "Fills",
             Tab::Orders => "Orders",
-            Tab::Funding => "Funding",
+            Tab::Funding => "Funding payments",
             Tab::Transfers => "Transfers",
         }
     }
@@ -107,6 +108,10 @@ pub struct Trade {
     pub taker: Option<bool>,
     pub order_id: String,
     pub trade_id: String,
+    /// Who placed its order, as galata-markets states it.
+    pub placed_by: crate::placed::PlacedBy,
+    /// A protective order's fill.
+    pub protective: bool,
 }
 
 /// One change of an order's status.
@@ -126,6 +131,9 @@ pub struct OrderUpdate {
     /// The status, in the venue's words; empty where it stated none.
     pub status: String,
     pub order_id: String,
+    /// Who placed it, as galata-markets states it.
+    pub placed_by: crate::placed::PlacedBy,
+    pub protective: bool,
 }
 
 /// Funding one position paid or received in one settlement.
@@ -178,6 +186,8 @@ pub struct Records {
     pub unread: Vec<Unread>,
     /// The accounts asked: none means the environment holds no real one.
     pub accounts: usize,
+    /// Each account listed, with when its ledger last read its events.
+    pub listed: Vec<(AccountRef, Option<i64>)>,
     pub from_micros: i64,
     pub read_micros: i64,
 }
@@ -238,6 +248,8 @@ fn trade(account: &AccountRef, row: &Value) -> Option<Trade> {
         taker: row["crossed"].as_bool(),
         order_id: text(row, "order_id").unwrap_or_default(),
         trade_id: text(row, "trade_id").unwrap_or_default(),
+        placed_by: crate::placed::PlacedBy::of(row),
+        protective: crate::placed::protective(row),
     })
 }
 
@@ -255,6 +267,8 @@ fn order(account: &AccountRef, row: &Value) -> Option<OrderUpdate> {
         reduce_only: row["reduce_only"].as_bool().unwrap_or(false),
         status: text(row, "status").unwrap_or_default(),
         order_id: text(row, "order_id")?,
+        placed_by: crate::placed::PlacedBy::of(row),
+        protective: crate::placed::protective(row),
     })
 }
 
@@ -428,6 +442,53 @@ pub struct TradeTotals {
     /// Trades whose fee was charged in another token, left out of `fees`.
     pub other_fees: usize,
     pub closed_pnl: Decimal,
+}
+
+impl Records {
+    /// What one account did: every list narrowed to it.
+    pub fn only(&self, account: &AccountRef) -> Records {
+        Records {
+            trades: self
+                .trades
+                .iter()
+                .filter(|t| &t.account == account)
+                .cloned()
+                .collect(),
+            orders: self
+                .orders
+                .iter()
+                .filter(|o| &o.account == account)
+                .cloned()
+                .collect(),
+            payments: self
+                .payments
+                .iter()
+                .filter(|p| &p.account == account)
+                .cloned()
+                .collect(),
+            transfers: self
+                .transfers
+                .iter()
+                .filter(|t| &t.account == account)
+                .cloned()
+                .collect(),
+            unread: self
+                .unread
+                .iter()
+                .filter(|u| &u.account == account)
+                .cloned()
+                .collect(),
+            accounts: 1,
+            listed: self
+                .listed
+                .iter()
+                .filter(|(a, _)| a == account)
+                .cloned()
+                .collect(),
+            from_micros: self.from_micros,
+            read_micros: self.read_micros,
+        }
+    }
 }
 
 pub fn trade_totals(trades: &[Trade]) -> TradeTotals {
@@ -651,12 +712,15 @@ pub async fn read_book(
     from_micros: i64,
     now_micros: i64,
 ) -> Result<Records, MarketsError> {
-    let real: Vec<AccountRef> = client
+    let listed: Vec<(AccountRef, Option<i64>)> = client
         .accounts()
         .await?
         .iter()
         .filter(|a| !a.paper)
-        .map(|a| AccountRef::new(&a.venue, &a.alias))
+        .map(|a| (AccountRef::new(&a.venue, &a.alias), a.events_read_micros))
         .collect();
-    Ok(read(client, &real, tabs, from_micros, now_micros).await)
+    let real: Vec<AccountRef> = listed.iter().map(|(a, _)| a.clone()).collect();
+    let mut records = read(client, &real, tabs, from_micros, now_micros).await;
+    records.listed = listed;
+    Ok(records)
 }

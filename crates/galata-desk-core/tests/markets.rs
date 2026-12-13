@@ -560,3 +560,184 @@ async fn a_live_stream_is_read_resumed_after_its_last_event_and_closed_when_drop
         MarketsError::Gone("the oldest held is 7".into())
     );
 }
+
+#[tokio::test]
+async fn the_footer_reads_galata_exec_by_venue_and_the_watcher_through_galata_markets() {
+    use galata_desk_core::services::{Exec, Standing, Watcher, exec_of, watcher_of};
+    let lab = StandIn::start("lab").await;
+    lab.judges(&[
+        ("capture:hyperliquid", "well"),
+        ("exec:hyperliquid", "down"),
+    ]);
+    let judged = lab.client().deployment().await.unwrap();
+    assert_eq!(
+        exec_of(&judged),
+        Exec::Venues(vec![("hyperliquid".into(), Standing::Down)])
+    );
+    lab.judges(&[]);
+    assert_eq!(
+        exec_of(&lab.client().deployment().await.unwrap()),
+        Exec::None
+    );
+
+    let watcher = galata_desk_core::watcher::Client::through(lab.client());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert_eq!(watcher_of(&watcher.health().await, now), Watcher::Ok);
+    lab.watcher_says(None);
+    assert_eq!(
+        watcher_of(&watcher.health().await, now),
+        Watcher::NotAnswering
+    );
+}
+
+#[tokio::test]
+async fn the_grants_are_read_and_an_older_galata_markets_states_none() {
+    let real = StandIn::trading_real_accounts("main").await;
+    let grants = real.client().grants().await.unwrap().expect("stated");
+    assert_eq!(grants.client, "desk");
+    assert!(grants.reads.accounts && grants.reads.risk && grants.algos.switch);
+    assert!(grants.execution.halt && !grants.execution.resume);
+    assert_eq!(grants.real_orders.len(), 1);
+
+    let paper = StandIn::start("lab").await;
+    assert!(
+        paper
+            .client()
+            .grants()
+            .await
+            .unwrap()
+            .unwrap()
+            .real_orders
+            .is_empty()
+    );
+
+    let older = StandIn::start("old").await;
+    older.serves_no_grants();
+    assert_eq!(older.client().grants().await, Ok(None));
+}
+
+#[tokio::test]
+async fn roles_makers_and_options_are_read_through_the_client() {
+    use galata_desk_core::placed::PlacedBy;
+    let lab = StandIn::trading_real_accounts("main").await;
+    lab.holds_options();
+    let client = lab.client();
+    let listed = client.accounts().await.unwrap();
+    let role = |alias: &str| {
+        listed
+            .iter()
+            .find(|a| a.alias == alias)
+            .and_then(|a| a.role.clone())
+    };
+    assert_eq!(role("acct").as_deref(), Some("master"));
+    assert_eq!(role("acct_s2").as_deref(), Some("sub_account"));
+    assert_eq!(role("opts").as_deref(), Some("sub_account"));
+    // A fill says who placed it.
+    let account = galata_desk_core::model::AccountRef::new("hyperliquid", "acct");
+    let read = galata_desk_core::records::read(
+        &client,
+        &[account],
+        &[galata_desk_core::records::Tab::Trades],
+        0,
+        1_000,
+    )
+    .await;
+    assert_eq!(read.trades[0].placed_by, PlacedBy::Client("desk".into()));
+    assert!(!read.trades[0].protective);
+    // An option position is counted at delta.
+    let now = client
+        .account_now_value("derive-xyz", "opts")
+        .await
+        .unwrap();
+    let at = galata_desk_core::model::AccountRef::new("derive-xyz", "opts");
+    let (holdings, _, _) = galata_desk_core::book::account_rows(
+        &at,
+        &now,
+        &galata_desk_core::paper::PaperIds::default(),
+    );
+    let call = &holdings.positions[0];
+    assert_eq!(call.usd_equivalent(), Some("3645".parse().unwrap()));
+    let put = &holdings.positions[1];
+    assert_eq!(put.usd_equivalent(), Some("-3030".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn an_instruments_class_is_read_and_one_not_stated_is_other() {
+    use galata_desk_core::market::feed::AssetClass;
+    let lab = StandIn::start("lab").await;
+    let listed = lab.client().instruments("hyperliquid").await.unwrap();
+    let class = |ticker: &str| {
+        AssetClass::of(
+            listed
+                .iter()
+                .find(|i| i.ticker == ticker)
+                .unwrap()
+                .reference
+                .as_ref(),
+        )
+    };
+    assert_eq!(class("BTC"), AssetClass::Crypto);
+    assert_eq!(class("ETH"), AssetClass::Other);
+}
+
+#[tokio::test]
+async fn the_books_net_and_its_sub_books_are_read_through_the_client() {
+    let lab = StandIn::start("lab").await;
+    let m = lab.client().risk().await.unwrap().measurement;
+    assert_eq!(m.net_usd, Some(120.0));
+    let books = m.books.expect("sub-books");
+    assert_eq!(books.groups[0].name, "Main");
+    assert_eq!(books.groups[0].vega, Some(0.0));
+    // A sub-book whose vega is not stated reads as not measured.
+    assert_eq!(books.groups[1].vega, None);
+    assert_eq!(m.limits["max_var_99_usd"].limit, Some(20.0));
+}
+
+#[tokio::test]
+async fn the_watchers_read_of_the_limits_is_read_and_absent_is_unknown() {
+    let lab = StandIn::start("lab").await;
+    let watcher = galata_desk_core::watcher::Client::through(lab.client());
+    assert_eq!(watcher.health().await.unwrap().limits, None);
+    lab.watcher_says(Some(json!({"last_ok_ms": 1,
+        "limits": {"read": true, "last_read_ms": 900000, "last_error": null}})));
+    let limits = watcher.health().await.unwrap().limits.expect("stated");
+    assert_eq!(limits.last_read_ms, Some(900_000));
+    assert!(limits.reading(901_000, 60_000));
+}
+
+#[tokio::test]
+async fn checks_a_change_s_login_and_an_account_s_guard_are_read_through_the_client() {
+    // redesign-desk-algos, tasks 3.1 and 3.2: the services lane's shapes.
+    let lab = StandIn::start("lab").await;
+    let client = lab.client();
+    let algos = client.algos().await.unwrap();
+    let checks = algos[0].status.as_ref().unwrap().checks.clone().unwrap();
+    assert_eq!(checks[0].client_order_id, "a1-r1-4");
+    assert_eq!(checks[0].cloid.as_deref(), Some("0x0001"));
+    assert_eq!(checks[0].words(), "cancel sent, not confirmed");
+    assert!(checks[0].stuck());
+    // A runner from before checks: unknown, not none.
+    assert_eq!(algos[1].status.as_ref().unwrap().checks, None);
+
+    let changes = client.changes("a1").await.unwrap();
+    let by_desk = changes.iter().find(|c| c.by == "desk").unwrap();
+    assert_eq!(by_desk.login.as_deref(), Some("owner@example.com"));
+    let by_operator = changes.iter().find(|c| c.by == "operator").unwrap();
+    assert_eq!(by_operator.login, None);
+
+    let accounts = client.exec_accounts().await.unwrap();
+    let guard = accounts[0].guard.clone().unwrap();
+    assert_eq!(guard.checked_ms, Some(9_000));
+    assert_eq!(
+        guard.last_cancelled,
+        Some(galata_desk_core::markets::GuardCancel {
+            at_ms: 8_000,
+            orders: 2
+        })
+    );
+    // No guard reports on it: unknown.
+    assert_eq!(accounts[1].guard, None);
+}

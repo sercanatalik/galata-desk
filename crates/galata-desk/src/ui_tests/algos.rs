@@ -15,7 +15,9 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use galata_desk_core::algos::feed::{Detail, Snapshot};
+use galata_desk_core::algos::state::State;
 use galata_desk_core::markets::{MarketsError, PeriodFigures, Reset, Switch, Switched};
+use galata_desk_core::rust_decimal;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, Task, TestAppContext, WindowHandle, base::Root};
 use serde_json::{Value, json};
@@ -203,6 +205,8 @@ fn counts(fills: u64, counters: Value) -> Value {
 
 fn detail(name: &str, counters: Value) -> Detail {
     Detail {
+        account: None,
+        orders: None,
         name: name.into(),
         asked_epoch: None,
         figures: vec![
@@ -337,9 +341,14 @@ fn the_detail_shows_pnl_holdings_activity_and_changes(cx: &mut TestAppContext) {
             "All time (epoch 3): +$310.05 | realised +$310.05, fees $1.50, funding -$0.25",
         ]
     );
+    // The Now tab: each holding's USD value, then a net row
+    // (`redesign-desk-algos`: assertion changed from the moved test).
     assert_eq!(
         d.holdings,
-        ["BTC 0.5 entry 1001 mark 1003 unrealised +$1.00"]
+        [
+            "BTC 0.5 entry 1001 mark 1003 value $501.50 unrealised +$1.00",
+            "Net value $501.50 unrealised +$1.00"
+        ]
     );
     // An algo that counts stops: its counters sit under the names it gave,
     // and one it cannot state is unknown, never zero.
@@ -353,7 +362,10 @@ fn the_detail_shows_pnl_holdings_activity_and_changes(cx: &mut TestAppContext) {
             "Stuck cancels: unknown, unknown, unknown, unknown",
         ]
     );
-    // Reading the changes: newest first, with who and what was cancelled.
+    // Reading the changes, on their own tab: newest first, with who and
+    // what was cancelled.
+    click(cx, window, "tab-changes");
+    let d = drawn(cx, window, &room);
     assert_eq!(
         d.changes,
         [
@@ -386,11 +398,13 @@ fn an_algo_that_declares_no_counters_and_a_real_account(cx: &mut TestAppContext)
         d.tiles[3]
     );
     assert_eq!(d.epoch, "", "a real account has no epochs to choose");
-    // Reset on a real account.
+    // A real account is halted, never reset (`redesign-desk-algos`); here
+    // its execution account is not read, so Halt says why it is off.
     assert_eq!(
         d.controls[2],
-        "Reset PnL: unavailable (A real account has no epochs to reset.)"
+        "Halt account: unavailable (Its execution account cannot be read from galata-exec's report.)"
     );
+    assert!(!d.controls.iter().any(|c| c.starts_with("Reset")));
 }
 
 #[gpui_kit::test]
@@ -403,9 +417,10 @@ fn older_trades_are_shown_on_request_and_an_earlier_epoch_is_chosen(cx: &mut Tes
         &room,
         snapshot(vec![running("a1")], Some(detail("a1", json!({})))),
     );
+    click(cx, window, "tab-trades");
     let d = drawn(cx, window, &room);
     assert_eq!(d.trades.len(), TRADES_AT_ONCE);
-    assert_eq!(d.trades[0], "BTC Buy 0.5 @ 1000");
+    assert_eq!(d.trades[0], "BTC Buy 0.5 @ 1000 order a1-r1-0");
     assert!(d.older);
     assert_eq!(d.epoch, "Epoch 3, the current one");
 
@@ -492,7 +507,7 @@ fn reset_on_a_running_algo_is_unavailable_and_says_why(cx: &mut TestAppContext) 
         [
             "Pause: available",
             "Disable: available",
-            "Reset PnL: unavailable (Disable the algo first: an account is not reset under a running algo.)",
+            "Reset paper account: unavailable (Disable a1 first: an account is not reset under a running algo.)",
         ]
     );
     click(cx, window, "control-reset");
@@ -678,10 +693,13 @@ fn resetting_takes_a_starting_cash_and_begins_a_new_epoch(cx: &mut TestAppContex
         &room,
         snapshot(vec![disabled("a1")], Some(detail("a1", json!({})))),
     );
-    assert_eq!(drawn(cx, window, &room).controls[2], "Reset PnL: available");
+    assert_eq!(
+        drawn(cx, window, &room).controls[2],
+        "Reset paper account: available"
+    );
     click(cx, window, "control-reset");
     let d = drawn(cx, window, &room);
-    assert_eq!(d.dialog, "Reset a1's PnL?");
+    assert_eq!(d.dialog, "Reset paper/p1?");
     assert_eq!(d.dialog_problem, "");
 
     // Without a cash amount nothing is sent.
@@ -872,7 +890,7 @@ fn the_limits_tab_shows_each_class_and_a_holding_near_its_cap(cx: &mut TestAppCo
         &room,
         snapshot(vec![tuned(true, 3)], Some(tuned_detail())),
     );
-    assert_eq!(drawn(cx, window, &room).tab, "Overview");
+    assert_eq!(drawn(cx, window, &room).tab, "Now");
     click(cx, window, "tab-limits");
     let d = drawn(cx, window, &room);
     assert_eq!(d.tab, "Limits");
@@ -1163,4 +1181,491 @@ fn params_that_cannot_be_shown_or_no_longer_fit_are_said(cx: &mut TestAppContext
     assert_eq!(name, "a3");
     assert_eq!(batch.clear, [("levels".to_string(), None)]);
     assert!(batch.set.is_empty());
+}
+
+// ---- The redesigned top of the section (`redesign-desk-algos`) ----------------
+
+fn line(name: &str, paper: bool, pnl: [Option<i64>; 4]) -> galata_desk_core::algos::lines::Line {
+    galata_desk_core::algos::lines::Line {
+        name: name.into(),
+        state: State::Running,
+        account: if paper {
+            "paper/p1"
+        } else {
+            "hyperliquid/algo-acct"
+        }
+        .into(),
+        paper,
+        epoch: paper.then_some(3),
+        pnl: pnl.map(|p| p.map(rust_decimal::Decimal::from)),
+        trades: Some(10),
+        holding_usd: Some(rust_decimal::Decimal::from(3250)),
+    }
+}
+
+fn give_lines(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    room: &Entity<Desk>,
+    lines: Vec<galata_desk_core::algos::lines::Line>,
+) {
+    let view = algos(cx, window, room);
+    cx.update(|cx| view.update(cx, |view, cx| view.set_lines(Some(lines), cx)));
+}
+
+#[gpui_kit::test]
+fn the_real_algos_are_totalled_with_each_ones_share_and_paper_apart(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(vec![running("a1"), disabled("a2")], None),
+    );
+    give_lines(
+        cx,
+        window,
+        &room,
+        vec![
+            line("algo-1", false, [Some(20), Some(100), Some(-50), Some(300)]),
+            line("algo-2", false, [Some(-5), Some(10), Some(40), Some(40)]),
+            line("paper-1", true, [Some(0), Some(30), Some(80), Some(80)]),
+        ],
+    );
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.real_card[0], "2 algos \u{00B7} holding $6500 now");
+    assert!(
+        d.real_card[1].starts_with("24 hours + 15.00 \u{00B7} 7 days + 110.00"),
+        "{}",
+        d.real_card[1]
+    );
+    assert!(d.real_card[2].ends_with("88%"), "{}", d.real_card[2]);
+    assert!(d.real_card[3].ends_with("12%"), "{}", d.real_card[3]);
+    assert!(d.real_card.last().unwrap().starts_with("Total + 15.00"));
+    // Paper never adds to the real total, and has its own card by epoch.
+    assert_eq!(
+        d.paper_card[1],
+        "\u{25CF} paper-1 Running 7 days + 30.00 epoch + 80.00"
+    );
+    assert!(d.paper_card.iter().any(|l| l.starts_with("An epoch runs")));
+    assert!(shown(cx, window, "algos-real-card") && shown(cx, window, "algos-paper-card"));
+}
+
+#[gpui_kit::test]
+fn an_unknown_figure_is_never_added_and_the_total_names_who_it_leaves_out(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    read(cx, window, &room, snapshot(vec![running("a1")], None));
+    give_lines(
+        cx,
+        window,
+        &room,
+        vec![
+            line("algo-1", false, [Some(20), None, Some(-50), Some(300)]),
+            line("algo-2", false, [Some(-5), Some(10), Some(40), Some(40)]),
+        ],
+    );
+    let d = drawn(cx, window, &room);
+    assert!(
+        d.real_card[1].contains("7 days + 10.00 (leaves out algo-1)"),
+        "{}",
+        d.real_card[1]
+    );
+    assert!(d.real_card[2].contains("unknown"), "{}", d.real_card[2]);
+}
+
+#[gpui_kit::test]
+fn the_list_groups_real_then_paper_and_says_how_many_need_attention(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    let real = algo(
+        "a9",
+        "hyperliquid",
+        true,
+        false,
+        status("stale", "yes", "running", json!(false)),
+    );
+    read(cx, window, &room, snapshot(vec![running("a1"), real], None));
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.list_heading, "2 algos \u{00B7} 1 needs attention");
+    // The real algo is listed first, under REAL; the paper one under PAPER.
+    assert!(d.list[0].starts_with("a9"), "{:?}", d.list);
+    assert!(shown(cx, window, "algo-group-real") && shown(cx, window, "algo-group-paper"));
+    // It opens on the one that needs attention.
+    assert_eq!(d.chosen, "a9");
+}
+
+// ---- the detail, as the board lays it out (`redesign-desk-algos`) ----------------
+
+fn resting(oid: u64, cloid: &str) -> galata_desk_core::model::OrderRow {
+    use galata_desk_core::model::{OrderRow, Side};
+    OrderRow {
+        account: None,
+        placed_ms: NOW - 120_000,
+        market: "BTC".into(),
+        dex: String::new(),
+        kind: "Limit".into(),
+        side: Side::Buy,
+        remaining: rust_decimal::Decimal::ONE,
+        original: rust_decimal::Decimal::ONE,
+        price: rust_decimal::Decimal::from(1000),
+        reduce_only: false,
+        trigger: None,
+        oid,
+        client_id: Some(cloid.into()),
+        tif: None,
+        amendable: false,
+        asset: None,
+        trigger_px: None,
+        tpsl: None,
+    }
+}
+
+fn with_checks(mut algo: Value, checks: Value) -> Value {
+    algo["status"]["checks"] = checks;
+    algo
+}
+
+fn exec_account(halted: bool) -> galata_desk_core::markets::ExecAccount {
+    serde_json::from_value(json!({
+        "venue": "hyperliquid", "alias": "p1", "kind": "algo", "halted": halted,
+        "guard": {"checked_ms": NOW - 5_000, "last_cancelled": {"at_ms": NOW - 600_000, "orders": 2}}
+    }))
+    .unwrap()
+}
+
+fn real(name: &str) -> Value {
+    algo(
+        name,
+        "hyperliquid",
+        true,
+        false,
+        status("fresh", "yes", "running", json!(false)),
+    )
+}
+
+#[gpui_kit::test]
+fn the_detail_names_what_a_paper_algo_trades(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, vec![]);
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(vec![running("a3")], Some(detail("a3", json!({})))),
+    );
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.tag, "PAPER");
+    assert_eq!(
+        d.trades_line,
+        "Trades paper/p3 \u{b7} s3 \u{b7} run r1 \u{b7} epoch 3"
+    );
+    assert_eq!(d.shapes, ["a3: \u{25CF}"]);
+    assert_eq!(
+        d.health[3], "Account: paper | paper/p3 \u{b7} epoch 3",
+        "a paper account's epoch"
+    );
+}
+
+#[gpui_kit::test]
+fn the_health_strip_finds_a_stuck_cancel_and_a_halted_account(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, vec![]);
+    let a1 = with_checks(
+        real("a1"),
+        json!([
+            {"client_order_id": "a1-r1-1", "cloid": "0xa", "check": "resting", "since_micros": 1},
+            {"client_order_id": "a1-r1-2", "cloid": "0xb", "check": "cancel_unconfirmed",
+             "since_micros": 2},
+            {"client_order_id": "a1-r1-3", "cloid": "0xc", "check": "resting", "since_micros": 3}
+        ]),
+    );
+    let mut of = detail("a1", json!({}));
+    of.orders = Some(vec![
+        resting(1, "0xa"),
+        resting(2, "0xb"),
+        resting(3, "0xc"),
+    ]);
+    of.account = Some(exec_account(true));
+    read(cx, window, &room, snapshot(vec![a1], Some(of)));
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.tag, "REAL");
+    assert_eq!(
+        d.health[0],
+        "Runner: fresh | reported 4 s ago \u{b7} agrees with its record"
+    );
+    assert_eq!(d.health[1], "Market data: reading | last 3 s ago");
+    assert_eq!(
+        d.health[2],
+        "Orders: 3 resting, 1 stuck | A cancel is not confirmed. | wrong"
+    );
+    assert_eq!(
+        d.health[3],
+        "Account: halted | its guard last cancelled 2 orders 10 min ago | wrong"
+    );
+    // The Now tab joins each order to its check; the stuck one is marked.
+    assert_eq!(d.tab, "Now");
+    assert_eq!(
+        d.orders[1],
+        "BTC Buy 1 at 1000 2 min ago: cancel sent, not confirmed (needs attention)"
+    );
+    assert_eq!(d.orders[0], "BTC Buy 1 at 1000 2 min ago: resting");
+}
+
+#[gpui_kit::test]
+fn an_algo_needing_attention_says_why_and_is_marked_with_its_shape(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, vec![]);
+    let mut stale = status("stale", "yes", "running", json!(false));
+    stale["written_at_micros"] = json!(now() - 360 * S);
+    let a2 = algo("a2", "paper", true, false, stale);
+    let paused = algo(
+        "a5",
+        "paper",
+        true,
+        true,
+        status("fresh", "yes", "running", json!(true)),
+    );
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(
+            vec![running("a1"), a2, paused, disabled("a4")],
+            Some(detail("a2", json!({}))),
+        ),
+    );
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.chosen, "a2", "it opens on the algo needing attention");
+    assert_eq!(
+        d.banner,
+        "Its runner has not reported for 6 minutes: its resting orders are not being managed."
+    );
+    assert_eq!(
+        d.shapes,
+        [
+            "a1: \u{25CF}",
+            "a2: \u{25B2}",
+            "a5: \u{25D0}",
+            "a4: \u{25A1}"
+        ]
+    );
+    assert!(d.health[0].ends_with("| wrong"), "{}", d.health[0]);
+}
+
+#[gpui_kit::test]
+fn a_real_algos_account_is_halted_and_never_resumed_from_the_desk(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    let sent = stand_in(
+        cx,
+        window,
+        &room,
+        vec![Ok(Wrote::Halted(
+            serde_json::from_value(json!({"halted": true})).unwrap(),
+        ))],
+    );
+    cx.update_window(window.into(), |_, _, cx| {
+        room.read(cx)
+            .algos_view()
+            .update(cx, |view, _| view.set_environment("development".into()))
+    })
+    .unwrap();
+    let mut of = detail("a1", json!({}));
+    of.account = Some(exec_account(false));
+    read(cx, window, &room, snapshot(vec![real("a1")], Some(of)));
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.controls[2], "Halt account: available");
+    assert!(!d.controls.iter().any(|c| c.starts_with("Reset")));
+    assert_eq!(d.health[3].split(" | ").next(), Some("Account: trading"));
+
+    click(cx, window, "control-halt");
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.dialog, "Halt hyperliquid/p1?");
+    assert_eq!(d.dialog_environment, "development");
+    assert!(shown(cx, window, "confirm-halt"));
+    click(cx, window, "dialog-confirm");
+    assert_eq!(
+        sent.borrow().as_slice(),
+        [Write::Halt {
+            name: "a1".into(),
+            venue: "hyperliquid".into(),
+            alias: "p1".into()
+        }]
+    );
+    let d = drawn(cx, window, &room);
+    assert!(
+        d.health[3].starts_with("Account: halted"),
+        "{}",
+        d.health[3]
+    );
+    assert_eq!(
+        d.controls[2],
+        "Halt account: unavailable (The account is halted. Resuming it is the operator's.)"
+    );
+    assert!(!d.controls.iter().any(|c| c.contains("Resume account")));
+    assert!(
+        d.report.contains("Resuming it is the operator's"),
+        "{}",
+        d.report
+    );
+}
+
+#[gpui_kit::test]
+fn made_and_done_share_one_period_and_unknown_is_never_zero(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, vec![]);
+    let counters = json!({"stops": 2, "stuck_cancels": null});
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(vec![running("a1")], Some(detail("a1", counters))),
+    );
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.made_period, "24 hours");
+    assert_eq!(
+        d.made,
+        [
+            "24 hours: +$12.40 | realised +$12.40, fees $1.50, funding -$0.25",
+            "Fills: 4",
+            "Orders placed: 9",
+            "Orders refused: 1",
+            "Stops: 2",
+            "Stuck cancels: unknown",
+        ]
+    );
+    cx.update_window(window.into(), |_, _, cx| {
+        room.read(cx)
+            .algos_view()
+            .update(cx, |view, cx| view.set_made_period(1, cx))
+    })
+    .unwrap();
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.made_period, "7 days");
+    assert_eq!(
+        d.made[0],
+        "1 week: +$80.10 | realised +$80.10, fees $1.50, funding -$0.25"
+    );
+    assert_eq!(d.made[1], "Fills: 20");
+    assert_eq!(d.made[5], "Stuck cancels: unknown");
+}
+
+#[gpui_kit::test]
+fn the_limits_table_has_used_and_set_by_columns_and_marks_a_holding_near_its_cap(
+    cx: &mut TestAppContext,
+) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, Vec::new());
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(vec![tuned(true, 3)], Some(tuned_detail())),
+    );
+    click(cx, window, "tab-limits");
+    let d = drawn(cx, window, &room);
+    let row = |start: &str| {
+        d.limit_table
+            .iter()
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start} in {:?}", d.limit_table))
+            .clone()
+    };
+    // Gross first: the defaults, then what all positions hold of the cap.
+    assert_eq!(
+        d.limit_table[0],
+        "Gross | $100.00 | $500.00 | $650.00 of $2,000.00 | 33% | the defaults"
+    );
+    // A class with no figures of its own reads the defaults, set by them.
+    assert!(
+        row("crypto").ends_with("| the default"),
+        "{}",
+        row("crypto")
+    );
+    assert!(
+        row("commodities").ends_with("| order: default \u{b7} instrument: own"),
+        "{}",
+        row("commodities")
+    );
+    // 90% of its cap: marked as needing attention; 40% is not.
+    assert_eq!(
+        row("  xyz:SKHX"),
+        "  xyz:SKHX |  | $500.00 | $450.00 | \u{25B2} 90% | the default"
+    );
+    assert_eq!(
+        row("  BTC"),
+        "  BTC |  | $500.00 | $200.00 | 40% | the default"
+    );
+}
+
+#[gpui_kit::test]
+fn the_params_table_says_who_set_each_value_and_when_a_change_applies(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, Vec::new());
+    read(
+        cx,
+        window,
+        &room,
+        snapshot(vec![tuned(true, 3)], Some(tuned_detail())),
+    );
+    click(cx, window, "tab-params");
+    let d = drawn(cx, window, &room);
+    assert_eq!(
+        d.params_columns,
+        [
+            "zeta_budget [commodities]: the default | now; higher needs it disabled",
+            "zeta_budget [crypto]: the default | now; higher needs it disabled",
+            "zeta_budget [equities]: its record | now; higher needs it disabled",
+            "zeta_stops: its record | now; higher needs it disabled",
+            "zeta_floor: the default | now; lower needs it disabled",
+            "zeta_mode: the default | at the next start",
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn an_algo_with_no_checks_reads_no_check_stated_on_each_order(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open(cx);
+    stand_in(cx, window, &room, Vec::new());
+    let mut of = detail("a1", json!({}));
+    of.orders = Some(vec![resting(1, "0xa"), resting(2, "0xb")]);
+    read(cx, window, &room, snapshot(vec![running("a1")], Some(of)));
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.tab, "Now");
+    assert!(
+        d.orders.iter().all(|o| o.ends_with(": no check stated")),
+        "{:?}",
+        d.orders
+    );
+    assert_eq!(
+        d.health[2],
+        "Orders: 2 resting | No check stated: its runner reports none."
+    );
+}
+
+#[gpui_kit::test]
+fn past_trades_carry_their_order_and_a_desk_change_its_login(cx: &mut TestAppContext) {
+    let (window, room, _dir) = open_tall(cx, 4200.);
+    stand_in(cx, window, &room, Vec::new());
+    let mut of = detail("a1", json!({}));
+    of.changes = serde_json::from_value(json!([
+        {"action": "enable", "by": "desk", "at": now() - 60 * S, "login": "owner@example.com"},
+        {"action": "create", "by": "operator", "at": now() - 3600 * S}
+    ]))
+    .unwrap();
+    read(cx, window, &room, snapshot(vec![running("a1")], Some(of)));
+    click(cx, window, "tab-trades");
+    let d = drawn(cx, window, &room);
+    assert_eq!(d.tab, "Past trades");
+    assert_eq!(d.trades[0], "BTC Buy 0.5 @ 1000 order a1-r1-0");
+    assert_eq!(
+        d.trades[1], "BTC Sell 0.5 @ 1001 order a1-r1-1",
+        "newest first"
+    );
+    click(cx, window, "older-trades");
+    assert_eq!(drawn(cx, window, &room).trades.len(), 2 * TRADES_AT_ONCE);
+    click(cx, window, "tab-changes");
+    let d = drawn(cx, window, &room);
+    assert_eq!(
+        d.changes,
+        ["Enabled by desk (owner@example.com)", "Created by operator"]
+    );
 }
