@@ -3,11 +3,10 @@
 //! amending and cancelling those orders (`orders`), and closing positions
 //! and setting their take-profit and stop-loss (`positions`).
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use chrono::{DateTime, Local};
-use galata_desk_core::connect::Address;
-use galata_desk_core::feed::{Feed, Overview, Snapshot};
+use galata_desk_core::feed::{Overview, Snapshot};
 use galata_desk_core::format as f;
 use galata_desk_core::model::{
     self, BalanceRow, Collateral, Equity, Holdings, OrderRow, Period, PositionRow, Scope, Series,
@@ -15,16 +14,16 @@ use galata_desk_core::model::{
 };
 use galata_desk_core::rust_decimal::Decimal;
 use galata_desk_core::rust_decimal::prelude::ToPrimitive;
-use galata_desk_core::venue::{Http, MarginMode, Side};
+use galata_desk_core::venue::{MarginMode, Side};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::chart::LineChart;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, EventEmitter, SharedString, Task, TestSupportExt,
-    Window, deferred, div, px,
+    AnyElement, Context, Entity, EventEmitter, SharedString, Task, TestSupportExt, Window,
+    deferred, div, px,
 };
 
 mod orders;
@@ -37,8 +36,6 @@ pub use ticket::Placer;
 
 #[cfg(test)]
 pub use orders::Staged;
-#[cfg(test)]
-pub use ticket::QuickButton;
 
 use crate::Core;
 use crate::grid::{Cell, Col, Grid, Key, Tone};
@@ -46,8 +43,6 @@ use crate::theme::{MONO, Palette};
 use crate::ui;
 
 pub enum PortfolioEvent {
-    /// The user asked to forget this account.
-    Disconnect,
     /// The user asked for the settings page, from a notice that names it.
     OpenSettings,
 }
@@ -67,10 +62,8 @@ enum Tab {
     Strategies,
 }
 
-/// Where a portfolio's snapshots come from: the venue, for the connected
-/// account, or galata-markets, for an open environment's book.
+/// Where the book's snapshots come from.
 enum Source {
-    Venue(Feed),
     /// Every real account of the open environment (`desk-data-source`).
     Book(galata_desk_core::book::BookFeed),
     /// Nothing is read: a screenshot run's.
@@ -81,7 +74,6 @@ enum Source {
 impl Source {
     fn refresh_now(&self) {
         match self {
-            Source::Venue(feed) => feed.refresh_now(),
             Source::Book(feed) => feed.refresh(),
             Source::Nothing => {}
         }
@@ -89,23 +81,13 @@ impl Source {
 
     fn after_action(&self) {
         match self {
-            Source::Venue(feed) => feed.refresh_after_action(),
             Source::Book(feed) => feed.refresh(),
             Source::Nothing => {}
-        }
-    }
-
-    fn watch_dexes(&self, dexes: std::collections::BTreeSet<String>) {
-        if let Source::Venue(feed) = self {
-            feed.watch_dexes(dexes);
         }
     }
 }
 
 pub struct Portfolio {
-    /// The connected wallet; `None` for the book of an open environment,
-    /// whose accounts are galata-markets' and have no address here.
-    address: Option<Address>,
     snapshot: Snapshot,
     feed: Source,
     _watch: Task<()>,
@@ -120,7 +102,6 @@ pub struct Portfolio {
     orders: Entity<TableState<Grid>>,
     /// Something the user should know that is not about the venue.
     warning: Option<SharedString>,
-    copied: bool,
     /// Amending and cancelling orders.
     actions: orders::Actions,
     /// What is drilled into on the Strategies tab.
@@ -147,25 +128,6 @@ fn table(grid: Grid, window: &mut Window, cx: &mut Context<Portfolio>) -> Entity
 }
 
 impl Portfolio {
-    pub fn new(address: Address, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // The feed's task runs on the I/O runtime.
-        let feed = {
-            let core = Core::get(cx);
-            let _io = core.runtime.enter();
-            Feed::start(Http::at(core.info_url()), address.as_str())
-        };
-        let snapshots = feed.snapshots();
-        let actions = orders::Actions::new(&address, cx);
-        Self::build(
-            Some(address),
-            Source::Venue(feed),
-            snapshots,
-            actions,
-            window,
-            cx,
-        )
-    }
-
     /// **The book of an open environment**, as the account behind its
     /// Markets section: every real account's positions and open orders from
     /// its galata-markets, with no wallet and no venue. It shows; it sends no
@@ -175,7 +137,7 @@ impl Portfolio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut actions = orders::Actions::with(std::rc::Rc::new(orders::ReadOnly), true, cx);
+        let mut actions = orders::Actions::with(std::rc::Rc::new(orders::ReadOnly), cx);
         actions.through = true;
         actions.exec_client = client.clone();
         // The headless tests give the views that read it their figures.
@@ -193,12 +155,11 @@ impl Portfolio {
                 (Source::Nothing, snapshots)
             }
         };
-        Self::build(None, source, snapshots, actions, window, cx)
+        Self::build(source, snapshots, actions, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn build(
-        address: Option<Address>,
         feed: Source,
         snapshots: tokio::sync::watch::Receiver<Snapshot>,
         actions: orders::Actions,
@@ -287,7 +248,6 @@ impl Portfolio {
         });
         #[allow(unused_mut)]
         let mut this = Self {
-            address,
             snapshot: Snapshot::default(),
             feed,
             _watch: watch,
@@ -301,7 +261,6 @@ impl Portfolio {
             balances: table(balances, window, cx),
             orders: table(orders, window, cx),
             warning: None,
-            copied: false,
             actions,
             drill: strategies::Drill::default(),
             real: None,
@@ -382,11 +341,6 @@ impl Portfolio {
         self.orders.read(cx).delegate()
     }
 
-    pub fn warn(&mut self, text: String, cx: &mut Context<Self>) {
-        self.warning = Some(text.into());
-        cx.notify();
-    }
-
     fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         let holdings_changed = snapshot.holdings.data != self.snapshot.holdings.data;
         if holdings_changed && let Some(holdings) = &snapshot.holdings.data {
@@ -462,228 +416,6 @@ impl Portfolio {
         })
     }
 
-    /// The Portfolio section's part of the title bar: how fresh the figures
-    /// are, and a manual refresh.
-    pub fn freshness(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let updated = match self.snapshot.last_refreshed() {
-            Some(at) => format!("Updated {}", clock(at)),
-            None if self.snapshot.failure().is_some() => "Not loaded".into(),
-            None => "Loading\u{2026}".into(),
-        };
-        h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .font_family(MONO)
-                    .text_size(px(12.))
-                    .text_color(if self.snapshot.failure().is_some() {
-                        Palette::amber()
-                    } else {
-                        Palette::faint()
-                    })
-                    .child(updated),
-            )
-            .child(
-                Button::new("refresh")
-                    .ghost()
-                    .small()
-                    .label("Refresh")
-                    .on_click(cx.listener(|this, _, _, _| this.feed.refresh_now())),
-            )
-            .into_any_element()
-    }
-
-    /// The account's part of the title bar, shown in every section: the
-    /// address, copy, and disconnect.
-    pub fn account_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // The book has no address to show or to disconnect.
-        let Some(address) = &self.address else {
-            return div().into_any_element();
-        };
-        let full = address.as_str().to_string();
-        let shown = div()
-            .font_family(MONO)
-            .text_size(px(12.5))
-            .child(f::short_address(&full))
-            .into_any_element();
-        h_flex()
-            .gap_2()
-            .pr_3()
-            .child(div().w(px(1.)).h(px(16.)).bg(Palette::line()))
-            .child(shown)
-            .child(
-                Button::new("copy-address")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(if self.copied {
-                        IconName::Check
-                    } else {
-                        IconName::Copy
-                    }))
-                    .tooltip(if self.copied {
-                        "Copied"
-                    } else {
-                        "Copy address"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
-                        this.copied = true;
-                        cx.notify();
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(1500))
-                                .await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.copied = false;
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    })),
-            )
-            .child(
-                Button::new("disconnect")
-                    .ghost()
-                    .small()
-                    .icon(crate::ui::log_out_icon())
-                    .tooltip("Disconnect")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PortfolioEvent::Disconnect))),
-            )
-            .into_any_element()
-    }
-
-    /// The account in one line, once both the holdings and the history have
-    /// loaded.
-    pub fn account_summary(&self) -> Option<model::AccountSummary> {
-        Some(model::account_summary(
-            self.holdings()?,
-            &self.equity()?,
-            &self.overview()?.history,
-        ))
-    }
-
-    /// The footer every section shows: equity and PNL at a glance.
-    ///
-    /// Placeholders until the figures arrive, never zeros. When the venue has
-    /// stopped answering the last figures stay, and the time they are from
-    /// turns amber.
-    pub fn footer(&self) -> AnyElement {
-        let summary = self.account_summary();
-        let stale = self.snapshot.failure().is_some();
-        let figure = |text: String, tone: gpui_kit::Hsla| {
-            div()
-                .font_family(MONO)
-                .text_color(tone)
-                .child(text)
-                .into_any_element()
-        };
-        let signed = |value: Decimal| figure(f::usd_signed(value), ui::tone_of(sign(value)));
-        let pending = |width: f32| ui::placeholder(px(width), px(12.)).into_any_element();
-        // One labelled figure; every cell after the first has a rule before it.
-        let cell = |first: bool, label: &'static str, values: Vec<AnyElement>| {
-            h_flex()
-                .gap_2()
-                .when(first, |d| d.pr(px(18.)))
-                .when(!first, |d| {
-                    d.px(px(18.)).border_l_1().border_color(Palette::line())
-                })
-                .child(div().text_color(Palette::muted()).child(label))
-                .children(values)
-        };
-
-        let equity = match &summary {
-            Some(s) => vec![
-                div()
-                    .font_family(MONO)
-                    .text_size(px(13.5))
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .child(f::usd(s.equity))
-                    .into_any_element(),
-            ],
-            None => vec![pending(84.)],
-        };
-        let unrealised = match &summary {
-            Some(s) => {
-                let mut values = vec![signed(s.unrealised)];
-                if let Some(share) = s.unrealised_share.filter(|_| s.positions > 0) {
-                    values.push(figure(f::pct_signed(share, 1), Palette::muted()));
-                }
-                values
-            }
-            None => vec![pending(62.)],
-        };
-        let period = |pnl: Option<Decimal>| match (&summary, pnl) {
-            (Some(_), Some(pnl)) => vec![signed(pnl)],
-            // Loaded, and the venue has no history for the period.
-            (Some(_), None) => vec![figure("\u{2014}".into(), Palette::muted())],
-            (None, _) => vec![pending(62.)],
-        };
-
-        let right = match &summary {
-            Some(s) if s.positions == 0 => "No positions".to_string(),
-            Some(s) => {
-                let count = if s.positions == 1 {
-                    "1 position".to_string()
-                } else {
-                    format!("{} positions", s.positions)
-                };
-                match s.margin_share {
-                    Some(share) => format!(
-                        "{count} \u{b7} Margin used {}%",
-                        (share * Decimal::from(100)).round()
-                    ),
-                    None => count,
-                }
-            }
-            None => String::new(),
-        };
-        let time = match (self.snapshot.last_refreshed(), stale) {
-            (Some(at), true) => format!("Figures from {}", clock(at)),
-            (Some(at), false) => clock(at),
-            (None, true) => "Not loaded".into(),
-            (None, false) => "Loading\u{2026}".into(),
-        };
-
-        h_flex()
-            .id("account-footer")
-            .flex_shrink_0()
-            .flex_wrap()
-            .gap_y_1()
-            .min_h(px(34.))
-            .px_4()
-            .py(px(6.))
-            .border_t_1()
-            .border_color(Palette::rule())
-            .bg(Palette::panel())
-            .text_size(px(12.5))
-            .child(cell(true, "Equity", equity))
-            .child(cell(false, "Unrealised PNL", unrealised))
-            .child(cell(
-                false,
-                "PNL 24H",
-                period(summary.as_ref().and_then(|s| s.pnl_day)),
-            ))
-            .child(cell(
-                false,
-                "All-time",
-                period(summary.as_ref().and_then(|s| s.pnl_all_time)),
-            ))
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .gap(px(14.))
-                    .text_color(if stale {
-                        Palette::amber()
-                    } else {
-                        Palette::muted()
-                    })
-                    .child(right)
-                    .child(div().font_family(MONO).text_size(px(12.)).child(time)),
-            )
-            .test_support()
-            .into_any_element()
-    }
-
     /// The account's latest fills, once they have loaded. The Markets chart
     /// marks them.
     pub fn fills(&self) -> Option<&galata_desk_core::market::fills::Fills> {
@@ -706,20 +438,6 @@ impl Portfolio {
     /// draws their levels.
     pub fn orders(&self) -> Option<&[OrderRow]> {
         self.snapshot.orders.data.as_deref()
-    }
-
-    /// The current funding rates, as last refreshed. The Funding section
-    /// draws from them.
-    pub fn rates(
-        &self,
-    ) -> &galata_desk_core::feed::Section<galata_desk_core::funding::FundingRates> {
-        &self.snapshot.rates
-    }
-
-    /// Keep the funding rates of these dexes current too: the ones the
-    /// watched markets are on.
-    pub fn watch_dexes(&self, dexes: std::collections::BTreeSet<String>) {
-        self.feed.watch_dexes(dexes);
     }
 
     /// A section that never loaded: what went wrong, and a way to try again.
@@ -1508,38 +1226,6 @@ impl Portfolio {
     ) {
         self.snapshot.fills.data = Some(fills);
         cx.notify();
-    }
-
-    /// Give the view funding rates, as if the venue had reported them.
-    pub fn set_rates(&mut self, rates: &[(&str, &str)], cx: &mut Context<Self>) {
-        self.snapshot.rates.data = Some(
-            rates
-                .iter()
-                .map(|(coin, rate)| (coin.to_string(), rate.parse().unwrap()))
-                .collect(),
-        );
-        cx.notify();
-    }
-
-    /// The current selections, as short words, for tests that click them.
-    pub fn selections(&self) -> String {
-        format!(
-            "scope={:?} period={:?} series={:?} chart={:?} fees={} tab={}",
-            self.scope,
-            self.period,
-            self.series,
-            self.chart_period,
-            match self.fee_market {
-                FeeMarket::Perps => "perps",
-                FeeMarket::Spot => "spot",
-            },
-            match self.tab {
-                Tab::Balances => "balances",
-                Tab::Positions => "positions",
-                Tab::Orders => "orders",
-                Tab::Strategies => "strategies",
-            },
-        )
     }
 }
 

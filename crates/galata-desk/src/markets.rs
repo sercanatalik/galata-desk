@@ -82,7 +82,7 @@ mod tiles;
 mod workspace;
 
 #[cfg(test)]
-pub use blotter::{BlotterPanel, BlotterTab};
+pub use blotter::BlotterPanel;
 pub use chart::ChartPanel;
 #[cfg(test)]
 pub use chart::period_item;
@@ -682,19 +682,6 @@ impl Markets {
             .into_any_element()
     }
 
-    /// The History and Funding views, for the workspace's blotter.
-    pub fn set_sources(
-        &mut self,
-        history: Entity<crate::history::History>,
-        funding: Entity<crate::funding::Funding>,
-        cx: &mut Context<Self>,
-    ) {
-        self.model.update(cx, |m, _| {
-            m.history = Some(history);
-            m.funding = Some(funding);
-        });
-    }
-
     /// Use this connection to the watcher, or none. The window calls this
     /// whenever its connection changes.
     pub fn set_watcher(
@@ -781,11 +768,6 @@ impl Markets {
 
     fn add(&mut self, market: MarketId, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| m.add(market, cx));
-    }
-
-    /// Follow the shared watchlist as Settings now say.
-    pub fn reconnect_shared(&mut self, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, cx| m.connect_shared(cx));
     }
 
     fn remove(&mut self, market: &MarketId, cx: &mut Context<Self>) {
@@ -3016,22 +2998,10 @@ impl Markets {
         self.tiles.read(cx).hovered_market()
     }
 
-    pub fn picker_is_open(&self) -> bool {
-        self.picker_open
-    }
-
     /// Put the keyboard focus on a market's tile.
     pub fn focus_market(&self, market: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.tiles
             .update(cx, |tiles, cx| tiles.focus_market(market, window, cx));
-    }
-
-    /// Type into the add-market search field.
-    pub fn set_search(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |input, cx| {
-            input.set_value(text.to_string(), window, cx)
-        });
-        cx.notify();
     }
 }
 

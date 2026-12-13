@@ -11,13 +11,12 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use galata_desk_core::market::MarketId;
 use galata_desk_core::trade::rules::{self, Checked, Current, Rule};
 use galata_desk_core::trade::{
-    Answer, Holding, Kept, Level, NewOrder, Outcome, Pricing, Standing, Target, TpslNow,
-    TpslRequest, TpslStep, Trader, Unavailable,
+    Answer, Holding, Kept, Level, NewOrder, Outcome, Pricing, Target, TpslNow, TpslRequest,
+    TpslStep, Unavailable,
 };
 use galata_desk_core::venue::ActiveAsset;
 use gpui_kit::component::Disableable;
@@ -69,140 +68,6 @@ pub trait Trading {
     fn active_asset(&self, coin: String) -> ActiveReply;
     /// The market `coin` (the venue's name) on `dex`, as an action names it.
     fn market(&self, dex: String, coin: String) -> MarketReply;
-}
-
-/// The gate, run on the I/O runtime.
-pub struct Live {
-    trader: Arc<Trader<Http>>,
-    runtime: Arc<tokio::runtime::Runtime>,
-}
-
-impl Live {
-    pub fn new(account: &Address, cx: &App) -> Self {
-        let core = Core::get(cx);
-        let trader = Trader::new(
-            Http::at(core.info_url()),
-            Http::at(core.network.exchange_url()),
-            core.secrets.clone(),
-            Standing {
-                network: core.network,
-                overridden: core.overridden(),
-                mainnet_allowed: core.allow_mainnet_trading,
-                account: account.clone(),
-            },
-        );
-        Self {
-            trader: Arc::new(trader),
-            runtime: core.runtime.clone(),
-        }
-    }
-
-    /// Run on the I/O runtime; this side only waits for the answer.
-    fn run<F>(&self, action: F) -> Reply
-    where
-        F: Future<Output = Result<Answer, Unavailable>> + Send + 'static,
-    {
-        // The task dropped mid-request: nothing is known.
-        self.spawn(action, || {
-            Ok(Answer::Unknown("the request was interrupted".into()))
-        })
-    }
-
-    /// Run on the I/O runtime, with what to say if the task is lost.
-    fn spawn<F, T>(
-        &self,
-        work: F,
-        lost: impl FnOnce() -> T + 'static,
-    ) -> Pin<Box<dyn Future<Output = T>>>
-    where
-        F: Future<Output = T> + Send + 'static,
-        T: Send + 'static,
-    {
-        // In the headless tests the venue is not asked. The answer would come
-        // from the I/O runtime's threads, and a wake-up from one of them is
-        // activity the deterministic test scheduler refuses: so there every
-        // request is answered at once as a lost one.
-        if cfg!(test) {
-            drop(work);
-            return Box::pin(std::future::ready(lost()));
-        }
-        let handle = self.runtime.spawn(work);
-        Box::pin(async move { handle.await.unwrap_or_else(|_| lost()) })
-    }
-}
-
-impl Trading for Live {
-    fn availability(&self) -> Result<(), Unavailable> {
-        self.trader.availability()
-    }
-
-    fn wallet(&self) -> Option<String> {
-        self.trader.wallet().map(|a| a.to_string())
-    }
-
-    fn cancel(&self, orders: Vec<Target>) -> Reply {
-        let trader = self.trader.clone();
-        self.run(async move { trader.cancel(&orders).await })
-    }
-
-    fn amend(&self, order: Target, to: Checked, kept: Kept) -> Reply {
-        let trader = self.trader.clone();
-        self.run(async move { trader.amend(order, &to, &kept).await })
-    }
-
-    fn mid(&self, dex: String, coin: String) -> MidReply {
-        let trader = self.trader.clone();
-        self.spawn(
-            async move { trader.mid(&dex, &coin).await.map_err(|e| e.to_string()) },
-            || Err("the request was interrupted".into()),
-        )
-    }
-
-    fn close(&self, position: Holding, size: Decimal, pricing: Pricing) -> Reply {
-        let trader = self.trader.clone();
-        self.run(async move { trader.close(&position, size, pricing).await })
-    }
-
-    fn close_all(&self, positions: Vec<(Holding, Decimal)>) -> Reply {
-        let trader = self.trader.clone();
-        self.run(async move { trader.close_all(&positions).await })
-    }
-
-    fn place(&self, order: NewOrder) -> Reply {
-        let trader = self.trader.clone();
-        self.run(async move { trader.place(&order).await })
-    }
-
-    fn active_asset(&self, coin: String) -> ActiveReply {
-        let trader = self.trader.clone();
-        self.spawn(
-            async move { trader.active_asset(&coin).await.map_err(|e| e.to_string()) },
-            || Err("the request was interrupted".into()),
-        )
-    }
-
-    fn market(&self, dex: String, coin: String) -> MarketReply {
-        let trader = self.trader.clone();
-        self.spawn(
-            async move { trader.market(&dex, &coin).await.map_err(|e| e.to_string()) },
-            || Err("the request was interrupted".into()),
-        )
-    }
-
-    fn set_tpsl(&self, position: Holding, now: TpslNow, tp: Level, sl: Level) -> TpslReply {
-        let trader = self.trader.clone();
-        self.spawn(
-            async move { trader.set_tpsl(&position, now, tp, sl).await },
-            // Lost mid-way: which requests went out is not known.
-            || {
-                vec![TpslStep {
-                    kind: TpslRequest::Place,
-                    levels: Vec::new(),
-                    answer: Ok(Answer::Unknown("the request was interrupted".into())),
-                }]
-            },
-        )
-    }
 }
 
 /// **The book's accounts, shown and not acted on**: every action is refused
@@ -514,8 +379,6 @@ pub(super) struct Report {
 
 pub struct Actions {
     pub(super) trading: Rc<dyn Trading>,
-    /// A stand-in was put in place: keep it when settings change.
-    staged: bool,
     pub(super) availability: Result<(), Unavailable>,
     pub(super) wallet: Option<String>,
     pub(super) dialog: Option<Dialog>,
@@ -578,18 +441,12 @@ pub struct Actions {
 }
 
 impl Actions {
-    pub fn new(account: &Address, cx: &mut Context<Portfolio>) -> Self {
-        Self::with(Rc::new(Live::new(account, cx)), false, cx)
-    }
-
-    /// The same, acting through `trading`, kept when settings change where
-    /// `kept`.
-    pub fn with(trading: Rc<dyn Trading>, kept: bool, cx: &mut Context<Portfolio>) -> Self {
+    /// Actions acting through `trading`.
+    pub fn with(trading: Rc<dyn Trading>, cx: &mut Context<Portfolio>) -> Self {
         let availability = trading.availability();
         let wallet = availability.is_ok().then(|| trading.wallet()).flatten();
         Self {
             trading,
-            staged: kept,
             availability,
             wallet,
             dialog: None,
@@ -731,18 +588,6 @@ pub(super) fn explain(unavailable: &Unavailable, acting: Acting) -> (String, Str
 }
 
 impl Portfolio {
-    /// Look again at whether orders can be acted on: after a key is saved or
-    /// removed, or the mainnet switch is flipped.
-    pub fn reconsider_trading(&mut self, cx: &mut Context<Self>) {
-        // Only a wallet's portfolio acts through the gate.
-        if !self.actions.staged
-            && let Some(address) = &self.address
-        {
-            self.actions.trading = Rc::new(Live::new(address, cx));
-        }
-        self.reread_availability(cx);
-    }
-
     pub(super) fn reread_availability(&mut self, cx: &mut Context<Self>) {
         let a = &mut self.actions;
         a.availability = a.trading.availability();
@@ -1531,7 +1376,6 @@ impl Portfolio {
     #[cfg(any(test, feature = "shot"))]
     pub fn use_trading(&mut self, trading: Rc<dyn Trading>) {
         self.actions.trading = trading;
-        self.actions.staged = true;
         self.actions.availability = self.actions.trading.availability();
         self.actions.wallet = self.actions.trading.wallet();
     }
@@ -1809,16 +1653,6 @@ impl Portfolio {
         })
     }
 
-    /// The open Cancel all confirmation's title.
-    pub fn cancel_all_heading(&self) -> Option<String> {
-        match &self.actions.dialog {
-            Some(Dialog::CancelAll(orders, market)) => {
-                Some(cancel_all_title(orders.len(), market.as_deref()))
-            }
-            _ => None,
-        }
-    }
-
     /// Which dialog is open over the screen: `cancel`, `cancel-all`,
     /// `amend`, a position dialog, or `ticket`.
     pub fn open_dialog(&self) -> Option<&'static str> {
@@ -1832,87 +1666,6 @@ impl Portfolio {
             }),
             None if self.actions.ticket.is_some() && !self.actions.ticket_docked => Some("ticket"),
             None => None,
-        }
-    }
-
-    /// The order ids an action is in progress for.
-    pub fn orders_pending(&self) -> Vec<u64> {
-        self.actions
-            .pending
-            .as_ref()
-            .map(|p| p.oids.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn orders_refreshes(&self) -> usize {
-        self.actions.refreshes
-    }
-
-    /// Each listed order's buttons, as `(oid, name, disabled, busy)`.
-    pub fn order_controls(&self) -> Vec<(u64, String, bool, bool)> {
-        self.snapshot
-            .orders
-            .data
-            .iter()
-            .flatten()
-            .flat_map(|o| {
-                self.order_buttons(o)
-                    .row_buttons()
-                    .iter()
-                    .map(|b| (b.key, b.name.to_string(), b.disabled, b.busy))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
-    /// Whether Cancel all can be pressed.
-    pub fn can_cancel_all(&self) -> bool {
-        self.can_act() && !self.cancellable().is_empty()
-    }
-
-    /// Press a row's button, as a click on it does.
-    pub fn press_order(&mut self, id: &str, oid: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.press(id, oid, window, cx);
-    }
-
-    pub fn press_cancel_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_cancel_all(window, cx);
-    }
-
-    /// Type into the amend form.
-    pub fn type_amend(
-        &mut self,
-        price: &str,
-        size: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(Dialog::Amend {
-            price: p, size: s, ..
-        }) = &self.actions.dialog
-        {
-            p.update(cx, |input, cx| {
-                input.set_value(price.to_string(), window, cx)
-            });
-            s.update(cx, |input, cx| {
-                input.set_value(size.to_string(), window, cx)
-            });
-        }
-        cx.notify();
-    }
-
-    /// What the amend form says about its values, and whether it can be sent.
-    pub fn amend_state(&self, cx: &App) -> Option<(String, bool)> {
-        match &self.actions.dialog {
-            Some(Dialog::Amend {
-                order, price, size, ..
-            }) => Some(
-                match Self::amend_check(order, &price.read(cx).value(), &size.read(cx).value()) {
-                    Ok(to) => (format!("{} at {}", to.size_text, to.price_text), true),
-                    Err(rule) => (rule.to_string(), false),
-                },
-            ),
-            _ => None,
         }
     }
 }

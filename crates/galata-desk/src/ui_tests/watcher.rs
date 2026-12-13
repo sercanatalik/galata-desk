@@ -1,11 +1,9 @@
-//! The watcher: its connection in settings, the Watcher section, and call
-//! levels in Markets. The window's link to the watcher takes snapshots from
+//! The open environment's watcher: the accounts it watches in settings, the
+//! Watcher section, and call levels in Markets. The window's link to the watcher takes snapshots from
 //! the test and records saves, so nothing here reaches a watcher.
 
-use std::sync::Arc;
-
 use galata_desk_core::rust_decimal::Decimal;
-use galata_desk_core::secrets::{SecretError, Secrets, WATCHER_TOKEN_NAME};
+
 use galata_desk_core::store::Store;
 use galata_desk_core::watcher::{
     Accounts, ConfigState, Direction, Health, ListedAccount, WatchedAccount, WatcherConfig,
@@ -14,8 +12,6 @@ use galata_desk_core::watcher::{
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root};
 
-use super::open_sized;
-use crate::Core;
 use crate::desk::Desk;
 use crate::settings::Settings;
 use crate::watcher_link::WatcherLink;
@@ -23,15 +19,27 @@ use crate::watcher_link::WatcherLink;
 /// A window tall enough to show all of Settings, the Watcher panel
 /// included, without scrolling.
 pub fn open_tall(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
-    open_sized(
+    open_tall_watching(cx, &[])
+}
+
+/// The same, with `coins` saved as the watchlist before the environment
+/// opens: its Markets reads the list then.
+pub fn open_tall_watching(
+    cx: &mut TestAppContext,
+    coins: &[&str],
+) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    if !coins.is_empty() {
+        Store::at(dir.path())
+            .save_watchlist(&super::watchlist(coins))
+            .unwrap();
+    }
+    super::open_prepared(
         cx,
-        true,
+        dir,
         gpui_kit::size(gpui_kit::px(1320.), gpui_kit::px(2000.)),
     )
 }
-
-pub const URL: &str = "http://127.0.0.1:8790";
-pub const TOKEN: &str = "watcher-token-SECRET-42";
 
 /// The configuration recorded from the real watcher: one fired and one
 /// armed level, stop alerts off, watching `hyperliquid acct`.
@@ -79,25 +87,8 @@ pub fn open_settings_page(
     .unwrap()
 }
 
-/// Type an address and token in the Watcher panel and press Save.
-pub fn save_connection(
-    cx: &mut TestAppContext,
-    window: WindowHandle<Root>,
-    settings: &Entity<Settings>,
-    url: &str,
-    token: &str,
-) {
-    cx.update_window(window.into(), |_, window, cx| {
-        settings.update(cx, |view, cx| view.set_watcher_text(url, token, window, cx));
-        window.render_frame(cx);
-        window.click("save-watcher", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-}
-
-/// Open the app with the account connected and a watcher saved, and give the
-/// link `snapshot`. Returns the window, the desk and the link.
+/// Open the development environment and give its watcher link `snapshot`.
+/// Returns the window, the desk and the link.
 pub fn open_with_watcher(
     cx: &mut TestAppContext,
     snapshot: WatcherSnapshot,
@@ -107,13 +98,28 @@ pub fn open_with_watcher(
     Entity<WatcherLink>,
     tempfile::TempDir,
 ) {
-    let (window, desk, dir) = open_tall(cx);
-    let settings = open_settings_page(cx, window, &desk);
-    save_connection(cx, window, &settings, URL, TOKEN);
-    let link = cx.update(|cx| desk.read(cx).watcher_link().expect("a link once saved"));
-    cx.update_window(window.into(), |_, window, cx| {
+    open_with_watcher_watching(cx, snapshot, &[])
+}
+
+/// The same, watching `coins`.
+pub fn open_with_watcher_watching(
+    cx: &mut TestAppContext,
+    snapshot: WatcherSnapshot,
+    coins: &[&str],
+) -> (
+    WindowHandle<Root>,
+    Entity<Desk>,
+    Entity<WatcherLink>,
+    tempfile::TempDir,
+) {
+    let (window, desk, dir) = open_tall_watching(cx, coins);
+    let link = cx.update(|cx| {
+        desk.read(cx)
+            .watcher_link()
+            .expect("the environment's watcher")
+    });
+    cx.update_window(window.into(), |_, _, cx| {
         link.update(cx, |link, cx| link.set_snapshot(snapshot, cx));
-        window.click("settings-done", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -122,263 +128,6 @@ pub fn open_with_watcher(
 
 fn now() -> u64 {
     crate::watcher_link::now_ms()
-}
-
-#[gpui_kit::test]
-fn with_nothing_saved_there_is_no_watcher_connection(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = open_tall(cx);
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        assert!(desk.read(cx).watcher_link().is_none());
-        assert!(Core::get(cx).watcher_url.is_none());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn saving_a_connection_keeps_the_token_only_in_the_keychain_and_connects(cx: &mut TestAppContext) {
-    let (window, desk, dir) = open_tall(cx);
-    let settings = open_settings_page(cx, window, &desk);
-    save_connection(cx, window, &settings, "  http://127.0.0.1:8790/ ", TOKEN);
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        let view = settings.read(cx);
-        assert_eq!(
-            view.watcher_token_text(cx),
-            "",
-            "the token field is emptied"
-        );
-        assert_eq!(
-            view.watcher_message(),
-            Some(("Saved. The token is in the keychain.".into(), false))
-        );
-        assert_eq!(
-            Core::get(cx)
-                .secrets
-                .get(WATCHER_TOKEN_NAME)
-                .unwrap()
-                .as_deref(),
-            Some(TOKEN)
-        );
-        assert_eq!(
-            Core::get(cx)
-                .watcher_url
-                .as_ref()
-                .map(|u| u.to_string())
-                .as_deref(),
-            Some(URL)
-        );
-        assert!(desk.read(cx).watcher_link().is_some());
-        // The saved state shows the address, never the token.
-        assert!(window.try_find("save-watcher").is_none());
-        assert!(window.try_find("remove-watcher").is_some());
-        assert!(window.find_all_by_label(TOKEN).is_empty());
-    })
-    .unwrap();
-    // The address is remembered, and no file holds the token.
-    assert_eq!(
-        Store::at(dir.path())
-            .settings()
-            .watcher_url
-            .map(|u| u.to_string())
-            .as_deref(),
-        Some(URL)
-    );
-    for entry in std::fs::read_dir(dir.path()).unwrap() {
-        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
-        assert!(!text.contains(TOKEN), "a file holds the token");
-    }
-}
-
-#[gpui_kit::test]
-fn a_public_plain_http_address_is_refused_and_nothing_saved(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = open_tall(cx);
-    let settings = open_settings_page(cx, window, &desk);
-    save_connection(cx, window, &settings, "http://203.0.113.5:8790", TOKEN);
-    cx.update_window(window.into(), |_, _, cx| {
-        let (text, problem) = settings.read(cx).watcher_message().unwrap();
-        assert!(problem && text.contains("unencrypted"), "{text}");
-        assert!(Core::get(cx).watcher_url.is_none());
-        assert_eq!(Core::get(cx).secrets.get(WATCHER_TOKEN_NAME).unwrap(), None);
-        assert!(desk.read(cx).watcher_link().is_none());
-    })
-    .unwrap();
-
-    save_connection(cx, window, &settings, "watcher:8790", TOKEN);
-    cx.update_window(window.into(), |_, _, cx| {
-        let (text, _) = settings.read(cx).watcher_message().unwrap();
-        assert!(text.contains("http:// or https://"), "{text}");
-    })
-    .unwrap();
-
-    save_connection(cx, window, &settings, URL, "  ");
-    cx.update_window(window.into(), |_, _, cx| {
-        let (text, problem) = settings.read(cx).watcher_message().unwrap();
-        assert!(problem && text.contains("API token"), "{text}");
-        assert!(Core::get(cx).watcher_url.is_none());
-    })
-    .unwrap();
-}
-
-/// A keychain that refuses everything.
-struct Refusing;
-
-impl Secrets for Refusing {
-    fn get(&self, _: &str) -> Result<Option<String>, SecretError> {
-        Ok(None)
-    }
-    fn set(&self, _: &str, _: &str) -> Result<(), SecretError> {
-        Err(SecretError("locked".into()))
-    }
-    fn delete(&self, _: &str) -> Result<(), SecretError> {
-        Err(SecretError("locked".into()))
-    }
-}
-
-#[gpui_kit::test]
-fn a_keychain_refusal_saves_nothing_and_says_why(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = open_tall(cx);
-    cx.update(|cx| cx.global_mut::<Core>().secrets = Arc::new(Refusing));
-    let settings = open_settings_page(cx, window, &desk);
-    save_connection(cx, window, &settings, URL, TOKEN);
-    cx.update_window(window.into(), |_, _, cx| {
-        let (text, problem) = settings.read(cx).watcher_message().unwrap();
-        assert!(problem && text.contains("keychain refused"), "{text}");
-        assert!(!text.contains(TOKEN));
-        assert!(Core::get(cx).watcher_url.is_none());
-        assert!(desk.read(cx).watcher_link().is_none());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn removing_the_connection_deletes_the_token_and_disconnects(cx: &mut TestAppContext) {
-    let (window, desk, dir) = open_tall(cx);
-    let settings = open_settings_page(cx, window, &desk);
-    save_connection(cx, window, &settings, URL, TOKEN);
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click("remove-watcher", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(Core::get(cx).secrets.get(WATCHER_TOKEN_NAME).unwrap(), None);
-        assert!(Core::get(cx).watcher_url.is_none());
-        assert!(desk.read(cx).watcher_link().is_none());
-        assert!(window.try_find("save-watcher").is_some());
-    })
-    .unwrap();
-    assert_eq!(Store::at(dir.path()).settings().watcher_url, None);
-}
-
-#[gpui_kit::test]
-fn disconnecting_the_account_keeps_the_watcher_connection(cx: &mut TestAppContext) {
-    let (window, desk, link, _dir) =
-        open_with_watcher(cx, answered(ConfigState::Read(recorded_config()), now()));
-    drop(link);
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click("disconnect", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(window.into(), |_, _, cx| {
-        assert!(desk.read(cx).portfolio_view().is_none());
-        // No account, so no connection is held, but the saved one stays.
-        assert!(desk.read(cx).watcher_link().is_none());
-        assert_eq!(
-            Core::get(cx)
-                .secrets
-                .get(WATCHER_TOKEN_NAME)
-                .unwrap()
-                .as_deref(),
-            Some(TOKEN)
-        );
-        assert!(Core::get(cx).watcher_url.is_some());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn test_connection_reports_each_outcome(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = open_tall(cx);
-    let settings = open_settings_page(cx, window, &desk);
-    cx.update_window(window.into(), |_, window, cx| {
-        settings.update(cx, |view, cx| view.set_watcher_text(URL, TOKEN, window, cx));
-        window.render_frame(cx);
-        window.click("test-watcher", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let health = |last_ok| Health {
-        last_ok_ms: last_ok,
-        last_error: None,
-        last_error_ms: None,
-        config_version: Some(1),
-    };
-    let now = now();
-    let every = WatcherConfig {
-        accounts: None,
-        ..recorded_config()
-    };
-    let cases: Vec<(crate::watcher_link::TestAnswer, &str, bool)> = vec![
-        (
-            Ok((health(Some(now - 40_000)), Ok(recorded_config()), None)),
-            "Connected. Watching hyperliquid acct on mainnet, configuration version 1, last checked 40 s ago.",
-            false,
-        ),
-        (
-            Ok((
-                health(Some(now - 40_000)),
-                Ok(every.clone()),
-                Some(listing()),
-            )),
-            "Connected. Watching every account (derive-xyz purse_s3, hyperliquid acct) on mainnet, configuration version 1, last checked 40 s ago.",
-            false,
-        ),
-        (
-            Ok((health(Some(now - 40_000)), Ok(every), None)),
-            "Connected. Watching every account galata-markets serves it on mainnet, configuration version 1, last checked 40 s ago.",
-            false,
-        ),
-        (
-            Err(WatcherError::TokenRefused),
-            "The watcher refused the token.",
-            true,
-        ),
-        (
-            Ok((health(None), Err(WatcherError::NoConfig), None)),
-            "Connected, but the watcher has no configuration yet. Write its first one, with its Telegram chat, as galata-watcher's README shows.",
-            false,
-        ),
-        (
-            Err(WatcherError::Unreachable),
-            "Nothing answered at http://127.0.0.1:8790. Is the watcher running?",
-            true,
-        ),
-    ];
-    for (answer, text, problem) in cases {
-        cx.update_window(window.into(), |_, _, cx| {
-            assert!(settings.read(cx).is_testing());
-            settings.update(cx, |view, cx| view.answer_test(answer, cx));
-            assert_eq!(
-                settings.read(cx).watcher_message(),
-                Some((text.to_string(), problem))
-            );
-            assert!(!settings.read(cx).is_testing());
-            // Testing changes nothing.
-            assert!(Core::get(cx).watcher_url.is_none());
-        })
-        .unwrap();
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-            window.click("test-watcher", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
 }
 
 /// What the watcher lists: two accounts galata-markets serves it.
@@ -410,8 +159,11 @@ fn open_with_accounts(
 ) {
     let (window, desk, dir) = open_tall(cx);
     let settings = open_settings_page(cx, window, &desk);
-    save_connection(cx, window, &settings, URL, TOKEN);
-    let link = cx.update(|cx| desk.read(cx).watcher_link().expect("a link once saved"));
+    let link = cx.update(|cx| {
+        desk.read(cx)
+            .watcher_link()
+            .expect("the environment's watcher")
+    });
     cx.update_window(window.into(), |_, window, cx| {
         link.update(cx, |link, cx| {
             link.accounts_answer = Some(answer);
@@ -590,7 +342,7 @@ pub fn go_to_watcher(
     cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(desk.read(cx).section(), Some(crate::desk::Section::Watcher));
+        assert_eq!(desk.read(cx).room(), Some(crate::desk::Room::Watcher));
         desk.read(cx).watcher_section().unwrap()
     })
     .unwrap()
@@ -615,40 +367,6 @@ fn configured(
     tempfile::TempDir,
 ) {
     open_with_watcher(cx, answered(ConfigState::Read(recorded_config()), now()))
-}
-
-#[gpui_kit::test]
-fn the_switch_offers_watcher_after_history_only_while_connected(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = open_tall(cx);
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.within("sections").try_find(5usize).is_none());
-        desk.update(cx, |d, cx| {
-            d.show(crate::desk::Section::Watcher, window, cx)
-        });
-        assert_eq!(
-            desk.read(cx).section(),
-            Some(crate::desk::Section::Portfolio)
-        );
-    })
-    .unwrap();
-
-    let (window, desk, _link, _dir) = configured(cx);
-    go_to_watcher(cx, window, &desk);
-    // Removing the connection leaves the section, and the switch loses it.
-    let settings = open_settings_page(cx, window, &desk);
-    drop(settings);
-    click(cx, window, "remove-watcher");
-    click(cx, window, "settings-done");
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(
-            desk.read(cx).section(),
-            Some(crate::desk::Section::Portfolio)
-        );
-        assert!(window.within("sections").try_find(5usize).is_none());
-    })
-    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -944,20 +662,11 @@ fn an_older_watcher_gets_no_market_update_switch_and_no_watchlist(cx: &mut TestA
 fn the_desks_watchlist_is_never_written_to_the_watcher(cx: &mut TestAppContext) {
     // `dynamic-watchlist-on-bus`: the watcher reads the shared watchlist from
     // galata-markets, so the desk copies nothing into its configuration.
-    let (window, desk, link, dir) = open_with_watcher(
+    let (window, desk, link, _dir) = open_with_watcher_watching(
         cx,
         answered(ConfigState::Read(with_market_update(&[])), now()),
+        &["BTC", "xyz:NVDA", "ETH"],
     );
-    Store::at(dir.path())
-        .save_watchlist(&super::watchlist(&["BTC", "xyz:NVDA", "ETH"]))
-        .unwrap();
-    cx.update(|cx| {
-        link.update(cx, |l, cx| {
-            let again = l.snapshot().clone();
-            l.set_snapshot(again, cx);
-        })
-    });
-    cx.run_until_parked();
     super::go_to_markets(window, &desk, cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -1271,10 +980,8 @@ fn markets_with_chart(
     Entity<crate::markets::Markets>,
     tempfile::TempDir,
 ) {
-    let (window, desk, link, dir) = open_with_watcher(cx, answered(config, now()));
-    Store::at(dir.path())
-        .save_watchlist(&super::watchlist(&["BTC", "ETH"]))
-        .unwrap();
+    let (window, desk, link, dir) =
+        open_with_watcher_watching(cx, answered(config, now()), &["BTC", "ETH"]);
     let markets = super::go_to_markets(window, &desk, cx);
     cx.update_window(window.into(), |_, window, cx| {
         markets.update(cx, |view, cx| {
@@ -1493,10 +1200,7 @@ fn click_menu_item(cx: &mut TestAppContext, window: WindowHandle<Root>, ix: usiz
 #[gpui_kit::test]
 fn a_tile_offers_no_alert_when_the_watcher_cannot_take_one(cx: &mut TestAppContext) {
     // No watcher at all.
-    let (window, desk, dir) = open_tall(cx);
-    Store::at(dir.path())
-        .save_watchlist(&super::watchlist(&["BTC", "ETH"]))
-        .unwrap();
+    let (window, desk, _dir) = open_tall_watching(cx, &["BTC", "ETH"]);
     let markets = super::go_to_markets(window, &desk, cx);
     cx.update_window(window.into(), |_, window, cx| {
         markets.update(cx, |view, cx| {
@@ -1546,11 +1250,11 @@ fn a_tiles_alert_form_closes_by_cancel_close_escape_or_a_click_outside(cx: &mut 
     let coins = [
         "BTC", "ETH", "SOL", "HYPE", "DOGE", "XRP", "AVAX", "LINK", "SUI", "TON", "ADA", "DOT",
     ];
-    let (window, desk, link, dir) =
-        open_with_watcher(cx, answered(ConfigState::Read(chart_config()), now()));
-    Store::at(dir.path())
-        .save_watchlist(&super::watchlist(&coins))
-        .unwrap();
+    let (window, desk, link, _dir) = open_with_watcher_watching(
+        cx,
+        answered(ConfigState::Read(chart_config()), now()),
+        &coins,
+    );
     let markets = super::go_to_markets(window, &desk, cx);
     cx.update_window(window.into(), |_, window, cx| {
         markets.update(cx, |view, cx| {
@@ -1599,11 +1303,11 @@ fn a_tiles_alert_form_opens_above_the_tile_when_there_is_no_room_below(cx: &mut 
     let coins = [
         "BTC", "ETH", "SOL", "HYPE", "DOGE", "XRP", "AVAX", "LINK", "SUI", "TON", "ADA", "DOT",
     ];
-    let (window, desk, _link, dir) =
-        open_with_watcher(cx, answered(ConfigState::Read(chart_config()), now()));
-    Store::at(dir.path())
-        .save_watchlist(&super::watchlist(&coins))
-        .unwrap();
+    let (window, desk, _link, _dir) = open_with_watcher_watching(
+        cx,
+        answered(ConfigState::Read(chart_config()), now()),
+        &coins,
+    );
     let markets = super::go_to_markets(window, &desk, cx);
     cx.update_window(window.into(), |_, window, cx| {
         markets.update(cx, |view, cx| {
@@ -1681,21 +1385,6 @@ fn the_bell_counts_the_markets_armed_levels(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn without_a_usable_watcher_the_bell_says_why_and_cannot_be_pressed(cx: &mut TestAppContext) {
-    // No watcher at all.
-    let (window, desk, _dir) = super::open_with(cx, Some(&["BTC"]));
-    super::go_to_markets(window, &desk, cx);
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        let bell = window.find_by_label("Alerts for BTC: needs a watcher connection");
-        assert_eq!(bell.disabled(), Some(true));
-    })
-    .unwrap();
-    click_and_settle(cx, window, "position-alerts");
-    cx.update_window(window.into(), |_, window, _| {
-        assert!(window.try_find("alerts-menu").is_none());
-    })
-    .unwrap();
-
     // Watching another network.
     let mut other = chart_config();
     other.network = galata_desk_core::network::Network::Testnet;

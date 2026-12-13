@@ -559,7 +559,7 @@ fn arrive(
 
 #[gpui_kit::test]
 fn a_clip_that_arrives_while_portfolio_is_shown_plays(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = super::environment::open(cx, true);
+    let (window, desk, _dir) = super::environment::open(cx);
     super::environment::list(cx, &desk);
     click(cx, window, "environment-0");
     cx.update(|cx| assert_eq!(desk.read(cx).room(), Some(crate::desk::Room::Portfolio)));
@@ -572,7 +572,7 @@ fn a_clip_that_arrives_while_portfolio_is_shown_plays(cx: &mut TestAppContext) {
 fn a_switch_stops_the_clip_drops_the_queue_and_the_next_heard_is_the_other_environments(
     cx: &mut TestAppContext,
 ) {
-    let (window, desk, dir) = super::environment::open(cx, true);
+    let (window, desk, dir) = super::environment::open(cx);
     super::environment::list(cx, &desk);
     // Production: one clip playing and two queued.
     click(cx, window, "environment-1");

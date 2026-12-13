@@ -339,12 +339,6 @@ impl Portfolio {
         self.drill.own_error.clone()
     }
 
-    /// What is drilled into.
-    #[cfg(test)]
-    pub fn drill(&self) -> &Drill {
-        &self.drill
-    }
-
     /// The strategies the ticket offers: those this desk has just used, then
     /// every one the account has, most recent first (`strategy-desk-view`).
     /// For a real account, its linked account's.
@@ -367,25 +361,6 @@ impl Portfolio {
             }
         }
         offered
-    }
-
-    /// **Show a real account's strategies** (`strategy-account-link`): the
-    /// wallet's link, the other real accounts, and galata-markets.
-    pub fn set_real(&mut self, real: Real, cx: &mut Context<Self>) {
-        self.real = Some(real);
-        self.drill.own = None;
-        self.drill.own_error = None;
-        self.poll_strategies(cx);
-        cx.notify();
-    }
-
-    /// The real accounts galata-markets serves the desk, for the tab's
-    /// picker.
-    pub fn set_real_accounts(&mut self, others: Vec<RealAccount>, cx: &mut Context<Self>) {
-        if let Some(real) = &mut self.real {
-            real.others = others;
-            cx.notify();
-        }
     }
 
     /// Read the totals here, now and every few seconds while the tab is
@@ -728,12 +703,6 @@ impl Portfolio {
             }
             None => String::new(),
         }
-    }
-
-    /// What the confirmation says now.
-    #[cfg(test)]
-    pub fn edit_says(&self, cx: &gpui_kit::App) -> String {
-        self.confirmation(&self.edit_text(cx))
     }
 
     /// Send the change being confirmed, if its strategy is one galata-markets

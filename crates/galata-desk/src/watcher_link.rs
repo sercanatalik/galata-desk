@@ -17,7 +17,7 @@ use galata_desk_core::rust_decimal::Decimal;
 #[cfg(not(test))]
 use galata_desk_core::watcher::WatcherFeed;
 use galata_desk_core::watcher::{
-    Accounts, Client, Direction, Level, WatcherConfig, WatcherError, WatcherSnapshot, WatcherUrl,
+    Accounts, Client, Direction, Level, WatcherConfig, WatcherError, WatcherSnapshot,
 };
 use gpui_kit::{App, AppContext, Context, Entity, Task};
 
@@ -275,53 +275,6 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
-}
-
-/// What "Test connection" got: the watcher's health, its configuration, and
-/// when it watches every account, the accounts it lists.
-pub type TestAnswer = Result<
-    (
-        galata_desk_core::watcher::Health,
-        Result<WatcherConfig, WatcherError>,
-        Option<Accounts>,
-    ),
-    WatcherError,
->;
-
-/// What "Test connection" says about the answers it got: the watched
-/// accounts by venue and alias, never an address.
-pub fn describe_test(url: &WatcherUrl, answer: TestAnswer, now_ms: u64) -> (String, bool) {
-    match answer {
-        Err(WatcherError::Unreachable) => (format!("Nothing answered at {url}. Is the watcher running?"), true),
-        Err(e) => (e.to_string(), true),
-        Ok((_, Err(WatcherError::NoConfig), _)) => (
-            "Connected, but the watcher has no configuration yet. Write its first one, with its Telegram chat, as galata-watcher's README shows.".into(),
-            false,
-        ),
-        Ok((_, Err(e), _)) => (e.to_string(), true),
-        Ok((health, Ok(config), listed)) => {
-            let checked = health
-                .last_ok_ms
-                .map(|t| format!("last checked {}", ago(now_ms, t)))
-                .unwrap_or_else(|| "it has not checked yet".into());
-            let watching = match (&config.accounts, listed) {
-                (Some(_), _) => config.watched(),
-                (None, Some(listed)) if !listed.accounts.is_empty() => format!(
-                    "every account ({})",
-                    listed.accounts.iter().map(|a| a.account().to_string()).collect::<Vec<_>>().join(", ")
-                ),
-                (None, _) => "every account galata-markets serves it".into(),
-            };
-            (
-                format!(
-                    "Connected. Watching {watching} on {}, configuration version {}, {checked}.",
-                    config.network.label().to_lowercase(),
-                    config.version,
-                ),
-                false,
-            )
-        }
-    }
 }
 
 #[cfg(test)]

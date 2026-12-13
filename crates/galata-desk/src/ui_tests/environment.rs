@@ -10,7 +10,7 @@ use galata_desk_core::tailscale::{Device, Tailnet, Tailscale};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, WindowHandle, base::Root, px, size};
 
-use crate::desk::{Desk, Room, Section};
+use crate::desk::{Desk, Room};
 
 pub(super) fn running() -> Tailscale {
     let device = |short: &str| Device {
@@ -44,38 +44,33 @@ pub(super) fn both() -> Vec<Found> {
     ]
 }
 
-/// The app as it opens, with a wallet account remembered or not.
+/// The app as it opens: on the choosing screen.
 pub(super) fn open(
     cx: &mut TestAppContext,
-    remembered: bool,
 ) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let (window, desk) = super::open_at_as(
+    let (window, desk) = super::open_at(
         cx,
         dir.path(),
-        remembered,
         size(
             px(crate::DEFAULT_WINDOW_WIDTH),
             px(crate::DEFAULT_WINDOW_HEIGHT),
         ),
-        true,
     );
     (window, desk, dir)
 }
 
-/// The app with the development environment open and no wallet remembered,
-/// on its Portfolio; in a window this tall.
+/// The app with the development environment open, on its Portfolio; in a
+/// window this tall.
 pub(super) fn open_in_development(
     cx: &mut TestAppContext,
     height: f32,
 ) -> (WindowHandle<Root>, Entity<Desk>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let (window, desk) = super::open_at_as(
+    let (window, desk) = super::open_at(
         cx,
         dir.path(),
-        false,
         size(px(crate::DEFAULT_WINDOW_WIDTH), px(height)),
-        true,
     );
     list(cx, &desk);
     click(cx, window, "environment-0");
@@ -108,7 +103,7 @@ fn says(cx: &mut TestAppContext, desk: &Entity<Desk>) -> Option<String> {
 fn no_section_shows_until_an_environment_is_chosen_and_the_choice_is_remembered(
     cx: &mut TestAppContext,
 ) {
-    let (window, desk, dir) = open(cx, true);
+    let (window, desk, dir) = open(cx);
     list(cx, &desk);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -116,7 +111,7 @@ fn no_section_shows_until_an_environment_is_chosen_and_the_choice_is_remembered(
         // No section, no account and no marker: nothing is open.
         assert!(window.try_find("sections").is_none());
         assert!(window.try_find("environment-marker").is_none());
-        assert!(desk.read(cx).portfolio_view().is_none());
+        assert!(desk.read(cx).markets_view().is_none());
         assert!(desk.read(cx).environment().is_none());
     })
     .unwrap();
@@ -129,7 +124,7 @@ fn no_section_shows_until_an_environment_is_chosen_and_the_choice_is_remembered(
         window.render_frame(cx);
         assert!(window.try_find("choosing").is_none());
         assert!(window.try_find("environment-marker").is_some());
-        assert!(desk.read(cx).portfolio_view().is_some());
+        assert!(desk.read(cx).markets_view().is_some());
     })
     .unwrap();
     assert_eq!(
@@ -140,28 +135,19 @@ fn no_section_shows_until_an_environment_is_chosen_and_the_choice_is_remembered(
 
 #[gpui_kit::test]
 fn the_environment_is_named_on_every_section_and_real_accounts_are_marked(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = open(cx, true);
+    let (window, desk, _dir) = open(cx);
     list(cx, &desk);
     click(cx, window, "environment-1");
     assert_eq!(
         says(cx, &desk).as_deref(),
         Some("production, trades real accounts")
     );
-    for section in [
-        Section::Portfolio,
-        Section::Markets,
-        Section::Funding,
-        Section::History,
-        Section::Risk,
-    ] {
-        cx.update_window(window.into(), |_, window, cx| {
-            desk.update(cx, |desk, cx| desk.show(section, window, cx));
-        })
-        .unwrap();
+    for section in Room::ALL {
+        cx.update(|cx| desk.update(cx, |desk, cx| desk.show_room(section, cx)));
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(desk.read(cx).section(), Some(section));
+            assert_eq!(desk.read(cx).room(), Some(section));
             assert!(
                 window.try_find("environment-marker").is_some(),
                 "{section:?} does not name the environment"
@@ -184,7 +170,7 @@ fn the_environment_is_named_on_every_section_and_real_accounts_are_marked(cx: &m
 
 #[gpui_kit::test]
 fn an_environment_that_stops_answering_says_so(cx: &mut TestAppContext) {
-    let (window, desk, _dir) = open(cx, true);
+    let (window, desk, _dir) = open(cx);
     list(cx, &desk);
     click(cx, window, "environment-1");
     cx.update(|cx| {
@@ -210,20 +196,17 @@ fn an_environment_that_stops_answering_says_so(cx: &mut TestAppContext) {
 fn a_switch_drops_everything_of_the_environment_left_and_opens_nothing_by_itself(
     cx: &mut TestAppContext,
 ) {
-    let (window, desk, _dir) = open(cx, true);
+    let (window, desk, _dir) = open(cx);
     list(cx, &desk);
     click(cx, window, "environment-0");
     // Open Markets too, so every section entity is alive.
-    cx.update_window(window.into(), |_, window, cx| {
-        desk.update(cx, |desk, cx| desk.show(Section::Markets, window, cx));
-    })
-    .unwrap();
+    cx.update(|cx| desk.update(cx, |desk, cx| desk.show_room(Room::Markets, cx)));
     cx.run_until_parked();
     let (left, portfolio, markets) = cx.update(|cx| {
         let desk = desk.read(cx);
         (
             desk.environment().unwrap().downgrade(),
-            desk.portfolio_view().unwrap().downgrade(),
+            desk.environment_account().downgrade(),
             desk.markets_view().unwrap().downgrade(),
         )
     });
@@ -236,8 +219,7 @@ fn a_switch_drops_everything_of_the_environment_left_and_opens_nothing_by_itself
         assert!(window.try_find("environment-marker").is_none());
         let desk = desk.read(cx);
         assert!(desk.environment().is_none());
-        assert!(desk.portfolio_view().is_none() && desk.markets_view().is_none());
-        assert!(desk.funding_view().is_none() && desk.risk_view().is_none());
+        assert!(desk.markets_view().is_none() && desk.risk_view().is_none());
     })
     .unwrap();
     // Nothing holds the environment left, or a section of its.
@@ -266,7 +248,7 @@ fn a_switch_drops_everything_of_the_environment_left_and_opens_nothing_by_itself
 fn a_switch_with_an_action_in_progress_waits_for_its_answer_or_the_users_word(
     cx: &mut TestAppContext,
 ) {
-    let (window, desk, _dir) = open(cx, true);
+    let (window, desk, _dir) = open(cx);
     list(cx, &desk);
     click(cx, window, "environment-1");
     let environment = cx.update(|cx| desk.read(cx).environment().unwrap());
@@ -316,8 +298,8 @@ fn a_switch_with_an_action_in_progress_waits_for_its_answer_or_the_users_word(
 fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
     cx: &mut TestAppContext,
 ) {
-    // An environment opens on its book, a wallet remembered or not.
-    let (window, desk, _dir) = open(cx, true);
+    // An environment opens on its book.
+    let (window, desk, _dir) = open(cx);
     list(cx, &desk);
     click(cx, window, "environment-1");
     cx.update(|cx| assert_eq!(desk.read(cx).room(), Some(Room::Portfolio)));
@@ -344,12 +326,10 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
         })
         .unwrap();
     }
-    // To the wallet's portfolio, which sits after the environment's own
-    // six, and back to the book, the first tab.
+    // Algos is the seventh tab, and the book the first.
     cx.update_window(window.into(), |_, window, cx| {
         desk.update(cx, |desk, cx| desk.show_tab(6, window, cx));
-        assert_eq!(desk.read(cx).room(), None);
-        assert_eq!(desk.read(cx).section(), Some(Section::Portfolio));
+        assert_eq!(desk.read(cx).room(), Some(Room::Algos));
         desk.update(cx, |desk, cx| desk.show_tab(0, window, cx));
         assert_eq!(desk.read(cx).room(), Some(Room::Portfolio));
     })
@@ -357,9 +337,7 @@ fn algos_and_squawk_sit_beside_the_other_sections_and_name_the_environment(
 }
 
 #[gpui_kit::test]
-fn with_no_wallet_the_environment_opens_on_its_book_and_its_algos_are_connected(
-    cx: &mut TestAppContext,
-) {
+fn the_environment_opens_on_its_book_and_its_algos_are_connected(cx: &mut TestAppContext) {
     let (_window, desk, _dir) = open_in_development(cx, crate::DEFAULT_WINDOW_HEIGHT);
     cx.update(|cx| {
         assert_eq!(desk.read(cx).room(), Some(Room::Portfolio));
@@ -372,7 +350,7 @@ fn with_no_wallet_the_environment_opens_on_its_book_and_its_algos_are_connected(
 fn the_watcher_and_the_voice_service_are_the_environments_with_nothing_in_settings(
     cx: &mut TestAppContext,
 ) {
-    let (window, desk, dir) = open(cx, true);
+    let (window, desk, dir) = open(cx);
     // Nothing connects before an environment is open.
     cx.update(|cx| assert!(desk.read(cx).watcher_link().is_none()));
     list(cx, &desk);
@@ -385,9 +363,6 @@ fn the_watcher_and_the_voice_service_are_the_environments_with_nothing_in_settin
             "voice not set",
             "the voice service is connected"
         );
-        // No address and no token was saved to make that so.
-        let core = crate::Core::get(cx);
-        assert!(core.watcher_url.is_none() && core.markets_url.is_none());
     });
     let on_disk: String = std::fs::read_dir(dir.path())
         .unwrap()
@@ -427,8 +402,8 @@ fn the_watcher_and_the_voice_service_are_the_environments_with_nothing_in_settin
 fn risk_and_the_watcher_are_the_environments_with_nothing_saved_and_go_with_it(
     cx: &mut TestAppContext,
 ) {
-    // No wallet remembered, and nothing saved in Settings.
-    let (window, desk, _dir) = open(cx, false);
+    // Nothing saved in Settings.
+    let (window, desk, _dir) = open(cx);
     list(cx, &desk);
     click(cx, window, "environment-0");
     let (risk, watcher, link) = cx

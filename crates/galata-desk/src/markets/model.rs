@@ -118,10 +118,6 @@ pub struct MarketsModel {
     through: Option<galata_desk_core::markets::Client>,
     /// The charts the panels show of their own.
     pub(super) holds: ChartHolds,
-    /// The History and Funding views, whose lists a blotter mirrors. Set by
-    /// the window once Markets is made.
-    pub(super) history: Option<Entity<crate::history::History>>,
-    pub(super) funding: Option<Entity<crate::funding::Funding>>,
     pub(super) snapshot: MarketSnapshot,
     /// `None` until the default list can be decided, which needs the
     /// account's positions.
@@ -365,8 +361,6 @@ impl MarketsModel {
             through_markets,
             through: environment,
             holds: ChartHolds::default(),
-            history: None,
-            funding: None,
             snapshot: MarketSnapshot::default(),
             watchlist: stored,
             period: MarketPeriod::default(),
@@ -402,34 +396,21 @@ impl MarketsModel {
         this
     }
 
-    /// Follow the shared watchlist as Settings now say: while galata-markets'
-    /// address and token are saved, the list is its; otherwise it is this
-    /// machine's, as before.
+    /// Follow the open environment's shared watchlist.
     pub(super) fn connect_shared(&mut self, cx: &mut Context<Self>) {
-        let core = Core::get(cx);
-        let client = match &self.through {
-            // An open environment's list is its galata-markets', asked with
-            // no address and no token saved here.
-            Some(markets) => SharedClient::through(markets),
-            None => {
-                let token = core
-                    .secrets
-                    .get(galata_desk_core::risk::MARKETS_TOKEN_NAME)
-                    .ok()
-                    .flatten();
-                let (Some(url), Some(token)) = (core.markets_url.clone(), token) else {
-                    self.shared = None;
-                    self.restart_option_charts(cx);
-                    return;
-                };
-                SharedClient::new(url, token)
-            }
+        // The list is the open environment's galata-markets', asked with no
+        // address and no token saved here.
+        let Some(markets) = &self.through else {
+            self.shared = None;
+            self.restart_option_charts(cx);
+            return;
         };
+        let client = SharedClient::through(markets);
         // The headless tests give the model its states directly.
         #[cfg(not(test))]
         let (feed, watch) = {
             let feed = {
-                let _io = core.runtime.enter();
+                let _io = Core::get(cx).runtime.enter();
                 SharedFeed::start(client.clone())
             };
             let mut states = feed.states();

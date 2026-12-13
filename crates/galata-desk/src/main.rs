@@ -4,14 +4,11 @@ mod algos;
 mod book;
 mod book_funding;
 mod choosing;
-mod connect;
 mod desk;
 mod dialog;
 mod environment;
-mod funding;
 mod funding_plot;
 mod grid;
-mod history;
 mod level_form;
 mod market_about;
 mod market_position;
@@ -35,7 +32,6 @@ mod watcher_link;
 use std::sync::Arc;
 
 use galata_desk_core::network::{self, Network};
-use galata_desk_core::secrets::Secrets;
 use galata_desk_core::store::{QuickSizes, Store};
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
@@ -57,22 +53,11 @@ pub struct Core {
     /// on what they send back.
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub store: Store,
-    /// Where secrets are kept: the system keychain.
-    pub secrets: Arc<dyn Secrets>,
     /// Which of the venue's networks is shown. Chosen in settings.
     pub network: Network,
-    /// The user has allowed order actions on the main network. Chosen in
-    /// settings, off until then.
-    pub allow_mainnet_trading: bool,
     /// The order ticket's Quick buttons. Chosen in settings; always a list
     /// that keeps every rule.
     pub quick_sizes: QuickSizes,
-    /// Where galata-watcher answers, when one is connected in settings. Its
-    /// token is read from `secrets` when needed, never kept here.
-    pub watcher_url: Option<galata_desk_core::watcher::WatcherUrl>,
-    /// Where galata-markets answers, for the Risk section. Its token is read
-    /// from `secrets` when needed, never kept here.
-    pub markets_url: Option<galata_desk_core::watcher::WatcherUrl>,
     /// `GALATA_DESK_INFO_URL` points the app at another info endpoint, for
     /// development. It is used whatever the network.
     pub info_override: Option<String>,
@@ -110,40 +95,12 @@ impl Core {
         self.endpoints().overridden
     }
 
-    /// What is remembered across launches.
+    /// What is remembered across launches: the quick sizes chosen here,
+    /// and everything else as the store holds it.
     pub fn settings(&self) -> galata_desk_core::store::Settings {
-        galata_desk_core::store::Settings {
-            network: self.network,
-            allow_mainnet_trading: self.allow_mainnet_trading,
-            quick_sizes: self.quick_sizes.clone(),
-            watcher_url: self.watcher_url.clone(),
-            markets_url: self.markets_url.clone(),
-            // Squawk writes its own part; every other save keeps it.
-            squawk: self.store.settings().squawk,
-            squawk_last: self.store.settings().squawk_last,
-        }
-    }
-}
-
-/// The system keychain. A screenshot run keeps its secrets in memory, so it
-/// can never read or change real ones.
-fn secrets() -> Arc<dyn Secrets> {
-    #[cfg(all(target_os = "macos", not(feature = "shot")))]
-    {
-        Arc::new(galata_desk_core::secrets::Keychain::new())
-    }
-    #[cfg(not(all(target_os = "macos", not(feature = "shot"))))]
-    {
-        #[allow(unused_mut)]
-        let mut secrets = galata_desk_core::secrets::MemorySecrets::default();
-        // A screenshot of what galata-markets serves is given its token for
-        // the one run: `GALATA_DESK_SHOT_MARKETS_TOKEN`.
-        #[cfg(feature = "shot")]
-        if let Ok(token) = std::env::var("GALATA_DESK_SHOT_MARKETS_TOKEN") {
-            use galata_desk_core::secrets::Secrets as _;
-            let _ = secrets.set(galata_desk_core::risk::MARKETS_TOKEN_NAME, &token);
-        }
-        Arc::new(secrets)
+        let mut settings = self.store.settings();
+        settings.quick_sizes = self.quick_sizes.clone();
+        settings
     }
 }
 
@@ -200,12 +157,8 @@ fn main() {
             cx.set_global(Core {
                 runtime: Arc::new(runtime),
                 store,
-                secrets: secrets(),
                 network: settings.network,
-                allow_mainnet_trading: settings.allow_mainnet_trading,
                 quick_sizes: settings.quick_sizes,
-                watcher_url: settings.watcher_url,
-                markets_url: settings.markets_url,
                 info_override: std::env::var("GALATA_DESK_INFO_URL").ok(),
                 ws_override: std::env::var("GALATA_DESK_WS_URL").ok(),
             });

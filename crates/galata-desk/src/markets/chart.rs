@@ -210,12 +210,6 @@ impl ChartPanel {
         }
     }
 
-    /// The price under the pointer, for tests.
-    #[cfg(test)]
-    pub fn pointer_price(&self) -> Option<galata_desk_core::rust_decimal::Decimal> {
-        self.plot.price()
-    }
-
     /// Where the time cursor is drawn, for tests.
     #[cfg(test)]
     pub fn time_cursor(&self) -> Option<u64> {

@@ -2282,14 +2282,6 @@ impl Portfolio {
         }
     }
 
-    /// The ticket's limit price field, as typed.
-    pub fn ticket_price_text(&self, cx: &App) -> Option<String> {
-        self.actions
-            .ticket
-            .as_ref()
-            .map(|t| t.price.read(cx).value().to_string())
-    }
-
     /// Hand the open ticket its market's size step and mid, as a read of
     /// galata-markets does.
     pub fn set_ticket_facts(&mut self, sz_decimals: u32, mid: Decimal, cx: &mut Context<Self>) {
@@ -2370,16 +2362,6 @@ impl Portfolio {
             .map(|t| (t.market.coin().to_string(), t.buy, t.at_market))
     }
 
-    /// Whether any of what the ticket asks the venue for when it opens, its
-    /// market, the account's limits in it and its mid, is still to come.
-    pub fn ticket_loading(&self) -> Option<bool> {
-        self.actions.ticket.as_ref().map(|t| {
-            matches!(t.asset, Fetch::Loading)
-                || matches!(t.active, Fetch::Loading)
-                || matches!(t.mid, Fetch::Loading)
-        })
-    }
-
     /// What the ticket says now, and whether it can be sent.
     pub fn ticket_state(&self, cx: &App) -> Option<(String, bool)> {
         let Some(t) = &self.actions.ticket else {
@@ -2408,11 +2390,6 @@ impl Portfolio {
         })
     }
 
-    /// The ticket's size unit.
-    pub fn ticket_unit(&self) -> Option<SizeUnit> {
-        self.actions.ticket.as_ref().map(|t| t.unit)
-    }
-
     /// Fill in the ticket, as typing does.
     pub fn type_ticket(
         &mut self,
@@ -2429,21 +2406,6 @@ impl Portfolio {
             p.update(cx, |input, cx| {
                 input.set_value(price.to_string(), window, cx)
             });
-        }
-        cx.notify();
-    }
-
-    pub fn type_ticket_tpsl(
-        &mut self,
-        tp: &str,
-        sl: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(t) = &self.actions.ticket {
-            let (a, b) = (t.take_profit.clone(), t.stop_loss.clone());
-            a.update(cx, |input, cx| input.set_value(tp.to_string(), window, cx));
-            b.update(cx, |input, cx| input.set_value(sl.to_string(), window, cx));
         }
         cx.notify();
     }
@@ -2476,39 +2438,12 @@ impl Portfolio {
         });
     }
 
-    pub fn ticket_share(&mut self, pct: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_ticket_share(pct, window, cx);
-    }
-
-    /// The ticket's Quick buttons, and the most that can be traded while
-    /// any of them is out of reach.
-    pub fn ticket_quick_buttons(&self, cx: &App) -> Option<(Vec<QuickButton>, Option<u64>)> {
-        self.actions
-            .ticket
-            .as_ref()
-            .map(|t| self.ticket_quick(t, cx))
-    }
-
     /// The ticket's size field, as typed.
     pub fn ticket_size_text(&self, cx: &App) -> Option<String> {
         self.actions
             .ticket
             .as_ref()
             .map(|t| t.size.read(cx).value().to_string())
-    }
-
-    /// The ticket's result line, once it has one.
-    pub fn ticket_outcome(&self) -> Option<(String, Option<String>, bool)> {
-        match &self.actions.ticket {
-            Some(t) if t.sent => self.actions.report.as_ref().map(|r| {
-                (
-                    r.text.to_string(),
-                    r.more.as_ref().map(|m| m.to_string()),
-                    r.problem,
-                )
-            }),
-            _ => None,
-        }
     }
 }
 

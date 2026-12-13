@@ -1,26 +1,22 @@
-//! The window: the connect screen until an account is connected, then its
-//! portfolio.
+//! The window: the choosing screen until the user opens an environment,
+//! then that environment's sections, every one read through its
+//! galata-markets (`desk-connection`).
 
-use galata_desk_core::connect::{Attempt, AttemptEvent};
-use galata_desk_core::network::Network;
-use galata_desk_core::store::{Account, QuickSizes};
+use galata_desk_core::store::QuickSizes;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Subscription, TestSupportExt, Window, deferred, div};
+use gpui_kit::{Context, Entity, Subscription, TestSupportExt, Window, deferred, div};
 
 use crate::Core;
 use crate::algos::Algos;
 use crate::book::Book;
 use crate::book_funding::BookFunding;
 use crate::choosing::{Choosing, ChoosingEvent};
-use crate::connect::{self, ConnectState};
 use crate::environment::Environment;
-use crate::funding::Funding;
-use crate::history::History;
 use crate::markets::Markets;
-use crate::portfolio::{Portfolio, PortfolioEvent};
+use crate::portfolio::Portfolio;
 use crate::records::Records;
 use crate::risk::Risk;
 use crate::settings::{Settings, SettingsEvent};
@@ -28,52 +24,11 @@ use crate::squawk::Squawk;
 use crate::theme::Palette;
 use crate::watcher::WatcherSection;
 use crate::watcher_link::WatcherLink;
-use galata_desk_core::paper;
-use galata_desk_core::risk::MARKETS_TOKEN_NAME;
-use galata_desk_core::secrets::WATCHER_TOKEN_NAME;
-
-/// What is shown while an account is connected.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Section {
-    Portfolio,
-    Markets,
-    Funding,
-    History,
-    Risk,
-    /// Offered only while a watcher is connected.
-    Watcher,
-}
-
-enum Screen {
-    Connect(ConnectState),
-    /// Both sections live for as long as the account is connected, so each
-    /// keeps its selections and the portfolio keeps refreshing under Markets.
-    Connected {
-        section: Section,
-        portfolio: Entity<Portfolio>,
-        /// Created with the portfolio: it asks the venue nothing until a row
-        /// is chosen, and keeps its choice while another section is shown.
-        funding: Entity<Funding>,
-        /// Created with the portfolio: each of its tabs asks the venue
-        /// nothing until it is first shown.
-        history: Entity<History>,
-        /// Created with the portfolio: it asks the venue nothing until it is
-        /// first shown, and keeps its choices while another section is shown.
-        risk: Entity<Risk>,
-        /// Created, and its stream opened, the first time Markets is chosen.
-        markets: Option<Entity<Markets>>,
-        _events: [Subscription; 2],
-    },
-}
 
 /// Where the window stands with environments (`desk-connection`).
 // One per window: the open environment's size costs nothing to carry.
 #[allow(clippy::large_enum_variant)]
 enum Stage {
-    /// No environment layer: the sections that still read the venue for a
-    /// wallet, as their own window tests open them. It goes with the wallet.
-    #[cfg_attr(not(test), allow(dead_code))]
-    Without,
     /// No environment is open: the choosing screen, and no section.
     Choosing {
         view: Entity<Choosing>,
@@ -107,9 +62,8 @@ enum Stage {
         /// Squawk lives as long as the environment is open, so its clips
         /// play whichever section is showing.
         squawk: Entity<Squawk>,
-        /// Which of the environment's sections is showing; `None` while a
-        /// section that still reads the venue for the wallet is.
-        room: Option<Room>,
+        /// Which of the environment's sections is showing.
+        room: Room,
         /// The user asked to switch while an order action awaited its
         /// answer, and has not yet confirmed leaving it.
         leaving: bool,
@@ -119,7 +73,7 @@ enum Stage {
     },
 }
 
-/// The sections that read the open environment's galata-markets.
+/// The sections of the open environment, in the top bar's order.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Room {
     /// The whole book: every real account.
@@ -138,6 +92,18 @@ pub enum Room {
 }
 
 impl Room {
+    /// Every section, in the top bar's order.
+    pub const ALL: [Room; 8] = [
+        Room::Portfolio,
+        Room::Markets,
+        Room::Funding,
+        Room::History,
+        Room::Risk,
+        Room::Watcher,
+        Room::Algos,
+        Room::Squawk,
+    ];
+
     /// The section's name on its tab.
     pub fn name(self) -> &'static str {
         match self {
@@ -168,48 +134,12 @@ fn player() -> Box<dyn crate::player::Player> {
 
 pub struct Desk {
     stage: Stage,
-    screen: Screen,
     /// The settings page, while it is open over the current screen. The
     /// screen underneath is kept, so closing settings returns to it as it was.
     settings: Option<(Entity<Settings>, Subscription)>,
-    /// The connection to galata-watcher: held while an account is connected
-    /// and a watcher is saved in settings, and never otherwise, so with
-    /// nothing saved no request goes to any watcher.
-    watcher: Option<Entity<WatcherLink>>,
-    /// The Watcher section, for as long as there is a connection to show.
-    watcher_section: Option<Entity<WatcherSection>>,
 }
 
 impl Desk {
-    /// The window with no environment layer, as the sections' own window
-    /// tests open it until each section reads through galata-markets.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // A remembered account opens straight to its portfolio.
-        let screen = match Core::get(cx).store.account() {
-            Some(account) => Self::portfolio(account, window, cx),
-            None => Screen::Connect(ConnectState::Idle { notice: None }),
-        };
-        #[allow(unused_mut)]
-        let mut this = Self {
-            stage: Stage::Without,
-            screen,
-            settings: None,
-            watcher: None,
-            watcher_section: None,
-        };
-        this.reconnect_watcher(window, cx);
-        #[cfg(feature = "shot")]
-        if std::env::var("GALATA_DESK_SHOT_STATE")
-            .unwrap_or_default()
-            .split(',')
-            .any(|kv| kv == "settings=1")
-        {
-            this.open_settings(window, cx);
-        }
-        this
-    }
-
     /// The window as the app opens it: the choosing screen, and no section
     /// until the user opens an environment.
     pub fn with_environments(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -219,10 +149,7 @@ impl Desk {
         #[allow(unused_mut)]
         let mut this = Self {
             stage,
-            screen: Screen::Connect(ConnectState::Idle { notice: None }),
             settings: None,
-            watcher: None,
-            watcher_section: None,
         };
         #[cfg(feature = "shot")]
         this.stage_for_shot(window, cx);
@@ -448,9 +375,12 @@ impl Desk {
             let link = watcher_link.clone();
             cx.new(|cx| WatcherSection::new(link, window, cx))
         };
+        // Markets draws the watcher's call levels from the same link.
+        markets.update(cx, |view, cx| {
+            view.set_watcher(Some(watcher_link.clone()), cx)
+        });
         let name = environment.read(cx).name();
         let squawk = cx.new(|cx| Squawk::new(player(), client, name, cx));
-        let account = Core::get(cx).store.account();
         self.stage = Stage::Open {
             environment,
             book,
@@ -465,83 +395,26 @@ impl Desk {
             algos,
             squawk,
             // An environment opens on its book.
-            room: Some(Room::Portfolio),
+            room: Room::Portfolio,
             leaving: false,
             _changes,
             _guards,
         };
-        self.screen = match account {
-            Some(account) => Self::portfolio(account, window, cx),
-            None => Screen::Connect(ConnectState::Idle { notice: None }),
-        };
-        self.reconnect_watcher(window, cx);
         cx.notify();
     }
 
-    /// The sections that still read the venue for the wallet, in the top
-    /// bar's order; none while no wallet is connected.
-    fn wallet_sections(&self) -> Vec<Section> {
-        if !matches!(self.screen, Screen::Connected { .. }) {
-            return Vec::new();
-        }
-        // An open environment has its own Markets, Funding, History, Risk
-        // and Watcher, which read its galata-markets: the wallet's are not
-        // offered beside them.
-        let open = matches!(self.stage, Stage::Open { .. });
-        if open {
-            return vec![Section::Portfolio];
-        }
-        let mut sections = vec![Section::Portfolio];
-        if !open {
-            sections.extend([Section::Markets, Section::Funding]);
-        }
-        if !open {
-            sections.push(Section::History);
-        }
-        sections.push(Section::Risk);
-        if self.watcher_section.is_some() {
-            sections.push(Section::Watcher);
-        }
-        sections
-    }
-
-    /// Show Algos or Squawk.
+    /// Show one of the environment's sections.
     pub fn show_room(&mut self, to: Room, cx: &mut Context<Self>) {
         if let Stage::Open { room, .. } = &mut self.stage {
-            *room = Some(to);
+            *room = to;
             cx.notify();
         }
     }
 
-    /// The top bar's tab at `ix` was chosen: the book, Markets, Funding and
-    /// History first, then the wallet's sections (one tab for the wallet while none is
-    /// connected), then Algos and Squawk.
-    pub(crate) fn show_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        const FIRST: [Room; 6] = [
-            Room::Portfolio,
-            Room::Markets,
-            Room::Funding,
-            Room::History,
-            Room::Risk,
-            Room::Watcher,
-        ];
-        let Some(ix) = ix.checked_sub(FIRST.len()) else {
-            return self.show_room(FIRST[ix], cx);
-        };
-        let wallet = self.wallet_sections();
-        let first_room = wallet.len().max(1);
-        match ix.checked_sub(first_room) {
-            Some(0) => self.show_room(Room::Algos, cx),
-            Some(_) => self.show_room(Room::Squawk, cx),
-            None => {
-                if let Stage::Open { room, .. } = &mut self.stage {
-                    *room = None;
-                }
-                match wallet.get(ix) {
-                    Some(section) => self.show(*section, window, cx),
-                    None => cx.notify(),
-                }
-            }
+    /// The top bar's tab at `ix` was chosen.
+    pub(crate) fn show_tab(&mut self, ix: usize, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(room) = Room::ALL.get(ix) {
+            self.show_room(*room, cx);
         }
     }
 
@@ -587,11 +460,8 @@ impl Desk {
         let left = environment.read(cx).name();
         // What is playing stops now, not when the view is let go.
         squawk.update(cx, |view, _| view.leave());
-        // Every section, stream and connection first; then the environment.
+        // Every section, stream and connection goes with the environment.
         self.settings = None;
-        self.screen = Screen::Connect(ConnectState::Idle { notice: None });
-        self.watcher = None;
-        self.watcher_section = None;
         let choosing = cx.new(|cx| Choosing::after_leaving(Some(left), cx));
         self.stage = Self::choosing_stage(choosing, window, cx);
         cx.notify();
@@ -678,19 +548,20 @@ impl Desk {
             return;
         }
         let view = cx.new(|cx| Settings::new(window, cx));
-        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-            SettingsEvent::Network(network) => this.set_network(*network, window, cx),
-            SettingsEvent::MainnetTrading(allowed) => this.set_mainnet_trading(*allowed, cx),
+        let events = cx.subscribe_in(&view, window, |this, _, event, _, cx| match event {
             SettingsEvent::QuickSizes(list) => this.set_quick_sizes(list.clone(), cx),
-            SettingsEvent::Watcher(url) => this.set_watcher(url.clone(), window, cx),
-            SettingsEvent::Markets(url) => this.set_markets(url.clone(), cx),
-            SettingsEvent::Link => this.relink(cx),
             SettingsEvent::Done => this.close_settings(cx),
         });
-        let link = self.watcher.clone();
-        let environment = match &self.stage {
-            Stage::Open { environment, .. } => Some(environment.read(cx).name()),
-            _ => None,
+        let (environment, link) = match &self.stage {
+            Stage::Open {
+                environment,
+                watcher_link,
+                ..
+            } => (
+                Some(environment.read(cx).name()),
+                Some(watcher_link.clone()),
+            ),
+            _ => (None, None),
         };
         view.update(cx, |view, cx| {
             view.set_environment(environment);
@@ -700,125 +571,8 @@ impl Desk {
         cx.notify();
     }
 
-    /// Read the book's risk from this galata-markets from now on, or from
-    /// none, and remember it.
-    fn set_markets(
-        &mut self,
-        url: Option<galata_desk_core::risk::MarketsUrl>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.global_mut::<Core>().markets_url = url;
-        let core = Core::get(cx);
-        // A choice that could not be saved still applies until the app quits.
-        let _ = core.store.save_settings(&core.settings());
-        if let Screen::Connected { risk, markets, .. } = &self.screen {
-            risk.update(cx, |risk, cx| risk.reconnect(cx));
-            // And the shared watchlist, which is galata-markets' too.
-            if let Some(markets) = markets {
-                markets.update(cx, |view, cx| view.reconnect_shared(cx));
-            }
-        }
-    }
-
-    /// Connect to this watcher from now on, or to none, and remember it.
-    fn set_watcher(
-        &mut self,
-        url: Option<galata_desk_core::watcher::WatcherUrl>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.global_mut::<Core>().watcher_url = url;
-        let core = Core::get(cx);
-        // A choice that could not be saved still applies until the app quits.
-        let _ = core.store.save_settings(&core.settings());
-        self.reconnect_watcher(window, cx);
-    }
-
-    /// Hold a connection to the saved watcher while an account is connected,
-    /// a new one each time this is called, and none otherwise; and hand it to
-    /// every view that shows the watcher.
-    fn reconnect_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // An open environment holds its own watcher, reached through its
-        // galata-markets for as long as it is open: every view is handed it.
-        if matches!(self.stage, Stage::Open { .. }) {
-            self.set_watcher_link(None, None, cx);
-            return;
-        }
-        let client = {
-            let core = Core::get(cx);
-            let token = core.secrets.get(WATCHER_TOKEN_NAME).ok().flatten();
-            core.watcher_url
-                .clone()
-                .zip(token)
-                .map(|(url, token)| galata_desk_core::watcher::Client::new(url, token))
-        };
-        let (link, section) = match (&self.screen, client) {
-            (Screen::Connected { .. }, Some(client)) => {
-                let link = WatcherLink::start_with(client, cx);
-                let section = {
-                    let link = link.clone();
-                    cx.new(|cx| WatcherSection::new(link, window, cx))
-                };
-                (Some(link), Some(section))
-            }
-            _ => (None, None),
-        };
-        self.set_watcher_link(link, section, cx);
-    }
-
-    /// Hand `link` to every view that shows the watcher. Without one, the
-    /// Watcher section goes, and the window leaves it if it was shown.
-    fn set_watcher_link(
-        &mut self,
-        link: Option<Entity<WatcherLink>>,
-        section: Option<Entity<WatcherSection>>,
-        cx: &mut Context<Self>,
-    ) {
-        // With an environment open, its own watcher is the one every view
-        // is handed, whatever the wallet's.
-        let link = match &self.stage {
-            Stage::Open { watcher_link, .. } => Some(watcher_link.clone()),
-            _ => link,
-        };
-        self.watcher = link.clone();
-        self.watcher_section = section;
-        if self.watcher_section.is_none()
-            && let Screen::Connected { section, .. } = &mut self.screen
-            && *section == Section::Watcher
-        {
-            *section = Section::Portfolio;
-        }
-        if let Some((settings, _)) = &self.settings {
-            let link = link.clone();
-            settings.update(cx, |view, cx| view.set_link(link, cx));
-        }
-        if let Screen::Connected {
-            markets: Some(markets),
-            ..
-        } = &self.screen
-        {
-            let link = link.clone();
-            markets.update(cx, |view, cx| view.set_watcher(link, cx));
-        }
-        if let Stage::Open { markets, .. } = &self.stage {
-            markets.update(cx, |view, cx| view.set_watcher(link, cx));
-        }
-        cx.notify();
-    }
-
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
-        // A key may have been saved or removed while settings was open.
-        self.reconsider_trading(cx);
-        cx.notify();
-    }
-
-    /// Allow or forbid order actions on the main network, and remember it.
-    fn set_mainnet_trading(&mut self, allowed: bool, cx: &mut Context<Self>) {
-        cx.global_mut::<Core>().allow_mainnet_trading = allowed;
-        let core = Core::get(cx);
-        let _ = core.store.save_settings(&core.settings());
-        self.reconsider_trading(cx);
         cx.notify();
     }
 
@@ -834,359 +588,7 @@ impl Desk {
         }
         cx.notify();
     }
-
-    /// Have the portfolio look again at whether orders can be acted on.
-    fn reconsider_trading(&mut self, cx: &mut Context<Self>) {
-        if let Screen::Connected { portfolio, .. } = &self.screen {
-            portfolio.update(cx, |view, cx| view.reconsider_trading(cx));
-        }
-    }
-
-    /// Show another network from now on: remember the choice, and build the
-    /// connected sections afresh, since each reads the venue's addresses and
-    /// opens its connections when it is created.
-    fn set_network(&mut self, network: Network, window: &mut Window, cx: &mut Context<Self>) {
-        if Core::get(cx).network == network {
-            return;
-        }
-        cx.global_mut::<Core>().network = network;
-        // A choice that could not be saved still applies until the app quits.
-        let core = Core::get(cx);
-        let _ = core.store.save_settings(&core.settings());
-        if matches!(self.screen, Screen::Connected { .. })
-            && let Some(account) = Core::get(cx).store.account()
-        {
-            self.screen = Self::portfolio(account, window, cx);
-            self.reconnect_watcher(window, cx);
-        }
-        // Each network has its own API key.
-        if let Some((settings, _)) = &self.settings {
-            settings.update(cx, |view, cx| view.reload(cx));
-        }
-        cx.notify();
-    }
-
-    /// galata-markets' paper client, where an address and a token are saved.
-    fn paper_client(cx: &App) -> Option<paper::Client> {
-        let core = Core::get(cx);
-        let token = core.secrets.get(MARKETS_TOKEN_NAME).ok().flatten()?;
-        Some(paper::Client::new(core.markets_url.clone()?, token))
-    }
-
-    /// **Give a real portfolio its strategies' source**: galata-markets, the
-    /// wallet's link, and the real accounts galata-markets serves the desk,
-    /// read once.
-    fn link_strategies(
-        view: &Entity<Portfolio>,
-        wallet: &galata_desk_core::connect::Address,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(client) = Self::paper_client(cx) else {
-            return;
-        };
-        let linked = Core::get(cx).store.link(wallet);
-        let real = crate::portfolio::strategies::Real {
-            client: Some(client.clone()),
-            linked,
-            others: Vec::new(),
-            writer: None,
-            storer: None,
-        };
-        view.update(cx, |v, cx| v.set_real(real, cx));
-        if cfg!(test) {
-            return;
-        }
-        let runtime = Core::get(cx).runtime.clone();
-        let view = view.downgrade();
-        cx.spawn(async move |_, cx| {
-            let read = runtime.spawn(async move { client.real_accounts().await });
-            if let Ok(Ok(others)) = read.await {
-                let _ = view.update(cx, |v, cx| v.set_real_accounts(others, cx));
-            }
-        })
-        .detach();
-    }
-
-    /// The wallet's link changed: the connected account's portfolio reads
-    /// its strategies under the new one.
-    fn relink(&mut self, cx: &mut Context<Self>) {
-        let Some(account) = Core::get(cx).store.account() else {
-            return;
-        };
-        if let Screen::Connected { portfolio, .. } = &self.screen {
-            let portfolio = portfolio.clone();
-            Self::link_strategies(&portfolio, &account.address, cx);
-        }
-    }
-
-    fn portfolio(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Screen {
-        let address = account.address.as_str().to_string();
-        let wallet = account.address.clone();
-        let view = cx.new(|cx| Portfolio::new(account.address, window, cx));
-        // The connected wallet's strategies, where galata-markets is
-        // connected: by the galata account it is linked to
-        // (`strategy-account-link`).
-        Self::link_strategies(&view, &wallet, cx);
-        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-            PortfolioEvent::Disconnect => this.disconnect(cx),
-            PortfolioEvent::OpenSettings => this.open_settings(window, cx),
-        });
-        // The window draws the portfolio's freshness and footer itself, in
-        // every section, so it redraws when the portfolio changes.
-        let changes = cx.observe(&view, |_, _, cx| cx.notify());
-        let funding = cx.new(|cx| Funding::new(view.clone(), cx));
-        let history = {
-            let portfolio = view.clone();
-            cx.new(|cx| History::new(portfolio, address, window, cx))
-        };
-        // The book's risk is galata-markets', not this account's.
-        let risk = cx.new(Risk::new);
-        #[allow(unused_mut)]
-        let mut screen = Screen::Connected {
-            section: Section::Portfolio,
-            portfolio: view,
-            funding,
-            history,
-            risk,
-            markets: None,
-            _events: [events, changes],
-        };
-        #[cfg(feature = "shot")]
-        if std::env::var("GALATA_DESK_SHOT_STATE")
-            .unwrap_or_default()
-            .split(',')
-            .any(|kv| kv == "section=markets")
-        {
-            Self::open_section(&mut screen, Section::Markets, None, window, cx);
-        }
-        #[cfg(feature = "shot")]
-        if std::env::var("GALATA_DESK_SHOT_STATE")
-            .unwrap_or_default()
-            .split(',')
-            .any(|kv| kv == "section=funding")
-        {
-            Self::open_section(&mut screen, Section::Funding, None, window, cx);
-        }
-        #[cfg(feature = "shot")]
-        if std::env::var("GALATA_DESK_SHOT_STATE")
-            .unwrap_or_default()
-            .split(',')
-            .any(|kv| kv == "section=history")
-        {
-            Self::open_section(&mut screen, Section::History, None, window, cx);
-        }
-        screen
-    }
-
-    /// Show a section, creating the Markets view on its first use.
-    fn open_section(
-        screen: &mut Screen,
-        to: Section,
-        through: Option<galata_desk_core::markets::Client>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Screen::Connected {
-            section,
-            portfolio,
-            funding,
-            history,
-            markets,
-            ..
-        } = screen
-        {
-            if to == Section::Markets && markets.is_none() {
-                let portfolio = portfolio.clone();
-                let view = cx.new(|cx| Markets::new(portfolio, through, window, cx));
-                let (history, funding) = (history.clone(), funding.clone());
-                view.update(cx, |view, cx| view.set_sources(history, funding, cx));
-                *markets = Some(view);
-            }
-            // The watchlist may have changed in Markets since Funding was
-            // last shown.
-            if to == Section::Funding {
-                funding.update(cx, |view, cx| view.refresh_watchlist(cx));
-            }
-            // History loads and refreshes only while it is shown.
-            if (to == Section::History) != (*section == Section::History) {
-                history.update(cx, |view, cx| view.set_shown(to == Section::History, cx));
-            }
-            *section = to;
-        }
-    }
-
-    pub fn show(&mut self, to: Section, window: &mut Window, cx: &mut Context<Self>) {
-        if to == Section::Watcher && self.watcher_section.is_none() {
-            return;
-        }
-        let opening_markets = matches!(&self.screen, Screen::Connected { markets: None, .. })
-            && to == Section::Markets;
-        // With an environment open, Markets reads its galata-markets. A
-        // screenshot run reads nothing.
-        let through = match &self.stage {
-            Stage::Open { environment, .. } if !cfg!(feature = "shot") => {
-                Some(environment.read(cx).client())
-            }
-            _ => None,
-        };
-        Self::open_section(&mut self.screen, to, through, window, cx);
-        // A Markets view made just now learns of the watcher.
-        if opening_markets
-            && let Screen::Connected {
-                markets: Some(markets),
-                ..
-            } = &self.screen
-        {
-            let link = self.watcher.clone();
-            markets.update(cx, |view, cx| view.set_watcher(link, cx));
-        }
-        cx.notify();
-    }
-
-    fn idle(&mut self, notice: Option<&str>, cx: &mut Context<Self>) {
-        self.screen = Screen::Connect(ConnectState::Idle {
-            notice: notice.map(|n| n.to_string().into()),
-        });
-        self.set_watcher_link(None, None, cx);
-    }
-
-    /// Forget the account and go back to the connect screen. Dropping the
-    /// portfolio view stops its refreshing.
-    fn disconnect(&mut self, cx: &mut Context<Self>) {
-        let notice = Core::get(cx)
-            .store
-            .forget()
-            .err()
-            .map(|e| format!("The stored account could not be removed: {e}"));
-        self.idle(notice.as_deref(), cx);
-    }
-
-    pub fn cancel_connect(&mut self, cx: &mut Context<Self>) {
-        // Replacing the state drops the task that holds the attempt.
-        self.idle(None, cx);
-    }
-
-    pub fn start_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let core = Core::get(cx);
-        let runtime = core.runtime.clone();
-        let project_id = core.store.project_id();
-
-        let task = cx.spawn_in(window, async move |this, cx| {
-            // The bridge needs the I/O runtime to listen; this executor only
-            // waits for what it reports.
-            let started = runtime.spawn(Attempt::start(project_id)).await;
-            let mut attempt = match started {
-                Ok(Ok(attempt)) => attempt,
-                Ok(Err(error)) => {
-                    let _ = this.update(cx, |this, cx| this.idle(Some(&error.to_string()), cx));
-                    return;
-                }
-                Err(_) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.idle(Some("The local connection server could not start."), cx)
-                    });
-                    return;
-                }
-            };
-
-            let url = attempt.url().to_string();
-            let waiting = this.update(cx, |this, cx| {
-                if let Screen::Connect(ConnectState::Starting { _task }) = std::mem::replace(
-                    &mut this.screen,
-                    Screen::Connect(ConnectState::Idle { notice: None }),
-                ) {
-                    this.screen = Screen::Connect(ConnectState::Waiting {
-                        url: url.clone().into(),
-                        rejected: None,
-                        _task,
-                    });
-                    cx.open_url(&url);
-                    cx.notify();
-                    true
-                } else {
-                    false
-                }
-            });
-            if !matches!(waiting, Ok(true)) {
-                return;
-            }
-
-            while let Some(event) = attempt.next_event().await {
-                let done = this.update_in(cx, |this, window, cx| {
-                    this.on_attempt_event(event, window, cx)
-                });
-                if !matches!(done, Ok(false)) {
-                    return;
-                }
-            }
-        });
-        self.screen = Screen::Connect(ConnectState::Starting { _task: task });
-        cx.notify();
-    }
-
-    /// Returns whether the attempt is over.
-    fn on_attempt_event(
-        &mut self,
-        event: AttemptEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match event {
-            AttemptEvent::Rejected(_) => {
-                if let Screen::Connect(ConnectState::Waiting { rejected, .. }) = &mut self.screen {
-                    *rejected = Some(
-                        "The proof did not match: the signature was not made by the address the wallet reported. The account was not connected. You can try again in the browser page."
-                            .into(),
-                    );
-                    cx.notify();
-                }
-                false
-            }
-            AttemptEvent::Expired => {
-                self.idle(
-                    Some("The connection attempt expired after five minutes. Start again."),
-                    cx,
-                );
-                true
-            }
-            AttemptEvent::Connected(address) => {
-                let account = Account::proven_now(address);
-                let stored = Core::get(cx).store.remember(&account);
-                self.screen = Self::portfolio(account, window, cx);
-                self.reconnect_watcher(window, cx);
-                if let (Err(error), Screen::Connected { portfolio, .. }) = (stored, &self.screen) {
-                    portfolio.update(cx, |view, cx| {
-                        view.warn(
-                            format!("The account could not be remembered for next launch: {error}"),
-                            cx,
-                        )
-                    });
-                }
-                // Bring the app forward: the user is looking at the browser.
-                cx.activate(true);
-                window.activate_window();
-                cx.notify();
-                true
-            }
-        }
-    }
 }
-
-impl Section {
-    /// The section's name on its tab.
-    pub fn name(self) -> &'static str {
-        match self {
-            Section::Portfolio => "Portfolio",
-            Section::Markets => "Markets",
-            Section::Funding => "Funding",
-            Section::History => "History",
-            Section::Risk => "Risk",
-            Section::Watcher => "Watcher",
-        }
-    }
-}
-
-impl Desk {}
 
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1206,23 +608,7 @@ impl Render for Desk {
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child("galata"),
             )
-            .child(div().text_color(Palette::muted()).child("desk"))
-            // Never leave it in doubt that this is not the real venue.
-            .when(Core::get(cx).network.is_testnet(), |d| {
-                d.child(
-                    div()
-                        .id("testnet-badge")
-                        .ml_1()
-                        .px_2()
-                        .rounded(gpui_kit::px(5.))
-                        .bg(Palette::amber().opacity(0.16))
-                        .text_color(Palette::amber())
-                        .text_size(gpui_kit::px(11.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("TESTNET")
-                        .test_support(),
-                )
-            });
+            .child(div().text_color(Palette::muted()).child("desk"));
         let settings_button = Button::new("settings")
             .small()
             .ghost()
@@ -1236,88 +622,7 @@ impl Render for Desk {
                 }
             }));
 
-        let (switch, bar_end, body, footer) = match &self.screen {
-            Screen::Connect(state) => (
-                None,
-                None,
-                connect::render(state, cx).into_any_element(),
-                None,
-            ),
-            Screen::Connected {
-                section,
-                portfolio,
-                funding,
-                history,
-                risk,
-                markets,
-                ..
-            } => {
-                let sections = self.wallet_sections();
-                let names: Vec<&'static str> = sections.iter().map(|s| s.name()).collect();
-                let chosen = sections.iter().position(|s| s == section).unwrap_or(0);
-                let switch = TabBar::new("sections")
-                    .segmented()
-                    .small()
-                    .selected_index(chosen)
-                    .on_click(cx.listener(move |this, ix: &usize, window, cx| {
-                        let to = sections.get(*ix).copied().unwrap_or(Section::Portfolio);
-                        this.show(to, window, cx);
-                    }))
-                    .children(names);
-                let account = portfolio.update(cx, |view, cx| view.account_controls(cx));
-                // The current section says how fresh it is; the account is
-                // the same in both.
-                let (status, body) = match (section, markets) {
-                    (Section::Markets, Some(markets)) => (
-                        markets.update(cx, |view, cx| view.status(cx)),
-                        // The order ticket opens from here and is the
-                        // portfolio's dialog: draw it over the section.
-                        div()
-                            .relative()
-                            .size_full()
-                            .child(markets.clone())
-                            .children(
-                                portfolio
-                                    .update(cx, |view, cx| view.dialog_layer(cx))
-                                    .map(|dialog| deferred(dialog).with_priority(3)),
-                            )
-                            .into_any_element(),
-                    ),
-                    // Funding's positions and rates are the portfolio's.
-                    (Section::Funding, _) => (
-                        portfolio.update(cx, |view, cx| view.freshness(cx)),
-                        funding.clone().into_any_element(),
-                    ),
-                    (Section::History, _) => (
-                        portfolio.update(cx, |view, cx| view.freshness(cx)),
-                        history.clone().into_any_element(),
-                    ),
-                    (Section::Risk, _) => (
-                        portfolio.update(cx, |view, cx| view.freshness(cx)),
-                        risk.clone().into_any_element(),
-                    ),
-                    (Section::Watcher, _) if self.watcher_section.is_some() => (
-                        portfolio.update(cx, |view, cx| view.freshness(cx)),
-                        self.watcher_section.clone().unwrap().into_any_element(),
-                    ),
-                    _ => (
-                        portfolio.update(cx, |view, cx| view.freshness(cx)),
-                        portfolio.clone().into_any_element(),
-                    ),
-                };
-                let end = h_flex()
-                    .gap_2()
-                    .child(status)
-                    .child(account)
-                    .into_any_element();
-                // The account in one line, under whichever section is shown.
-                let footer = portfolio.read(cx).footer();
-                (Some(switch), Some(end), body, Some(footer))
-            }
-        };
-
         // Until an environment is open the choosing screen is all there is.
-        // Once one is, Algos and Squawk sit beside the wallet's sections.
         let (switch, bar_end, body, footer) = match &self.stage {
             Stage::Choosing { view, .. } => (None, None, view.clone().into_any_element(), None),
             Stage::Open {
@@ -1333,41 +638,8 @@ impl Render for Desk {
                 room,
                 ..
             } => {
-                let wallet = self.wallet_sections();
-                // The book is the environment's Portfolio. The wallet's own
-                // portfolio, which still reads the venue, is named apart
-                // from it until that path is removed.
-                let mut names: Vec<&'static str> = vec![
-                    Room::Portfolio.name(),
-                    Room::Markets.name(),
-                    Room::Funding.name(),
-                    Room::History.name(),
-                    Room::Risk.name(),
-                    Room::Watcher.name(),
-                ];
-                match wallet.is_empty() {
-                    true => names.push("Wallet"),
-                    false => names.extend(wallet.iter().map(|s| match s {
-                        Section::Portfolio => "Wallet",
-                        other => other.name(),
-                    })),
-                }
-                let first_room = names.len();
-                names.extend([Room::Algos.name(), Room::Squawk.name()]);
-                let chosen = match (room, &self.screen) {
-                    (Some(Room::Portfolio), _) => 0,
-                    (Some(Room::Markets), _) => 1,
-                    (Some(Room::Funding), _) => 2,
-                    (Some(Room::History), _) => 3,
-                    (Some(Room::Risk), _) => 4,
-                    (Some(Room::Watcher), _) => 5,
-                    (Some(Room::Algos), _) => first_room,
-                    (Some(Room::Squawk), _) => first_room + 1,
-                    (None, Screen::Connected { section, .. }) => {
-                        6 + wallet.iter().position(|s| s == section).unwrap_or(0)
-                    }
-                    (None, Screen::Connect(_)) => 6,
-                };
+                let names: Vec<&'static str> = Room::ALL.iter().map(|r| r.name()).collect();
+                let chosen = Room::ALL.iter().position(|r| r == room).unwrap_or(0);
                 let tabs = TabBar::new("sections")
                     .segmented()
                     .small()
@@ -1376,9 +648,9 @@ impl Render for Desk {
                         this.show_tab(*ix, window, cx);
                     }))
                     .children(names);
-                match room {
-                    None => (Some(tabs), bar_end, body, footer),
-                    Some(shown) => {
+                {
+                    {
+                        let shown = *room;
                         let (status, last_read) = match shown {
                             Room::Portfolio => (book.read(cx).status_mark(), String::new()),
                             Room::Markets => (
@@ -1435,7 +707,6 @@ impl Render for Desk {
                     }
                 }
             }
-            Stage::Without => (switch, bar_end, body, footer),
         };
         let marker = self.environment_marker(cx);
 
@@ -1537,7 +808,7 @@ impl Desk {
     /// Which of the environment's own sections is showing.
     pub fn room(&self) -> Option<Room> {
         match &self.stage {
-            Stage::Open { room, .. } => *room,
+            Stage::Open { room, .. } => Some(*room),
             _ => None,
         }
     }
@@ -1555,43 +826,19 @@ impl Desk {
         self.settings.as_ref().map(|(view, _)| view.clone())
     }
 
-    /// The portfolio view, when an account is connected.
-    pub fn portfolio_view(&self) -> Option<Entity<Portfolio>> {
-        match &self.screen {
-            Screen::Connected { portfolio, .. } => Some(portfolio.clone()),
-            Screen::Connect(_) => None,
-        }
-    }
-
-    /// The Funding view, when an account is connected.
-    pub fn funding_view(&self) -> Option<Entity<Funding>> {
-        match &self.screen {
-            Screen::Connected { funding, .. } => Some(funding.clone()),
-            Screen::Connect(_) => None,
-        }
-    }
-
-    /// The History view, when an account is connected.
-    pub fn history_view(&self) -> Option<Entity<History>> {
-        match &self.screen {
-            Screen::Connected { history, .. } => Some(history.clone()),
-            Screen::Connect(_) => None,
-        }
-    }
-
-    /// The Risk view, when an account is connected.
-    pub fn risk_view(&self) -> Option<Entity<Risk>> {
-        match &self.screen {
-            Screen::Connected { risk, .. } => Some(risk.clone()),
-            Screen::Connect(_) => None,
-        }
-    }
-
-    /// The Markets view, once Markets has been opened.
+    /// Markets of the open environment.
     pub fn markets_view(&self) -> Option<Entity<Markets>> {
-        match &self.screen {
-            Screen::Connected { markets, .. } => markets.clone(),
-            Screen::Connect(_) => None,
+        match &self.stage {
+            Stage::Open { markets, .. } => Some(markets.clone()),
+            _ => None,
+        }
+    }
+
+    /// Risk of the open environment.
+    pub fn risk_view(&self) -> Option<Entity<Risk>> {
+        match &self.stage {
+            Stage::Open { risk, .. } => Some(risk.clone()),
+            _ => None,
         }
     }
 
@@ -1611,21 +858,19 @@ impl Desk {
         }
     }
 
-    /// The connection to the watcher, while there is one.
+    /// The connection to the watcher, while an environment is open.
     pub fn watcher_link(&self) -> Option<Entity<WatcherLink>> {
-        self.watcher.clone()
+        match &self.stage {
+            Stage::Open { watcher_link, .. } => Some(watcher_link.clone()),
+            _ => None,
+        }
     }
 
-    /// The Watcher section, while a watcher is connected.
+    /// The Watcher section, while an environment is open.
     pub fn watcher_section(&self) -> Option<Entity<WatcherSection>> {
-        self.watcher_section.clone()
-    }
-
-    /// Which section is shown, when an account is connected.
-    pub fn section(&self) -> Option<Section> {
-        match &self.screen {
-            Screen::Connected { section, .. } => Some(*section),
-            Screen::Connect(_) => None,
+        match &self.stage {
+            Stage::Open { watcher, .. } => Some(watcher.clone()),
+            _ => None,
         }
     }
 }

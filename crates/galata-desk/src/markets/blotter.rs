@@ -93,10 +93,7 @@ impl BlotterPanel {
                     .col_selectable(false)
             })
         });
-        let (portfolio, history, funding) = {
-            let m = model.read(cx);
-            (m.portfolio.clone(), m.history.clone(), m.funding.clone())
-        };
+        let portfolio = model.read(cx).portfolio.clone();
         let mut subscriptions = vec![cx.observe(&portfolio, |this, _, cx| this.refresh(cx))];
         // Selecting a row tells the linked panels its market.
         for (ix, table) in tables.iter().enumerate() {
@@ -106,12 +103,6 @@ impl BlotterPanel {
                 }
             }));
         }
-        if let Some(history) = &history {
-            subscriptions.push(cx.observe(history, |this, _, cx| this.refresh(cx)));
-        }
-        if let Some(funding) = &funding {
-            subscriptions.push(cx.observe(funding, |this, _, cx| this.refresh(cx)));
-        }
         Self {
             model,
             tab,
@@ -120,11 +111,6 @@ impl BlotterPanel {
             dock,
             _subscriptions: subscriptions,
         }
-    }
-
-    #[cfg(test)]
-    pub fn tab(&self) -> BlotterTab {
-        self.tab
     }
 
     /// Apply a linked panel's event: a filter. This never publishes.
@@ -180,13 +166,6 @@ impl BlotterPanel {
         cx.notify();
     }
 
-    /// The list a tab shows, for tests.
-    #[cfg(test)]
-    pub fn table(&self, tab: BlotterTab) -> Entity<TableState<Grid>> {
-        let ix = BlotterTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
-        self.tables[ix].clone()
-    }
-
     /// What the blotter saves in a layout: its tab.
     pub fn record(&self, cx: &App) -> PanelRecord {
         let mut record = self.dock.record(PanelKind::Blotter, None, None, cx);
@@ -202,21 +181,14 @@ impl BlotterPanel {
 /// A copy of the list `tab` mirrors, as its section has it now. A section
 /// not there yet gives an empty list.
 fn source(model: &Entity<MarketsModel>, tab: BlotterTab, cx: &mut App) -> Grid {
-    let (portfolio, history, funding) = {
-        let m = model.read(cx);
-        (m.portfolio.clone(), m.history.clone(), m.funding.clone())
-    };
+    let portfolio = model.read(cx).portfolio.clone();
     match tab {
         BlotterTab::Positions => portfolio.read(cx).positions_grid(cx).mirror(),
         BlotterTab::Orders => portfolio.read(cx).orders_grid(cx).mirror(),
-        BlotterTab::Trades => match history {
-            Some(history) => history.read(cx).trades_grid(cx).mirror(),
-            None => Grid::new(vec![Col::text("Trades", 200.)], "No trades"),
-        },
-        BlotterTab::Funding => match funding {
-            Some(funding) => funding.update(cx, |f, cx| f.blotter_grid(cx)),
-            None => Grid::new(vec![Col::text("Funding", 200.)], "No funding"),
-        },
+        // The book's trades and funding are History's and Funding's own
+        // sections; the blotter does not mirror them.
+        BlotterTab::Trades => Grid::new(vec![Col::text("Trades", 200.)], "No trades"),
+        BlotterTab::Funding => Grid::new(vec![Col::text("Funding", 200.)], "No funding"),
     }
 }
 

@@ -132,7 +132,7 @@ pub(super) fn open_listing_desk(
     listed: Vec<OrderRow>,
     mine: Vec<OpenOrder>,
 ) -> (Opened, gpui_kit::Entity<crate::desk::Desk>) {
-    let (window, desk, dir) = super::environment::open(cx, false);
+    let (window, desk, dir) = super::environment::open(cx);
     super::environment::list(cx, &desk);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);

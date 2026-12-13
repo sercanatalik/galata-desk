@@ -50,7 +50,7 @@ pub(super) fn open_with(
     Entity<Portfolio>,
     tempfile::TempDir,
 ) {
-    let (window, desk, dir) = super::environment::open(cx, false);
+    let (window, desk, dir) = super::environment::open(cx);
     super::environment::list(cx, &desk);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);

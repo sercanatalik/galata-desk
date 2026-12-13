@@ -1173,7 +1173,7 @@ impl BookFunding {
             ("venue-a".into(), "TKNA".into()),
             Resolution::Hour,
             Ok(RateHistory {
-                history: crate::funding::sample::history(end_ms, 24 * 30, false),
+                history: sample::history(end_ms, 24 * 30, false),
                 latest_ms: history::hour_of(end_ms),
             }),
             cx,
@@ -1198,5 +1198,71 @@ impl BookFunding {
             },
             cx,
         );
+    }
+}
+
+/// A made-up funding history, for screenshots.
+#[cfg(feature = "shot")]
+mod sample {
+    use galata_desk_core::funding::history::{HOUR_MS, History, hour_of};
+    use galata_desk_core::rust_decimal::Decimal;
+
+    /// `hours` of hourly rates ending at `end_ms`: mostly a small positive
+    /// rate, with days that spike either way. With `since_listing`, the
+    /// venue has nothing older.
+    pub fn history(end_ms: u64, hours: u64, since_listing: bool) -> History {
+        let end = hour_of(end_ms);
+        let first = end - (hours - 1) * HOUR_MS;
+        let mut seed: u64 = 20_261_118;
+        let mut next = move || {
+            seed = (seed * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+            seed as f64 / 4_294_967_296.
+        };
+        let spikes = [
+            (21, -12.),
+            (28, 22.),
+            (40, 16.),
+            (57, -8.),
+            (58, 15.),
+            (71, -9.),
+            (76, 26.),
+            (79, -34.),
+            (83, 42.),
+            (85, -16.),
+            (86, 50.),
+            (87, 20.),
+        ];
+        let days = hours.div_ceil(24);
+        let mut rows = Vec::new();
+        for day in 0..days {
+            // Counted from the oldest day of a 90-day window, so a shorter
+            // history shows that window's newest days.
+            let of_ninety = day + 90u64.saturating_sub(days);
+            let level = spikes
+                .iter()
+                .find(|(d, _)| *d == of_ninety)
+                .map(|(_, level)| *level)
+                .unwrap_or_else(|| 6. + next() * 7.);
+            let swing = (level.abs() * 0.5_f64).max(5.);
+            for hour in 0..24 {
+                let at = first + (day * 24 + hour) * HOUR_MS;
+                if at > end {
+                    break;
+                }
+                // In millionths, so the rate is a round decimal: 9 is 0.0009%.
+                let rate = (level + (next() - 0.5) * swing).round() as i64;
+                rows.push((at + 47, Decimal::new(rate, 6)));
+            }
+        }
+        let mut history = History::default();
+        // Asked from an hour earlier, a first row later than that says the
+        // venue has nothing older.
+        let from = if since_listing {
+            first - HOUR_MS
+        } else {
+            first
+        };
+        history.merge_page(from, rows);
+        history
     }
 }

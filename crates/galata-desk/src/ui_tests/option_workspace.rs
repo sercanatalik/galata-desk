@@ -314,19 +314,6 @@ fn a_compact_option_chart_shows_its_candles_and_line_without_axes(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn without_galata_markets_an_option_chart_says_so_rather_than_loading(cx: &mut TestAppContext) {
-    let (window, _markets, chart, _dir) = option_chart(cx, PUT, MarketPeriod::Day, false);
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(chart.read(cx).drawn_chart().0, "unavailable");
-        assert!(window.try_find("chart-unavailable").is_some());
-        assert!(window.try_find("chart-loading").is_none());
-        assert!(window.try_find("chart-loading-still").is_none());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
 fn a_failed_load_is_said_and_a_later_answer_draws_the_candles(cx: &mut TestAppContext) {
     let (window, markets, chart, _dir) = option_chart(cx, PUT, MarketPeriod::Day, true);
     let day = key(PUT, MarketPeriod::Day);
@@ -542,7 +529,7 @@ fn the_ticket_keeps_its_market_when_an_option_is_selected_on_its_channel(cx: &mu
             DockLayout::h_split().child(panel(PanelKind::Ticket, None, w, cx), None)
         });
     let staged = std::rc::Rc::new(Staged::new(Ok(())));
-    let portfolio = cx.update(|cx| desk.read(cx).portfolio_view().unwrap());
+    let portfolio = cx.update(|cx| desk.read(cx).environment_account());
     cx.update(|cx| portfolio.update(cx, |p, _| p.use_trading(staged.clone())));
     let _ = markets;
     cx.update_window(window.into(), |_, window, cx| {

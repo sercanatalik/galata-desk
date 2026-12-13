@@ -15,23 +15,21 @@
 //! the book's VaR (a hedge's negative, and said so), what no strategy
 //! accounts for, and the diversification; or why none is stated.
 //!
-//! With an environment open the section reads that environment's
-//! galata-markets, which admits this Mac by its Tailscale login: no address
-//! or token is kept for it ([`Risk::of_environment`]). Without one, the
-//! wallet's section reads the galata-markets whose address is saved in
-//! Settings and whose token is in the keychain; [`Risk::reconnect`] starts
-//! again after Settings change it. Either reads every 30 seconds.
+//! The section reads the open environment's galata-markets every 30
+//! seconds; it admits this Mac by its Tailscale login, so no address or
+//! token is kept for it ([`Risk::of_environment`]).
 
 use std::cell::RefCell;
 
 use galata_desk_core::market::feed::{Clock, system_clock};
 #[cfg(not(test))]
-use galata_desk_core::risk::{Client, RiskFeed};
-use galata_desk_core::risk::{MARKETS_TOKEN_NAME, Measurement, RiskError, RiskSnapshot};
+use galata_desk_core::risk::RiskFeed;
+use galata_desk_core::risk::{Measurement, RiskError, RiskSnapshot};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Task, TestSupportExt, Window, div, px};
 
+#[cfg(not(test))]
 use crate::Core;
 use crate::theme::Palette;
 use crate::ui;
@@ -43,7 +41,7 @@ pub const STALE_MS: u64 = 15 * 60 * 1000;
 /// What the section last drew, for tests.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drawn {
-    /// `not-connected`, `loading`, `unreachable`, `not-measured`,
+    /// `loading`, `unreachable`, `not-measured`,
     /// `measured` or `unmeasured`.
     pub state: &'static str,
     /// The cards along the top, as `name: value`.
@@ -95,11 +93,6 @@ pub struct Drawn {
 
 pub struct Risk {
     snapshot: RiskSnapshot,
-    /// An address and a token are saved, or an environment is open.
-    connected: bool,
-    /// It reads the open environment's galata-markets, and nothing in
-    /// Settings changes that.
-    environment: bool,
     clock: Clock,
     drawn: RefCell<Drawn>,
     #[cfg(not(test))]
@@ -108,21 +101,6 @@ pub struct Risk {
 }
 
 impl Risk {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
-            snapshot: RiskSnapshot::default(),
-            connected: false,
-            environment: false,
-            clock: system_clock(),
-            drawn: RefCell::new(Drawn::default()),
-            #[cfg(not(test))]
-            _feed: None,
-            _watch: Task::ready(()),
-        };
-        this.reconnect(cx);
-        this
-    }
-
     /// The open environment's Risk, read through `client`: `None` in a
     /// screenshot run, which is handed what it shows.
     pub fn of_environment(
@@ -132,8 +110,6 @@ impl Risk {
         #[cfg_attr(test, allow(unused_mut))]
         let mut this = Self {
             snapshot: RiskSnapshot::default(),
-            connected: true,
-            environment: true,
             clock: system_clock(),
             drawn: RefCell::new(Drawn::default()),
             #[cfg(not(test))]
@@ -172,37 +148,6 @@ impl Risk {
         });
     }
 
-    /// Read galata-markets as Settings now say: a new reader when an address
-    /// and token are saved, none otherwise. An environment's Risk is left
-    /// as it is.
-    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
-        if self.environment {
-            return;
-        }
-        let core = Core::get(cx);
-        let token = core.secrets.get(MARKETS_TOKEN_NAME).ok().flatten();
-        let url = core.markets_url.clone();
-        self.snapshot = RiskSnapshot::default();
-        self.connected = url.is_some() && token.is_some();
-        // The headless tests give the view its snapshots directly.
-        #[cfg(not(test))]
-        {
-            self._feed = None;
-            self._watch = Task::ready(());
-            if let (Some(url), Some(token)) = (url, token) {
-                let feed = {
-                    let _io = core.runtime.enter();
-                    RiskFeed::start(Client::new(url, token))
-                };
-                self.watch(&feed, cx);
-                self._feed = Some(feed);
-            }
-        }
-        #[cfg(test)]
-        let _ = (url, token);
-        cx.notify();
-    }
-
     pub fn set_snapshot(&mut self, snapshot: RiskSnapshot, cx: &mut Context<Self>) {
         self.snapshot = snapshot;
         cx.notify();
@@ -227,18 +172,6 @@ impl Risk {
     }
 
     fn body(&self, drawn: &mut Drawn) -> AnyElement {
-        if !self.connected {
-            drawn.state = "not-connected";
-            return ui::panel()
-                .id("risk-not-connected")
-                .test_support()
-                .p_5()
-                .gap_2()
-                .child(ui::label(
-                    "The book's risk comes from galata-markets. Connect it in Settings, under galata-markets, with its address and the desk's token.",
-                ))
-                .into_any_element();
-        }
         if let Some(problem) = &self.snapshot.problem {
             drawn.problem = problem.to_string();
         }
@@ -1047,10 +980,6 @@ impl Risk {
 
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
-    }
-
-    pub fn connected(&self) -> bool {
-        self.connected
     }
 }
 
