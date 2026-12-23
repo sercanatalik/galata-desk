@@ -254,7 +254,7 @@ fn placed_words(kind: Tpsl, at: Decimal, placed: Placed) -> (String, bool) {
         ),
         Placed::Unknown(why) => (
             format!(
-                "{what}: no answer from galata-markets ({why}). It may or may not have been placed; the orders are being reloaded."
+                "{what}: its outcome is unknown ({why}). It may or may not have been placed; the orders are being reloaded. Check them before placing it again."
             ),
             true,
         ),

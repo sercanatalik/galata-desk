@@ -19,7 +19,7 @@ markets it captures, the algos that trade it, the book's risk and what the
 watcher says. Orders you confirm are carried out by galata-exec. The desk
 holds no key, no token and no wallet, and sends no request to a venue.
 
-> **Status: 2.0, macOS only** (macOS 12 or later, Apple silicon and Intel).
+> **Status: 2.1, macOS only** (macOS 12 or later, Apple silicon and Intel).
 > It needs a Galata stack: it does not work on its own against a venue
 > account. What changed from 1.x is in [RELEASE-NOTES.md](RELEASE-NOTES.md).
 

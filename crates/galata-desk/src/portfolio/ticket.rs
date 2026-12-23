@@ -1802,7 +1802,7 @@ pub(super) fn report_placed(o: &OrderSummary, answered: Answered) -> Report {
         ),
         Placed::Unknown(why) => (
             format!(
-                "No answer from galata-markets ({why}). The order may or may not have gone through; positions and orders are being reloaded."
+                "The order's outcome is unknown ({why}). It may or may not have gone through; positions and orders are being reloaded. Check them before sending it again."
             ),
             None,
             true,

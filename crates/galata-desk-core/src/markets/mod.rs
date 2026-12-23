@@ -562,6 +562,17 @@ pub struct OrderLimits {
     pub missing: Vec<String>,
 }
 
+/// An addition to an answer, `None` where it is in a form this desk cannot
+/// read, so that it never costs the answer that carries it.
+fn if_readable<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// Supported enforcement for each order family.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ExecutionCapabilities {
@@ -576,8 +587,9 @@ pub struct ExecutionCapabilities {
 /// One execution account of the environment.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ExecAccount {
-    /// Present only for a named grant on a server reporting capabilities.
-    #[serde(default)]
+    /// Present only for a named grant on a server reporting capabilities, in
+    /// a form this desk can read.
+    #[serde(default, deserialize_with = "if_readable")]
     pub capabilities: Option<ExecutionCapabilities>,
     pub venue: String,
     pub alias: String,
@@ -685,6 +697,17 @@ pub fn ticket_accounts(
 #[cfg(test)]
 mod ticket_account_tests {
     use super::*;
+
+    #[test]
+    fn unreadable_capabilities_do_not_hide_the_account() {
+        let read: ExecAccount = serde_json::from_value(serde_json::json!({
+            "venue": "hyperliquid", "alias": "main", "kind": "shared",
+            "capabilities": {"version": 2, "orders": ["limit"]},
+        }))
+        .unwrap();
+        assert_eq!(read.alias, "main");
+        assert_eq!(read.capabilities, None);
+    }
 
     fn account(venue: &str, alias: &str, kind: &str, halted: Option<bool>) -> ExecAccount {
         let shared = kind == "shared";

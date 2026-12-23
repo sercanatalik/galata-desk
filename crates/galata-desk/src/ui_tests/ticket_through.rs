@@ -226,7 +226,11 @@ fn a_refusal_names_who_refused_and_a_silence_says_the_order_may_have_gone(cx: &m
         ),
         (
             Placed::Unknown("galata-markets did not answer".into()),
-            "No answer from galata-markets (galata-markets did not answer). The order may or may not have gone through; positions and orders are being reloaded.",
+            "The order's outcome is unknown (galata-markets did not answer). It may or may not have gone through; positions and orders are being reloaded. Check them before sending it again.",
+        ),
+        (
+            Placed::Unknown("galata-markets states its status as unknown".into()),
+            "The order's outcome is unknown (galata-markets states its status as unknown). It may or may not have gone through; positions and orders are being reloaded. Check them before sending it again.",
         ),
     ];
     for (answer, text) in cases {

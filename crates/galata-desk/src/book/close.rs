@@ -287,7 +287,7 @@ fn said(p: &PositionRow, to: &CloseTo, answered: Answered) -> (String, bool) {
         ),
         Placed::Unknown(why) => (
             format!(
-                "{name}: no answer from galata-markets ({why}). The close may or may not have been placed; positions and orders are being reloaded."
+                "{name}: the close's outcome is unknown ({why}). It may or may not have been placed; positions and orders are being reloaded. Check them before closing again."
             ),
             true,
         ),

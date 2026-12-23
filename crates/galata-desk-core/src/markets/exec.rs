@@ -84,8 +84,9 @@ pub struct ExecutionReport {
 /// What became of an order.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Outcome {
-    /// Absent on legacy servers.
-    #[serde(default)]
+    /// Absent on legacy servers, and where it is in a form this desk cannot
+    /// read: the order's status is still read.
+    #[serde(default, deserialize_with = "super::if_readable")]
     pub execution: Option<ExecutionReport>,
     pub client_order_id: String,
     #[serde(default)]
@@ -278,6 +279,22 @@ fn execution_report_is_optional_and_preserves_uncertainty() {
         (r.owner.as_str(), r.mode.as_str(), r.lifecycle.as_str()),
         ("desk", "native", "unknown")
     );
+}
+
+#[test]
+fn an_unreadable_report_does_not_hide_the_order() {
+    for execution in [
+        serde_json::json!({"version": 2, "state": "filled"}),
+        serde_json::json!("native"),
+        Value::Null,
+    ] {
+        let out: Outcome = serde_json::from_value(serde_json::json!({
+            "client_order_id": "a", "status": "filled", "execution": execution,
+        }))
+        .unwrap();
+        assert_eq!(out.status, "filled");
+        assert_eq!(out.execution, None);
+    }
 }
 
 #[test]

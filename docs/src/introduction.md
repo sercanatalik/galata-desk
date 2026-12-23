@@ -23,7 +23,7 @@ The project's home page: [galata desk](../).
 
 ## Status
 
-2.0, macOS only (macOS 12 or later, Apple silicon and Intel). It needs a
+2.1, macOS only (macOS 12 or later, Apple silicon and Intel). It needs a
 Galata stack: it does not work on its own against a venue account. What
 changed from 1.x is in
 [RELEASE-NOTES.md](https://github.com/sercanatalik/galata-desk/blob/main/RELEASE-NOTES.md).

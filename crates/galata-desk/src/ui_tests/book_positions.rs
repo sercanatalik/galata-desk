@@ -444,7 +444,7 @@ fn each_close_outcome_is_said(cx: &mut TestAppContext) {
         ),
         (
             Placed::Unknown("galata-markets did not answer".into()),
-            "NVDA: no answer from galata-markets (galata-markets did not answer). The close may or may not have been placed; positions and orders are being reloaded.",
+            "NVDA: the close's outcome is unknown (galata-markets did not answer). It may or may not have been placed; positions and orders are being reloaded. Check them before closing again.",
             true,
         ),
     ];
