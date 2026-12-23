@@ -562,9 +562,23 @@ pub struct OrderLimits {
     pub missing: Vec<String>,
 }
 
+/// Supported enforcement for each order family.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ExecutionCapabilities {
+    pub version: u32,
+    pub limit: String,
+    pub protection: String,
+    pub twap: String,
+    pub managed: String,
+    pub outage: String,
+}
+
 /// One execution account of the environment.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ExecAccount {
+    /// Present only for a named grant on a server reporting capabilities.
+    #[serde(default)]
+    pub capabilities: Option<ExecutionCapabilities>,
     pub venue: String,
     pub alias: String,
     /// `shared`, or `algo`: only its algos place there.
@@ -675,6 +689,7 @@ mod ticket_account_tests {
     fn account(venue: &str, alias: &str, kind: &str, halted: Option<bool>) -> ExecAccount {
         let shared = kind == "shared";
         ExecAccount {
+            capabilities: None,
             guard: None,
             venue: venue.into(),
             alias: alias.into(),

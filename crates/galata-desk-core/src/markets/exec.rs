@@ -71,9 +71,22 @@ pub struct CancelledAll {
     pub protective_included: bool,
 }
 
+/// A versioned observation, separate from the legacy status.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ExecutionReport {
+    pub version: u32,
+    pub owner: String,
+    pub lifecycle: String,
+    pub mode: String,
+    pub outage: String,
+}
+
 /// What became of an order.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Outcome {
+    /// Absent on legacy servers.
+    #[serde(default)]
+    pub execution: Option<ExecutionReport>,
     pub client_order_id: String,
     #[serde(default)]
     pub cloid: Option<String>,
@@ -245,4 +258,24 @@ impl Client {
     pub async fn open_orders(&self, venue: &str, alias: &str) -> Result<OpenOrders, MarketsError> {
         self.get(&orders(venue, alias)).await
     }
+}
+
+#[test]
+fn execution_report_is_optional_and_preserves_uncertainty() {
+    let mut body = serde_json::json!({"client_order_id":"a","status":"unknown"});
+    assert!(
+        serde_json::from_value::<Outcome>(body.clone())
+            .unwrap()
+            .execution
+            .is_none()
+    );
+    body["execution"] = serde_json::json!({"version":1,"owner":"desk","mode":"native","lifecycle":"unknown","outage":"reconcile_before_retry"});
+    let r = serde_json::from_value::<Outcome>(body)
+        .unwrap()
+        .execution
+        .unwrap();
+    assert_eq!(
+        (r.owner.as_str(), r.mode.as_str(), r.lifecycle.as_str()),
+        ("desk", "native", "unknown")
+    );
 }

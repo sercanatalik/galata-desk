@@ -315,7 +315,10 @@ fn account_health(algo: &Algo, account: Option<&ExecAccount>, now_ms: u64) -> He
         id: "health-account",
         name: "Account",
         word: word.into(),
-        line: guard,
+        line: match account.capabilities.as_ref().filter(|c| c.version == 1) {
+            Some(c) => format!("{guard} · TP/SL {} · TWAP {}", c.protection, c.twap),
+            None => guard,
+        },
         wrong,
     }
 }
