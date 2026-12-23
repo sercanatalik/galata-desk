@@ -279,3 +279,22 @@ fn execution_report_is_optional_and_preserves_uncertainty() {
         ("desk", "native", "unknown")
     );
 }
+
+#[test]
+fn shared_order_reports_preserve_legacy_status_and_guarantees() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../tests/order-reports.json")).unwrap();
+    for case in cases {
+        let out: Outcome = serde_json::from_value(case.clone()).unwrap();
+        assert_eq!(out.status, case["status"]);
+        assert_eq!(out.execution.is_some(), case.get("execution").is_some());
+        if let Some(report) = out.execution {
+            let expected = &case["execution"];
+            assert_eq!(report.version, 1);
+            assert_eq!(report.owner, expected["owner"]);
+            assert_eq!(report.lifecycle, expected["lifecycle"]);
+            assert_eq!(report.mode, expected["mode"]);
+            assert_eq!(report.outage, expected["outage"]);
+        }
+    }
+}
