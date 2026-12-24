@@ -1,5 +1,29 @@
 # Release notes
 
+## 2.1.1
+
+galata-desk 2.1.1 fixes what 2.1.0's redesign cut off, and says what to do when
+an order's outcome is unknown. It needs the same environment as 2.1.0.
+
+### Changed
+
+- **Unknown outcomes.** An order, a close or a take-profit or stop-loss whose
+  outcome is unknown now says to check your positions and orders before sending
+  it again.
+- **Execution reports.** A report or a statement of capabilities from
+  galata-markets in a form the desk cannot read no longer hides the order or
+  the account it came with. An algo's account check says what galata-exec
+  states of its TP/SL and TWAP support.
+- **The book** (the documentation) describes the redesign.
+
+### Fixed
+
+- **Portfolio.** An account's heading shows its net and gross in full, and
+  TP / SL is in view at the window's first size.
+- **Squawk.** Its panel is one column that scrolls: what is speaking and the
+  missed-clips notice are no longer squeezed.
+- **Watcher.** The alert switches are whole in the smallest window.
+
 ## 2.1.0
 
 galata-desk 2.1.0 is a redesign of every room. It needs the same environment as
