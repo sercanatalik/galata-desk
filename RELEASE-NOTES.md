@@ -8,18 +8,19 @@ galata-datawatch, and an older one shows them as unknown rather than wrong.
 
 ### Changed
 
-- **The frame.** Six sections down the side, and one footer under each room
-  saying which environment it reads and how old the reading is.
+- **The frame.** Six sections across the top, and one footer under each room
+  saying how galata-markets, galata-exec, the watcher and the voice service
+  stand, and how old the reading is.
 - **Choosing an environment.** The chooser says what each environment is and
   what signing in to it allows.
 - **Portfolio.** Four cards at the top; positions grouped by account, in USD
-  equivalent; each position says who made it: you, an algo, or outside the
-  desk.
+  equivalent; each open order says who placed it, and the last day's PnL is
+  split by who made it: you, an algo, or outside Galata.
 - **Markets.** Tiles grouped by asset class, coloured by their 24-hour PnL,
   each naming the venue its market is on. The chart draws the take profit
   dashed and the stop loss dotted and names its source and age. Live orders
-  and trade history sit under the chart. The ticket's review says what will
-  be sent, and the ticket says so when galata-exec has stopped.
+  and trade history sit under the chart. Each live order says what becomes
+  of it if galata-exec stops. The ticket's review says what will be sent.
 - **Algos.** Real and paper algos apart. Each algo's detail has a header, its
   four checks, its controls including Halt account, and tabs for Now, Past
   trades, Limits, Params and Changes. An algo whose status is not served
