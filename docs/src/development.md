@@ -28,8 +28,8 @@ through a headless window.
 Every section reads the open environment's galata-markets and nothing else:
 the Algos section every three seconds, Risk every 30 seconds, the book's
 history every five minutes, and live figures over galata-markets' streams.
-The History section asks for nothing until a tab is opened. No request goes
-to a venue.
+The footer's services are read every 15 seconds. The History section asks for
+nothing until a tab is opened. No request goes to a venue.
 
 ## Environment switches
 
@@ -52,9 +52,10 @@ GALATA_DESK_SHOT_STATE=demo ./target/debug/galata-desk
 
 `GALATA_DESK_SHOT_STATE` picks what to render, comma-separated. Each choice
 opens an invented environment with invented figures: `demo` on Algos,
-`book=1` on Portfolio, `markets=1`, `history=1`, `funding=1` and `squawk=1`
-on those sections, and `real=1` makes it one that trades real accounts. A
-screenshot run reads no galata-markets and remembers nothing, so a published
+`book=1` on Portfolio, `history=1` on History, `funding=1` on its Funding tab,
+`squawk=1` on Watcher with Squawk's panel, and `markets=1` on Markets, which
+has no invented markets and shows empty; `real=1` makes the environment one
+that trades real accounts. A screenshot run reads no galata-markets and remembers nothing, so a published
 picture shows no account, position or figure of a real deployment.
 
 ## A packaged app
@@ -73,7 +74,7 @@ built it. `--universal` builds it for Apple silicon and Intel, and
 Set the version in the root `Cargo.toml`, merge it, then tag that commit:
 
 ```sh
-git tag v2.0.0 && git push origin v2.0.0
+git tag v2.1.0 && git push origin v2.1.0
 ```
 
 The **Release** workflow builds the universal app on macOS and attaches the

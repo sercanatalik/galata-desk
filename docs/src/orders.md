@@ -18,8 +18,9 @@ position. Options are watched in Markets, not traded.
 
 - **The account.** The venue follows the market; you choose which of that
   venue's accounts to trade from, and the desk remembers the last one per
-  venue. An algo's account is listed and cannot be chosen. Where no account
-  on the venue takes your login's orders, the ticket says so.
+  venue. Each is marked **REAL**. An algo's account is listed and cannot be
+  chosen. Where no account on the venue takes your login's orders, the ticket
+  says so.
 - **Market** fills at once at no worse than 5% from the mid, or not at all.
   **Limit** rests at your price (**Mid** fills in the mid).
 - Size is entered in **USD** by default, or in the coin. Dollars become a
@@ -32,20 +33,24 @@ position. Options are watched in Markets, not traded.
   [Settings](settings.md)) fill in that many dollars of order value.
 - **Reduce only**, and an optional **take-profit / stop-loss** carried by the
   order and taking effect once it fills.
-- **Strategy**: the name the order is booked under. Empty is the venue's
-  name. A name holds letters, digits, `-` and `_` only, at most 64.
+- **Strategy**: the name the order is booked under. Left empty, the order is
+  **By hand (desk)**, filed under the venue's name. A name holds letters,
+  digits, `-` and `_` only, at most 64.
 - The ticket shows the position, the leverage where one is held, the order's
   value and its share of your login's order and holding limits. It checks
   the size step, price precision, the venue's minimum and the take-profit and
-  stop-loss sides before sending. One line says exactly what will be sent.
+  stop-loss sides before sending. One line says exactly what will be sent, and
+  the button names it in dollars: **Review: Buy $10,000 BTC**.
 - After you confirm, the ticket shows the answer: filled with its average
-  price, resting, refused with the reason, or unknown. Each order carries an
+  price, resting, refused with the reason, or unknown. Where it is unknown,
+  check your positions and orders before sending it again. Each order carries an
   id of its own, so an order sent again under the same id is not placed
   twice.
 
 ## Open orders
 
-From the Portfolio **Open orders** tab, or a market's position panel:
+From the Portfolio **Open orders** tab, **Live orders** in Markets, or a
+market's position panel:
 
 - **Cancel** an order, or **Cancel all**. In the position panel, Cancel all
   covers only that market.
@@ -79,5 +84,11 @@ to a position or reverse it.
   size, its holding per instrument, its price band and its rate.
 - A take-profit or stop-loss you place keeps resting through galata-exec's
   restarts, its guard and a halt of the account.
+- **If exec stops**, on every open order, says what becomes of it when
+  galata-exec stops. Your take-profits and stop-losses on a shared account
+  keep resting, and so does an order placed outside Galata. Every other
+  Galata order is cancelled, and on an algo's account all of them are.
 - The desk shows the answer it gets. When none comes back, it says the
-  outcome is unknown and reloads. It never retries on its own.
+  outcome is unknown and reloads. It never retries on its own. The order may
+  have gone through, so check your positions and orders before you send it
+  again.

@@ -19,14 +19,27 @@ one at a time, and everything on screen is that environment's.
 ## Finding them
 
 The desk reads this Mac's Tailscale status and asks each of your online
-devices whether galata-markets answers there. Each that does is listed under
-the name it gives itself, with whether it trades real accounts and how its
-services report. An environment that does not admit this Mac's Tailscale
-login is listed, and says so.
+devices whether galata-markets answers there. The chooser lists each under
+the name it gives itself, with one tag and a line on how its services report:
 
-Where nothing can be opened, the chooser says why, in its own words:
+- **REAL ACCOUNTS**: it trades real accounts, or does not say whether it does.
+- **PAPER ONLY**: it trades paper accounts only.
+- **NOT ANSWERING**: it is on the tailnet, but its health check did not answer.
 
-- Tailscale is not installed on this Mac;
+An environment that does not admit this Mac's Tailscale login is listed, and
+says so.
+
+**What this sign-in allows** states what the environment you pick grants your
+login: what it may read, whether it may switch algos, whether it may halt an
+execution account, and which accounts it may place real orders on. An
+environment that does not state its grants says so, and the panel lists what
+the desk is built to do instead. Any device signed in to the tailnet as you
+has the same rights.
+
+Where nothing can be opened, the chooser lists every cause it checks and
+marks the one that applies, with what to do:
+
+- Tailscale is not installed on this Mac, or cannot be read;
 - Tailscale is stopped on this Mac;
 - Tailscale is signed out on this Mac;
 - no device of yours on the tailnet answered as galata-markets;
@@ -34,9 +47,11 @@ Where nothing can be opened, the chooser says why, in its own words:
 
 ## Opening one
 
-Choose an environment to open it. Its name is shown in the top bar, marked
-**REAL ACCOUNTS** where it trades them, and in every confirmation the desk
-asks for. The desk remembers the last environment you opened.
+Press **Open** beside an environment's name to open it. Its name is shown in
+the top bar, marked **REAL ACCOUNTS** where it trades them, and in every confirmation the desk
+asks for. The desk remembers the last environment you opened and offers it
+first. At the next start it opens that one by itself only if it states that it
+trades no real account; any other always waits for your choice.
 
 No address, token or key is entered or stored. galata-markets admits this Mac
 by the Tailscale login of the device that asks, which Tailscale Serve states

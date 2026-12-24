@@ -1,11 +1,26 @@
 # Risk
 
 The whole book's risk across every venue, as the open environment's
-galata-markets serves it. The desk computes no risk figure and asks no venue
-for one: galata-risk measures the book, and the section shows its newest
-measurement. The section only reads data: it has no control that trades.
+galata-markets serves it. galata-risk measures the book, and the section shows
+its newest measurement: the desk computes no VaR, exposure or greek, and asks
+no venue for one. The section only reads data: it has no control that trades.
 
-## What it shows
+## At a glance
+
+- **VaR 99%, 1 day** and **Gross exposure**, each against its limit: the
+  share used, and whether it is within the limit, close to it (from 85%) or
+  breached. Where no limit is set, it says so.
+- **Net delta**: the book's net exposure, long or short, and its share of
+  gross.
+- **By sub-book**: each sub-book's accounts, gross, net, VaR alone and vega,
+  then the whole book. Sub-books' VaRs do not add up to the book's, because
+  positions offset each other.
+- **What protects the book**: how many positions have a stop, how many
+  protective orders are resting, and how many execution accounts are halted.
+  The desk counts these from what Portfolio reads, and each is unknown until
+  read.
+
+## In detail
 
 - **1-day VaR 99%**: how much the book could lose in a day at 99%, from
   galata-quant's EWMA covariance (λ 0.94) over the held factors' daily
@@ -36,6 +51,10 @@ measurement. The section only reads data: it has no control that trades.
   move) and the vega loss at a stated rise or fall in implied volatility
   (5 points unless the environment's configuration sets another), per
   underlying and in total. Neither is added to the VaR.
+- **Each underlying's options**: delta, gamma, vega and theta in USD, a ladder
+  of net delta, P&L and gamma as spot moves with each option's volatility
+  held, and the nearest expiries with what each carries. An option past its
+  expiry is listed as awaiting settlement.
 - **Stablecoins**: USDC and the like, listed with no price risk.
 - **Limits**: each limit's state (`not set`, `within`, `breached` or
   `unmeasured`). Limits are set in the environment's configuration, not

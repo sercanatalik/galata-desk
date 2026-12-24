@@ -2,6 +2,9 @@
 
 ![Markets](images/markets.png)
 
+This picture and the workspace's below were taken with 1.x. 2.1 groups the
+tiles by asset class and adds live orders and trade history under the chart.
+
 ## Tiles
 
 A heatmap of the markets the open environment watches. **+ Add market** adds
@@ -34,12 +37,18 @@ shared list, once; any it refuses are named.
 - **While galata-markets cannot be reached** the tiles stay as last received
   and adding and removing are disabled until it answers again.
 
-- Each tile shows the last price, the change and volatility over the period
-  you pick, and a dot when a position is held there.
-- A held market's tile also shows the position's value and its 30-day,
-  year-to-date and all-time PNL.
+How the tiles read:
+
+- **Grouped by asset class**: crypto, equities, commodities, indices, FX, then
+  other, as galata-markets states each market's class. Each group's heading
+  gives its number of markets and its 24-hour PnL, or flat.
+- Each tile names its venue and shows the last price, the change and
+  volatility over the period you pick, and a dot when a position is held
+  there.
+- It also shows the position's value and the book's PNL in that market over
+  24 hours. The longer windows are in the position panel.
 - Tiles sort by change, volatility, funding or name, and are coloured by
-  change, volatility or funding.
+  change, volatility, funding or 24-hour PnL.
 
 Selecting a tile opens the panel above the tiles: market details on the left,
 the chart in the middle and the position on the right.
@@ -56,11 +65,15 @@ maximum leverage. **Buy / Long** and **Sell / Short** open the
 A candlestick chart over the selected period.
 
 - Your own fills are marked **B** where you bought and **S** where you sold.
-- Your resting orders are tagged at their prices on the right.
+- Your resting orders are tagged at their prices on the right. A take-profit
+  is a dashed line and a stop-loss a dotted one, each named with its price.
 - While you hold a position, a dashed line marks its entry price, labelled
   with the price and the signed size.
 - The [watcher](watcher.md)'s armed call levels are dashed amber lines tagged
   **Alert**.
+
+Under the chart, a line names the venue and says how old the newest price is,
+in amber once it is stale.
 
 Right-clicking the chart offers **Alert at** the price under the pointer.
 Right-clicking a tile offers **Alert for** that market at its last price.
@@ -103,6 +116,19 @@ Pressing it opens a menu that:
 
 The bell is disabled while the environment's watcher cannot be reached.
 
+## Live orders and trade history
+
+A grid under the market panel, on two tabs:
+
+- **Live orders**: the book's open orders, each with who placed it and
+  whether it keeps resting or is cancelled **if exec stops**
+  ([Orders](orders.md#what-protects-an-order)). Only your own have controls.
+- **Trade history**: the book's fills, newest first, each with who placed the
+  order.
+
+**All markets** or **This market** chooses which are listed. On Trade history,
+**Open full history** opens [History](history.md).
+
 ## Fullscreen workspace
 
 ![The fullscreen workspace](images/workspace.png)
@@ -129,8 +155,9 @@ largest panel:
 - **Position**: the position held in a market.
 - **Order ticket**: the ticket, docked. There is only ever one; while it is
   there, Buy and Sell fill it in instead of opening it over the screen.
-- **Blotter**: Positions, Open orders, Trade history and Funding, as Portfolio,
-  History and Funding show them, with the same buttons and confirmations.
+- **Blotter**: Positions, Live orders and Trade history, with the same buttons
+  and confirmations as elsewhere. Its Funding tab lists nothing yet: funding
+  is in [History](history.md). **This market** follows its link channel.
 
 Drag a panel by its header onto another panel's edge to split that panel, or
 onto its centre to make tabs; Escape cancels. Drag the dividers to resize, down

@@ -139,12 +139,12 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
         </div>
       </div>
       <a class="shot" href="assets/screenshots/workspace.png"><img src="assets/screenshots/workspace.png" width="2960" height="1920" alt="Markets in fullscreen: the watchlist with Derive options beside Hyperliquid perpetuals, an option's detail and its mark candles with implied volatility, and a Hyperliquid position and chart"></a>
-      <p class="caption">Markets in fullscreen: Derive options beside perpetuals, an option's mark candles with implied volatility, and a position. Taken with 1.x against a public account; 2.0 lays Markets out the same way.</p>
+      <p class="caption">Markets in fullscreen: Derive options beside perpetuals, an option's mark candles with implied volatility, and a position. Taken with 1.x against a public account; the workspace's tiles and blotter have changed since.</p>
     </div>
   </div>
 
   <div class="notice">
-    <div class="wrap"><p><strong>Status: 2.0, macOS only.</strong> macOS 12 or later, on Apple silicon and Intel Macs. It needs a Galata stack whose galata-markets admits this Mac by its Tailscale login: it does not work on its own against a venue account.</p></div>
+    <div class="wrap"><p><strong>Status: 2.1, macOS only.</strong> macOS 12 or later, on Apple silicon and Intel Macs. It needs a Galata stack whose galata-markets admits this Mac by its Tailscale login: it does not work on its own against a venue account.</p></div>
   </div>
 
   <section id="sections">
@@ -154,17 +154,17 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
       <div class="row">
         <div>
           <h3>Portfolio</h3>
-          <p>Every real account the environment trades, on every venue: value, margin, a value/PNL chart, and tabs for positions, balances and open orders, each row by its account.</p>
+          <p>Every real account the environment trades, on every venue: value, margin, a value/PNL chart, positions grouped by account, open orders, balances, and who made the day's PnL. Pictured with invented figures.</p>
           <a class="more" href="docs/portfolio.html">Portfolio in the docs →</a>
         </div>
-        <a class="shot" href="assets/screenshots/portfolio.png"><img src="assets/screenshots/portfolio.png" width="2960" height="1920" loading="lazy" alt="Portfolio: account value, breakdown, PNL chart and positions"></a>
+        <a class="shot" href="assets/screenshots/portfolio.png"><img src="assets/screenshots/portfolio.png" width="2960" height="1920" loading="lazy" alt="Portfolio: four cards, the value chart and positions grouped by account"></a>
       </div>
 
       <div class="row flip">
         <a class="shot" href="assets/screenshots/markets.png"><img src="assets/screenshots/markets.png" width="2960" height="1920" loading="lazy" alt="Markets: the selected market's detail, candlestick chart and position above heatmap tiles, Derive options among them"></a>
         <div>
           <h3>Markets</h3>
-          <p>A heatmap of the markets the environment watches. Selecting one shows its details, a candlestick chart with fills and entry price, and a position panel with PNL, last trade, open orders and alerts.</p>
+          <p>A heatmap of the markets the environment watches, grouped by asset class, with live orders and trade history. Selecting one shows its details, a candlestick chart with fills and entry price, and a position panel with PNL, last trade, open orders and alerts.</p>
           <p>Derive options are watched beside perpetuals: their mark as candles with an implied-volatility line, trades marked on them, and the position, read only.</p>
           <a class="more" href="docs/markets.html">Markets in the docs →</a>
         </div>
@@ -173,32 +173,32 @@ footer .links { margin-left: auto; display: flex; gap: 18px; }
       <div class="cards">
         <div class="card" id="risk">
           <h3>Risk</h3>
-          <p>The whole book across every venue, as galata-risk measures it: one-day VaR at 99%, gross exposure, each factor's and each strategy's share of VaR, and each limit's state.</p>
+          <p>The whole book across every venue, as galata-risk measures it: one-day VaR at 99% and gross against their limits, net delta, sub-books, each factor's and each strategy's share of VaR, and each limit's state.</p>
           <a class="more" href="docs/risk.html">Risk →</a>
         </div>
         <div class="card">
           <h3>Funding</h3>
-          <p>What the book's positions pay and earn, current rates, and each market's rate over time.</p>
+          <p>A tab of History: what the book's positions pay and earn, current rates, and each market's rate over time.</p>
           <a class="more" href="docs/funding.html">Funding →</a>
         </div>
         <div class="card">
           <h3>History</h3>
-          <p>Trades, orders, funding payments, deposits and withdrawals, with CSV export.</p>
+          <p>Fills, orders, funding and transfers, by account, each fill and order with who placed it, with CSV export.</p>
           <a class="more" href="docs/history.html">History →</a>
         </div>
         <div class="card">
           <h3>Watcher</h3>
-          <p>The environment's galata-watcher, reached through galata-markets: edit its call levels, stop alerts and liquidation distance. Levels are drawn on the chart.</p>
+          <p>The environment's galata-watcher, reached through galata-markets: edit its call levels, stop alerts and liquidation distance, and see positions near liquidation and the risk limits. Levels are drawn on the chart.</p>
           <a class="more" href="docs/watcher.html">Watcher →</a>
         </div>
         <div class="card">
           <h3>Algos</h3>
-          <p>The environment's algos, real and paper: their state, PnL, holdings, orders, limits and params, with pause, enable and reset asked for once and followed until the runner agrees.</p>
+          <p>The environment's algos, real and paper: their state, checks, PnL, holdings, orders, limits and params, with pause, enable, halt and reset asked for once and followed until the runner agrees.</p>
           <a class="more" href="docs/algos.html">Algos →</a>
         </div>
         <div class="card">
           <h3>Squawk</h3>
-          <p>The watcher's messages, spoken by the voice service as they arrive, playing whichever section is shown.</p>
+          <p>The watcher's messages, spoken by the voice service as they arrive, playing whichever section is shown and controlled from Watcher.</p>
           <a class="more" href="docs/squawk.html">Squawk →</a>
         </div>
         <div class="card">

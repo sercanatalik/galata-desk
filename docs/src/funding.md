@@ -1,5 +1,7 @@
 # Funding
 
+Funding is a tab of [History](history.md). It shows:
+
 - What the book's positions pay and earn per hour and per day at current
   rates, and what each has paid or earned since it opened.
 - What the book's accounts were paid and paid out, by account and market,

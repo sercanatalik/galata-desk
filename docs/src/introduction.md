@@ -14,18 +14,20 @@ holds no key, no token and no wallet, and sends no request to a venue.
 
 ![Markets: market detail, chart and position panel above heatmap tiles](images/markets.png)
 
-![Portfolio: account value, breakdown, PNL chart and positions](images/portfolio.png)
+![Portfolio: four cards, the value chart and positions grouped by account](images/portfolio.png)
 
-The screenshots were taken with 1.x against a public account; 2.0 lays the
-sections out the same way.
+The Portfolio picture is 2.1 with invented figures. The Markets picture was
+taken with 1.x against a public account: 2.1 groups the tiles by asset class
+and puts live orders and trade history under the chart.
 
 The project's home page: [galata desk](../).
 
 ## Status
 
 2.1, macOS only (macOS 12 or later, Apple silicon and Intel). It needs a
-Galata stack: it does not work on its own against a venue account. What
-changed from 1.x is in
+Galata stack: it does not work on its own against a venue account. Some of
+2.1's figures need a galata-markets from the same release; an older one shows
+them as unknown. What changed in each version is in
 [RELEASE-NOTES.md](https://github.com/sercanatalik/galata-desk/blob/main/RELEASE-NOTES.md).
 
 ## Part of Galata

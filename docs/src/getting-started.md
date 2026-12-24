@@ -57,10 +57,28 @@ applications' keychain entries are not touched.
 
 ## Reading the screen
 
+- The top bar has six sections: [Portfolio](portfolio.md),
+  [Markets](markets.md), [Algos](algos.md), [Risk](risk.md),
+  [History](history.md) and [Watcher](watcher.md). [Funding](funding.md) is a
+  tab of History, and [Squawk](squawk.md)'s panel is in Watcher.
 - The open environment's name is in the top bar, marked **REAL ACCOUNTS**
-  where it trades them.
+  where it trades them and **NOT ANSWERING** while it does not answer.
+- What the desk cannot read says **unknown**, never zero and never ok.
 - Gains are blue and losses orange, and every signed figure carries a `+` or
   `-`.
 - While data is loading, placeholders stand in, never zeros.
 - If the environment stops answering, the last figures stay on screen with
   their time, and actions that would send something are disabled.
+
+## The footer
+
+One footer stays under every section:
+
+- **Squawk on** or **Squawk muted**, with the last clip spoken and when.
+  Pressing it opens Watcher, where Squawk is controlled.
+- **galata-markets**: how long ago it answered, amber past 30 seconds.
+- **galata-exec**: `ok`, or its state on each venue.
+- **watcher** and **voice**: whether each service answers.
+
+A filled dot is ok, a triangle is a warning or a service that is down, and a
+hollow ring is unknown.

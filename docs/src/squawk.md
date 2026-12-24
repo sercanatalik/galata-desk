@@ -21,11 +21,23 @@ environment's galata-markets, like the watcher.
 - A replay holds new arrivals back, except risk.
 - With the sound muted, clips pass through as if heard.
 
-## The section
+## The panel
 
-Each topic can be switched on or off, the volume set and any entry replayed.
-Where it left off is kept for each environment, since each voice service
-numbers its own entries.
+Squawk has no section of its own. Its panel is on the right of
+[Watcher](watcher.md), and the footer under every section says whether it is
+on or muted and what it spoke last; pressing that opens Watcher.
+
+- **Topics**: four switches, for market updates, algo trades, book and risk
+  alerts, and ops messages. Book and risk share one switch. **Mute all**
+  silences everything.
+- **Playback**: pause, skip, go back, clear the queue, set the volume, and
+  **Replay last**. Choose any entry in the day's list to hear it again.
+- **Voice service**: whether it answers and its models are ready, and whether
+  a market update names three movers or five.
+
+The topic switches, and where Squawk left off, are kept for each environment.
+One not opened before starts with the switches last used. Switching
+environment stops the clips at once, and nothing queued carries over.
 
 Nothing about an algo is sent to the voice service: the desk reads its feed
 and its clips, and writes one setting of Squawk's own, how many movers a

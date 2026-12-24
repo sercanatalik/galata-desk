@@ -19,7 +19,7 @@ State is in `~/Library/Application Support/galata-desk/`:
 
 | File | Holds |
 |---|---|
-| `settings.json` | The quick sizes, and where Squawk left off in each environment. |
+| `settings.json` | The quick sizes, Squawk's volume, and its topic switches and where it left off in each environment. |
 | `watchlist.json` | The last watchlist received from the environment, and the selected market. |
 | `environment.json` | The environment opened last. |
 | `ticket-accounts.json` | The account the order ticket last traded from, per venue. |

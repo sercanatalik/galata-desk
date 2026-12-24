@@ -21,7 +21,7 @@ holds no key, no token and no wallet, and sends no request to a venue.
 
 > **Status: 2.1, macOS only** (macOS 12 or later, Apple silicon and Intel).
 > It needs a Galata stack: it does not work on its own against a venue
-> account. What changed from 1.x is in [RELEASE-NOTES.md](RELEASE-NOTES.md).
+> account. What changed in each version is in [RELEASE-NOTES.md](RELEASE-NOTES.md).
 
 ## What it needs
 
@@ -82,7 +82,7 @@ and says once what it removed.
 - **Finding them.** The desk reads this Mac's Tailscale status and asks each
   of your online devices whether galata-markets answers there. Each that does
   is listed under the name it gives itself, with whether it trades real
-  accounts.
+  accounts, and what your login is granted there.
 - **Opening one.** You choose. Its name is shown in the top bar, marked
   **REAL ACCOUNTS** where it trades them, and in every confirmation.
 - **Switching.** **Switch** closes every stream and drops every section of the
@@ -95,14 +95,15 @@ Every section reads the open environment's galata-markets and nothing else.
 
 | Section | Shows |
 |---|---|
-| Portfolio | every real account's value, margin, positions and open orders; the PnL chart; close, cancel, amend, and a position's take-profit and stop-loss |
-| Markets | the instruments the environment captures, Derive options beside perpetuals, charts, the order ticket |
-| Funding | what the book's positions pay and earn, and each market's rate over time |
-| History | what the book's accounts did: trades, orders, funding, transfers |
-| Risk | the book's VaR, gross, factors, limits, options' greeks and each strategy's share, as galata-risk measures it |
-| Watcher | what galata-watcher alerts on: call levels, stop alerts, near liquidation |
-| Algos | the environment's algos: real and paper, their state, holdings, orders, limits and params |
-| Squawk | the voice service's clips, playing whichever section is shown |
+| Portfolio | every real account's value, margin, positions by account and open orders; the value and PnL chart; who made the day's PnL; close, cancel, amend, and a position's take-profit and stop-loss |
+| Markets | the instruments the environment captures by asset class, Derive options beside perpetuals, charts, live orders and trade history, the order ticket |
+| Algos | the environment's algos, real and paper: their state, checks, holdings, orders, limits, params and changes |
+| Risk | the book's VaR and gross against their limits, net delta, sub-books, factors, options' greeks and each strategy's share, as galata-risk measures it |
+| History | what the book's accounts did and who placed it: fills, orders, transfers, and funding with each market's rate over time |
+| Watcher | what galata-watcher alerts on: call levels, near liquidation, risk limits, stop alerts; and Squawk, the voice service's clips, which play whichever section is shown |
+
+One footer under every section says how galata-markets, galata-exec, the
+watcher and the voice service stand.
 
 A paper account is shown only in Algos, with the algo that trades it.
 
@@ -139,7 +140,7 @@ Every Galata repository is listed in
 
 The book in [`docs/`](docs/src/SUMMARY.md), also at
 [sercanatalik.github.io/galata-desk](https://sercanatalik.github.io/galata-desk/),
-describes 2.0 section by section.
+describes 2.1 section by section.
 [Development](docs/src/development.md) covers building and testing.
 
 ## Licence
