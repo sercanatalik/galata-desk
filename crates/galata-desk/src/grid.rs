@@ -16,10 +16,10 @@ use std::rc::Rc;
 use galata_desk_core::rust_decimal::Decimal;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
+use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, ElementId, Hsla, SharedString, Window, div, px};
+use gpui_kit::{App, Context, ElementId, Entity, Hsla, SharedString, Window, div, px};
 
 use crate::theme::{MONO, Palette};
 
@@ -88,6 +88,8 @@ pub type OnPress = Rc<dyn Fn(&'static str, u64, &mut Window, &mut App)>;
 pub struct Cell {
     parts: Vec<(SharedString, Tone)>,
     buttons: Vec<RowButton>,
+    /// A row's first cell whose words run on over the blank cells after it.
+    spans: bool,
 }
 
 impl Cell {
@@ -95,6 +97,7 @@ impl Cell {
         Self {
             parts: vec![(text.into(), tone)],
             buttons: Vec::new(),
+            spans: false,
         }
     }
 
@@ -103,6 +106,7 @@ impl Cell {
         Self {
             parts: Vec::new(),
             buttons,
+            spans: false,
         }
     }
 
@@ -118,6 +122,18 @@ impl Cell {
     pub fn and(mut self, text: impl Into<SharedString>, tone: Tone) -> Self {
         self.parts.push((text.into(), tone));
         self
+    }
+
+    /// Let the words run on over the blank cells after this one, up to the
+    /// first that is not blank or is pinned: a heading of the rows below it.
+    /// For a row's first cell.
+    pub fn spanning(mut self) -> Self {
+        self.spans = true;
+        self
+    }
+
+    fn is_blank(&self) -> bool {
+        self.parts.is_empty() && self.buttons.is_empty()
     }
 
     /// Buttons after the cell's text: a value with its edit control.
@@ -351,6 +367,18 @@ impl Grid {
         self.order.get(row_ix).and_then(|&ix| self.rows.get(ix))
     }
 
+    /// Where the row's first cell runs on into the cell at `col_ix`: its
+    /// words, and how far left of this cell they begin. The table clips each
+    /// cell to its column, so each draws its own stretch of the words.
+    fn run_on(&self, row_ix: usize, col_ix: usize) -> Option<(&Cell, f32)> {
+        let row = self.row(row_ix)?;
+        let first = row.first().filter(|c| c.spans && col_ix > 0)?;
+        let free = (1..=col_ix).all(|ix| {
+            row.get(ix).is_some_and(Cell::is_blank) && self.cols.get(ix).is_some_and(|c| !c.pinned)
+        });
+        free.then(|| (first, self.cols[..col_ix].iter().map(|c| c.width).sum()))
+    }
+
     /// A column's cells as drawn, top to bottom, for tests.
     #[cfg(test)]
     pub fn column_texts(&self, col_ix: usize) -> Vec<String> {
@@ -359,6 +387,22 @@ impl Grid {
             .map(Cell::plain)
             .collect()
     }
+}
+
+/// Keep the grid's widths those its user dragged the columns to: a spanning
+/// cell is drawn by them, and a refresh does not put the first widths back.
+pub fn follow_widths(table: &Entity<TableState<Grid>>, cx: &mut App) {
+    cx.subscribe(table, |table, event: &TableEvent, cx| {
+        if let TableEvent::ColumnWidthsChanged(widths) = event {
+            table.update(cx, |t, cx| {
+                for (col, width) in t.delegate_mut().cols.iter_mut().zip(widths) {
+                    col.width = f32::from(*width);
+                }
+                cx.notify();
+            });
+        }
+    })
+    .detach();
 }
 
 impl TableDelegate for Grid {
@@ -400,6 +444,28 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        if let Some((first, before)) = self.run_on(row_ix, col_ix) {
+            return div()
+                .relative()
+                .size_full()
+                .child(
+                    h_flex()
+                        .absolute()
+                        .top_0()
+                        .left(px(-before))
+                        .gap_2()
+                        .font_family(MONO)
+                        .text_size(px(12.5))
+                        .whitespace_nowrap()
+                        .children(first.parts.iter().map(|(text, tone)| {
+                            div()
+                                .flex_shrink_0()
+                                .text_color(tone.color())
+                                .child(text.clone())
+                        })),
+                )
+                .into_any_element();
+        }
         let numeric = self.cols[col_ix].numeric;
         let Some(cell) = self.row(row_ix).and_then(|r| r.get(col_ix)) else {
             return div().into_any_element();
@@ -495,5 +561,42 @@ impl TableDelegate for Grid {
             .justify_center()
             .text_color(Palette::faint())
             .child(self.empty.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spanning_cell_runs_on_over_blank_cells_only() {
+        let mut grid = Grid::new(
+            vec![
+                Col::text("A", 100.),
+                Col::text("B", 50.),
+                Col::number("C", 40.),
+                Col::number("D", 60.).pinned(),
+            ],
+            "none",
+        );
+        let blank = Cell::default;
+        grid.set_rows(vec![
+            vec![Cell::text("heading").spanning(), blank(), blank(), blank()],
+            vec![
+                Cell::text("heading").spanning(),
+                blank(),
+                Cell::text("1"),
+                blank(),
+            ],
+            vec![Cell::muted("Net"), blank(), blank(), blank()],
+        ]);
+        let at = |row, col| grid.run_on(row, col).map(|(_, before)| before);
+        assert_eq!(
+            [at(0, 0), at(0, 1), at(0, 2)],
+            [None, Some(100.), Some(150.)]
+        );
+        assert_eq!(at(0, 3), None, "a pinned column is not run over");
+        assert_eq!([at(1, 1), at(1, 2)], [Some(100.), None]);
+        assert_eq!(at(2, 1), None, "an ordinary row keeps to its cells");
     }
 }

@@ -130,12 +130,14 @@ fn moment(at_micros: i64) -> String {
 }
 
 fn table(grid: Grid, window: &mut Window, cx: &mut Context<Book>) -> Entity<TableState<Grid>> {
-    cx.new(|cx| {
+    let table = cx.new(|cx| {
         TableState::new(grid, window, cx)
             .col_movable(false)
             .row_selectable(false)
             .col_selectable(false)
-    })
+    });
+    crate::grid::follow_widths(&table, cx);
+    table
 }
 
 fn account_cell(account: &Option<AccountRef>) -> Cell {
@@ -148,7 +150,8 @@ impl Book {
         // groups' order, so no column sorts them.
         let positions = Grid::new(
             vec![
-                Col::text("Account", 420.),
+                // A group's heading runs on over the columns after it.
+                Col::text("Account", 240.),
                 Col::text("Market", 150.),
                 Col::number("Size", 130.),
                 Col::number("Mark", 110.),
@@ -272,7 +275,7 @@ impl Book {
         for g in &groups {
             let header = g.header();
             lines.push(header.clone());
-            let mut cells = vec![Cell::text(header)];
+            let mut cells = vec![Cell::text(header).spanning()];
             cells.extend((0..8).map(|_| blank()));
             rows.push(cells);
             for p in &g.rows {
@@ -321,7 +324,7 @@ impl Book {
                 grouped::pnl(pnl)
             );
             lines.push(line.clone());
-            let mut cells = vec![Cell::text(line)];
+            let mut cells = vec![Cell::text(line).spanning()];
             cells.extend((0..8).map(|_| blank()));
             rows.push(cells);
         }

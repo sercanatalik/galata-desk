@@ -833,25 +833,31 @@ impl Squawk {
                     this.act(commands, cx);
                 })),
             )
+            // The volume stays together where the row wraps.
             .child(
-                button("sq-volume-down", "\u{2212}").on_click(cx.listener(|this, _, _, cx| {
-                    let commands = this
-                        .rules
-                        .set_volume(this.rules.volume().saturating_sub(10));
-                    this.act(commands, cx);
-                })),
-            )
-            .child(
-                ui::figure(format!("Volume {}", self.rules.volume()), px(12.))
-                    .text_color(Palette::muted()),
-            )
-            .child(
-                button("sq-volume-up", "+").on_click(cx.listener(|this, _, _, cx| {
-                    let commands = this
-                        .rules
-                        .set_volume(this.rules.volume().saturating_add(10));
-                    this.act(commands, cx);
-                })),
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(button("sq-volume-down", "\u{2212}").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            let commands = this
+                                .rules
+                                .set_volume(this.rules.volume().saturating_sub(10));
+                            this.act(commands, cx);
+                        },
+                    )))
+                    .child(
+                        ui::figure(format!("Volume {}", self.rules.volume()), px(12.))
+                            .text_color(Palette::muted()),
+                    )
+                    .child(
+                        button("sq-volume-up", "+").on_click(cx.listener(|this, _, _, cx| {
+                            let commands = this
+                                .rules
+                                .set_volume(this.rules.volume().saturating_add(10));
+                            this.act(commands, cx);
+                        })),
+                    ),
             );
         ui::panel()
             .id("sq-speaking")
@@ -939,8 +945,7 @@ impl Squawk {
             .collect();
         let empty = rows.is_empty();
         ui::panel()
-            .flex_1()
-            .min_h_0()
+            .flex_shrink_0()
             .child(
                 h_flex()
                     .px_4()
@@ -961,8 +966,7 @@ impl Squawk {
             .child(
                 div()
                     .id("sq-today")
-                    .flex_1()
-                    .min_h_0()
+                    .max_h(px(420.))
                     .overflow_y_scroll()
                     .children(rows)
                     .children(empty.then(|| {
@@ -1030,29 +1034,26 @@ impl Squawk {
 
 impl Render for Squawk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        // One column: the panel beside Watcher is too narrow for two.
+        v_flex()
             .id("squawk")
             .size_full()
-            .items_start()
+            .overflow_y_scroll()
             .p_4()
             .gap_4()
-            .child(
-                v_flex()
-                    .w(px(340.))
-                    .flex_shrink_0()
-                    .gap_4()
-                    .child(self.topics_panel(cx))
-                    .child(self.service_panel(cx)),
+            .children(
+                self.notice(cx)
+                    .map(|notice| div().flex_shrink_0().child(notice)),
             )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap_4()
-                    .children(self.notice(cx))
-                    .child(self.speaking_panel(cx))
-                    .child(self.today(cx)),
+            .children(
+                [
+                    self.speaking_panel(cx),
+                    self.topics_panel(cx),
+                    self.today(cx),
+                    self.service_panel(cx),
+                ]
+                // Each keeps its height; the column scrolls.
+                .map(|panel| div().flex_shrink_0().child(panel)),
             )
             .test_support()
     }

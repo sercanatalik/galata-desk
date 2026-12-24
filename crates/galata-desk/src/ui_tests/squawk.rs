@@ -462,6 +462,18 @@ fn after_a_gap_a_notice_says_what_was_missed_until_dismissed(cx: &mut TestAppCon
         "only the fresh risk alert is spoken"
     );
     assert!(s.shown(cx, "sq-notice") && !s.shown(cx, "sq-stale"));
+    // The panels stand in one column: the notice and what is speaking have
+    // the panel's width, and none is squeezed.
+    cx.update_window(s.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let panel = window.find("squawk-panel").bounds().size.width;
+        for id in ["sq-notice", "sq-speaking", "voice-service"] {
+            let size = window.find(id).bounds().size;
+            assert!(size.width > panel * 0.9, "{id} is {size:?} in {panel:?}");
+            assert!(size.height > gpui_kit::px(40.), "{id} is {size:?}");
+        }
+    })
+    .unwrap();
     assert_eq!(
         s.update(cx, |view, _| view.rules().notice().unwrap().missed),
         [1, 1, 1, 0, 0]

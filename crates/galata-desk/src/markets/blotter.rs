@@ -109,6 +109,7 @@ impl BlotterPanel {
         ];
         // Selecting a row tells the linked panels its market.
         for (ix, table) in tables.iter().enumerate() {
+            crate::grid::follow_widths(table, cx);
             subscriptions.push(cx.subscribe(table, move |this, _, event: &TableEvent, cx| {
                 if let TableEvent::SelectRow(row) = event {
                     this.select_row(BlotterTab::ALL[ix], *row, cx);
