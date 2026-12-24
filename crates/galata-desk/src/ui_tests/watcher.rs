@@ -927,6 +927,46 @@ fn the_alert_history_is_hidden_until_asked_for_and_lists_late_and_undelivered_al
 }
 
 #[gpui_kit::test]
+fn every_alert_switch_is_whole_in_the_narrowest_window(cx: &mut TestAppContext) {
+    let mut config = recorded_config();
+    config.pnl_summary = Some(true);
+    config.market_update = Some(true);
+    config.move_alerts = Some(true);
+    let (window, desk, _dir) = super::open_prepared(
+        cx,
+        tempfile::tempdir().unwrap(),
+        gpui_kit::size(gpui_kit::px(crate::MIN_WINDOW_WIDTH), gpui_kit::px(2000.)),
+    );
+    let link = cx.update(|cx| desk.read(cx).watcher_link().unwrap());
+    cx.update_window(window.into(), |_, _, cx| {
+        link.update(cx, |link, cx| {
+            link.set_snapshot(answered(ConfigState::Read(config), now()), cx)
+        });
+    })
+    .unwrap();
+    go_to_watcher(cx, window, &desk);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.viewport_size().width,
+            gpui_kit::px(crate::MIN_WINDOW_WIDTH)
+        );
+        let alerts = window.find("alerts-panel").bounds();
+        for id in ["stop-alerts", "pnl-summary", "market-update", "move-alerts"] {
+            let switch = window.find(id).bounds();
+            assert!(
+                switch.right() <= alerts.right() - gpui_kit::px(10.),
+                "{id} at {switch:?} in {alerts:?}"
+            );
+        }
+        // Too narrow for two: near liquidation stands below.
+        let near_liq = window.find("near-liq-save").bounds();
+        assert!(near_liq.origin.y > alerts.bottom());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn call_levels_come_first_and_the_health_line_last(cx: &mut TestAppContext) {
     let (window, desk, _link, _dir) = configured(cx);
     let _section = go_to_watcher(cx, window, &desk);

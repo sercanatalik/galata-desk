@@ -26,6 +26,10 @@ use crate::theme::{MONO, Palette};
 use crate::ui;
 use crate::watcher_link::{STALLED_MS, WatcherLink, ago, now_ms};
 
+/// The least width of the Alerts and Near liquidation cards: a switch's row
+/// fits in it whole.
+const PAIRED_WIDTH: f32 = 320.;
+
 /// What the section says about liquidation alerts.
 pub const LIQUIDATION_NOTE: &str = "Liquidation and near-liquidation alerts can't be switched off. Only the distance can be tuned, from 2% to 50%.";
 
@@ -615,6 +619,7 @@ impl WatcherSection {
             about.push_str(" And day and night, each time a watched market moves the set percentage from the price it was last alerted at.");
         }
         ui::panel()
+            .id("alerts-panel")
             .px_5()
             .py_4()
             .gap_2()
@@ -624,7 +629,12 @@ impl WatcherSection {
                 h_flex()
                     .gap_3()
                     .py(px(4.))
-                    .child(div().flex_1().child("Take-profit and stop-loss fills"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child("Take-profit and stop-loss fills"),
+                    )
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -645,7 +655,12 @@ impl WatcherSection {
                 h_flex()
                     .gap_3()
                     .py(px(4.))
-                    .child(div().flex_1().child("PnL summary every half hour"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child("PnL summary every half hour"),
+                    )
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -666,7 +681,12 @@ impl WatcherSection {
                 h_flex()
                     .gap_3()
                     .py(px(4.))
-                    .child(div().flex_1().child("Market update every 15 minutes"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child("Market update every 15 minutes"),
+                    )
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -687,7 +707,7 @@ impl WatcherSection {
                 h_flex()
                     .gap_3()
                     .py(px(4.))
-                    .child(div().flex_1().child("Move alerts at"))
+                    .child(div().flex_1().min_w_0().child("Move alerts at"))
                     .child(div().w(px(56.)).child(Input::new(&self.move_pct).small()))
                     .child("%")
                     .child(
@@ -713,6 +733,7 @@ impl WatcherSection {
                             ),
                     )
             }))
+            .test_support()
             .into_any_element()
     }
 
@@ -919,16 +940,19 @@ impl gpui_kit::Render for WatcherSection {
                         h_flex()
                             .gap_4()
                             .items_start()
+                            // Side by side where each has room for its
+                            // controls, else one above the other.
+                            .flex_wrap()
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(px(PAIRED_WIDTH))
                                     .child(self.stops_panel(editable, cx)),
                             )
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(px(PAIRED_WIDTH))
                                     .child(self.liquidation_panel(editable, cx)),
                             ),
                     )
